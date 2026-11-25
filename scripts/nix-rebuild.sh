@@ -12,6 +12,9 @@ done
 
 # The private parent stays mode 0700 even if rsync preserves source permissions.
 temp_dir="$(mktemp -d /tmp/nix-rebuild.XXXXXXXXXX)"
+# Nix refuses flake paths that contain a symlink. On macOS /tmp is a symlink to
+# /private/tmp, so canonicalize the directory before building the git+file URI.
+temp_dir="$(CDPATH= cd -- "$temp_dir" && pwd -P)"
 trap 'rm -rf -- "$temp_dir"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT

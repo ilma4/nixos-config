@@ -33,6 +33,8 @@ GIT_INDEX_FILE="$source_dir/.git/index" bash "$helper" "$source_dir" configured-
         [[ $# == 4 && $3 == --flake && $4 == git+file:///*#configured-host ]]
         snapshot="${4#git+file://}"
         snapshot="${snapshot%#*}"
+        # Nix rejects flake paths with a symlink component (on macOS /tmp).
+        [[ $(CDPATH= cd -- "$(dirname -- "$snapshot")" && pwd -P) == "$(dirname -- "$snapshot")" ]]
         printf "%s\n" "$snapshot" > "$1/snapshot"
         read -r mode _ < <(ls -ld "$(dirname -- "$snapshot")")
         [[ $mode == drwx------* ]]
