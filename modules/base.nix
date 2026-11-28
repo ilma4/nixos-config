@@ -47,6 +47,9 @@ in {
   config = {
     hardware.enableAllFirmware = mkDefault (!config.boot.isContainer);
 
+    systemd.services.NetworkManager-wait-online.enable = mkDefault false;
+    boot.initrd.systemd.network.wait-online.enable = mkDefault false;
+
     services.fwupd.enable = mkDefault (!config.boot.isContainer);
 
     time.timeZone = "Europe/Berlin";
