@@ -48,13 +48,6 @@
     "font_family": "JetBrains Mono",
     "font_fallbacks": ["MesloLGS NF"]
   },
-  "context_servers": {
-    "mcp-nixos": {
-      "command": "nix",
-      "args": ["run", "github:utensils/mcp-nixos", "--"],
-      "env": {}
-    }
-  },
   "languages": {
     "Java": {
       "language_servers": ["jdtls"]

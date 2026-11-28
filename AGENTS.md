@@ -15,7 +15,9 @@ Configs for nixos, home-manager and nix-darwin for my devices. All configuration
 ## Code Conventions
 
 - Write `set -euo pipefail` at the beginning of every bash script
-- Before using options or packages ensure they exists using mcp-nixos
+- Before using an option or package, verify it against the target host in this checkout and its locked inputs.
+  - Use [nixos-option](.agents/skills/nixos-option/SKILL.md) to inspect NixOS and embedded Home Manager options, defaults, and definitions.
+  - Use [nix eval](.agents/skills/nix-eval/SKILL.md) for host package versions, nix-darwin options, and machine-readable values.
 
 ## Project Structure
 

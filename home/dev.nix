@@ -113,8 +113,6 @@ in {
           pkgs-unstable.jujutsu
           pkgs-unstable.jjui
 
-          # mcp-nixos # build failure, don't use like this anyway
-
           # tex-fmt # latex formatting
         ]
         ++ lib.optional config.i4.dev.androidTools android-tools

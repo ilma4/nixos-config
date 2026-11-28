@@ -261,7 +261,6 @@
           packages = [
             pkgs.bun
             pkgs.typescript-go
-            pkgs.mcp-nixos
           ];
 
           shellHook = ''
