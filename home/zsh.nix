@@ -210,12 +210,8 @@ in {
       };
 
       initContent = let
-        sshTmux = lib.mkOrder 400 ''
-          # Initialize tmux before instant prompt redirects terminal input/output.
-          if [ -n "$SSH_CONNECTION" ] && [ -z "$TMUX" ]; then
-            tmux attach-session -t default || tmux new-session -s default
-          fi
-        '';
+        # Initialize tmux before instant prompt redirects terminal input/output.
+        sshTmux = lib.mkIf config.programs.tmux.enable (lib.mkOrder 400 (import ./ssh-tmux.nix));
 
         early = lib.mkOrder 500 ''
           # Load an active directory environment before instant prompt captures

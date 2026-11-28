@@ -79,6 +79,8 @@ in {
       description = "Enable base configuration";
     };
 
+    i4.tmux.autoAttachBash = lib.mkEnableOption "attaching to tmux in interactive SSH Bash sessions";
+
     i4.revision.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -118,7 +120,8 @@ in {
   };
 
   config = lib.mkIf config.i4.base.enable {
-    home.homeDirectory = "${
+    # Embedded Home Manager uses the OS account's home directory.
+    home.homeDirectory = lib.mkDefault "${
       if isDarwin
       then "/Users/"
       else "/home/"
@@ -285,11 +288,14 @@ in {
       enableZshIntegration = false;
     };
 
-    programs.bash.initExtra = ''
-      # Precomputed LS_COLORS snippet avoids running dircolors for every
-      # interactive bash startup.
-      source ${lsColorsShellSnippet}
-    '';
+    programs.bash.initExtra = lib.mkMerge [
+      ''
+        # Precomputed LS_COLORS snippet avoids running dircolors for every
+        # interactive bash startup.
+        source ${lsColorsShellSnippet}
+      ''
+      (lib.mkIf (config.i4.tmux.autoAttachBash && config.programs.tmux.enable) (import ./ssh-tmux.nix))
+    ];
 
     # Home Manager can also manage your environment variables through
     # 'home.sessionVariables'. These will be explicitly sourced when using a

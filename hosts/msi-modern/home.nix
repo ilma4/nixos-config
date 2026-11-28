@@ -6,7 +6,6 @@
 }: {
   imports = [
     ../../home/base.nix
-    ../../home/personal.nix
 
     ./sway.nix
     ./theme.nix
@@ -15,8 +14,8 @@
     ./top-commands.nix
   ];
 
-  home.username = "ilma4";
   i4.personal.enable = true;
+  i4.tmux.autoAttachBash = true;
   i4.zed.enable = true;
   i4.neovim.ide.enable = true;
   i4.dev.enable = true;
@@ -29,12 +28,6 @@
           -z ''${WAYLAND_DISPLAY:-} && -z ''${DISPLAY:-} ]]; then
       export WLR_RENDERER=vulkan
       exec sway
-    fi
-  '';
-
-  programs.bash.initExtra = ''
-    if [ -n "$SSH_CONNECTION" ] && [ -z "$TMUX" ]; then
-      tmux attach-session -t default || tmux new-session -s default
     fi
   '';
 

@@ -10,7 +10,6 @@
   ];
 
   config = {
-    home.username = "malakhov";
     i4.work.enable = true;
     i4.raycast = {
       enable = true;

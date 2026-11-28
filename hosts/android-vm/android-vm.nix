@@ -46,7 +46,6 @@
   home-manager.users.ilma4 = {
     imports = [../../home/base.nix];
 
-    home.homeDirectory = lib.mkForce "/home/ilma4.guest";
     flake-source = "/etc/nixos";
     rebuild-flake-output = "android-vm";
 
@@ -59,13 +58,6 @@
     };
 
     programs.direnv.enable = false;
-
-    # Initialize tmux sessions on SSH connections, including limactl shell.
-    programs.zsh.initContent = ''
-      if [[ -z "''${TMUX:-}" ]] && [[ -n "''${SSH_CONNECTION:-}" || -n "''${SSH_CLIENT:-}" || -n "''${SSH_TTY:-}" ]]; then
-        tmux attach-session -t default || tmux new-session -s default
-      fi
-    '';
   };
 
   networking.hostName = "android-vm";
