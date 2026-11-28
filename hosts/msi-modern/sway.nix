@@ -243,6 +243,11 @@
                 const auto symbolic = iconName + "-symbolic";
                 if (theme->has_icon(symbolic.c_str()))
                     iconName = symbolic;
+            }' \
+          --replace-fail 'bool MainWindow::on_key_press_event(guint keyval, guint keycode, Gdk::ModifierType state) {' 'bool MainWindow::on_key_press_event(guint keyval, guint keycode, Gdk::ModifierType state) {
+            if (keyval == GDK_KEY_Escape && (state & Gtk::Accelerator::get_default_mod_mask()) == Gdk::ModifierType{}) {
+                close();
+                return true;
             }'
       '';
   });
@@ -279,6 +284,10 @@ in {
       icon = "video-display";
     })
   ];
+
+  xdg.configFile."bluetui/config.toml".text = ''
+    esc_quit = true
+  '';
 
   xdg.configFile."mpv/mpv.conf".text = ''
     hwdec=vaapi
