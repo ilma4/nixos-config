@@ -200,7 +200,6 @@
 
   hardware.bluetooth = {
     enable = true;
-    powerOnBoot = true;
     # Disable LE so this laptop doesn't connect to my headphones while they're connected to another device.
     settings.General.ControllerMode = "bredr";
   };
@@ -269,7 +268,6 @@
   # List packages installed in system profile.
   # You can use https://search.nixos.org/ to find more packages (and options).
   environment.systemPackages = with pkgs; [
-    vim # Do not forget to add an editor to edit configuration.nix! The Nano editor is also installed by default.
     wget
   ];
 

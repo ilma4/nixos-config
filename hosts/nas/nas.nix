@@ -107,7 +107,6 @@ in {
   };
 
   hardware.bluetooth.enable = true; # enables support for Bluetooth
-  hardware.bluetooth.powerOnBoot = true; # powers up the default Bluetooth controller on boot
 
   networking.hostName = "nas"; # Define your hostname.
 
@@ -187,7 +186,6 @@ in {
     config.boot.kernelPackages.x86_energy_perf_policy
     hdparm
     smartmontools
-    vim # Do not forget to add an editor to edit configuration.nix! The Nano editor is also installed by default.
   ];
 
   services.smartd.extraOptions = ["--interval=86400"]; # run checks every 24 hours # TODO reset to default when switch to SSD
