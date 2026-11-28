@@ -9,6 +9,12 @@
   lockScreen = "${lib.getExe' pkgs.systemd "systemd-inhibit"} --what=sleep --mode=block --who='Lock screen' --why='Keep Sway awake while manually locked' ${swaylock} -c 000000";
   swaymsg = "${pkgs.sway}/bin/swaymsg";
   dell = "Dell Inc. DELL U2725QE 7WH9B34";
+  # From Dell's U2725QE driver: https://www.catalog.update.microsoft.com/Search.aspx?q=U2725QE
+  dellDisplayP3Profile =
+    pkgs.runCommand "Dell_U2725QE_DisplayP3_v2.icm" {nativeBuildInputs = [pkgs.xz];} ''
+      set -euo pipefail
+      xz -dc ${./Dell_U2725QE_DisplayP3_v2.icm.xz} > "$out"
+    '';
   keyboardLayouts = "us,ru";
   swappedAltWin = "grp:alt_space_toggle,caps:escape,altwin:swap_alt_win";
   waybar = "${pkgs.waybar}/bin/waybar";
@@ -528,6 +534,7 @@ in {
         position = "0 0";
       };
       ${dell} = {
+        color_profile = "icc ${dellDisplayP3Profile}";
         hdr = "off";
         render_bit_depth = "10";
       };
