@@ -40,7 +40,7 @@ groups:
     rules:
       - alert: BackupSnapshotsOverdue
         expr: |
-          (time() - backup_latest_snapshot_timestamp_seconds{job="i4-backup-monitoring",repo=~"nas-ssd|nas-hdd|nas-server"} > 172800)
+          (time() - backup_latest_snapshot_timestamp_seconds{job="i4-backup-monitoring",source=~"msi-modern|nas-server",repo=~"nas-ssd|nas-hdd|nas-server"} > 172800)
           and on(host, source, repo)
           (backup_collection_success{job="i4-backup-monitoring"} == 1)
           and on(host, source, repo)
@@ -54,7 +54,7 @@ groups:
 
       - alert: BackupRepositoriesDesynchronized
         expr: |
-          (backup_missing_snapshots{job="i4-backup-monitoring"} > 0)
+          (backup_missing_snapshots{job="i4-backup-monitoring",source="msi-modern"} > 0)
           and on(host, source)
           (backup_comparison_success{job="i4-backup-monitoring"} == 1)
           and on(host, source)
@@ -75,7 +75,7 @@ groups:
           description: "{{ $value }} snapshots on {{ $labels.repo }} are missing or different on {{ $labels.destination }}."
 
       - alert: ResticBackupPartial
-        expr: backup_partial_unresolved{job="node-exporter"} == 1
+        expr: backup_partial_unresolved{job="node-exporter",source=~"msi-modern|nas-server"} == 1
         labels:
           severity: warning
         annotations:
@@ -83,7 +83,7 @@ groups:
           description: "Restic returned exit code 3: some source files could not be read. This warning clears after a backup returns exit code 0. Check the backup log for unreadable paths."
 
       - alert: BackupCollectionFailed
-        expr: backup_collection_success{job="i4-backup-monitoring"} == 0
+        expr: backup_collection_success{job="i4-backup-monitoring",source=~"msi-modern|nas-server"} == 0
         for: 15m
         labels:
           severity: warning
@@ -95,7 +95,7 @@ groups:
         expr: |
           time() - backup_monitor_last_run_timestamp_seconds{job="i4-backup-monitoring",host="nas"} > 108000
           or
-          (count by (host, job) (backup_collection_success{job="i4-backup-monitoring",host="nas"}) != 4)
+          (count by (host, job) (backup_collection_success{job="i4-backup-monitoring",host="nas",source=~"msi-modern|nas-server"}) != 4)
           or
           absent(backup_monitor_last_run_timestamp_seconds{job="i4-backup-monitoring",host="nas"})
         for: 30m
@@ -107,28 +107,31 @@ groups:
           description: "The collector has not published for 30 hours, or expected repository metrics are missing."
 
       - alert: BackupRelayStateUnavailable
-        expr: backup_relay_state_success{job="i4-backup-monitoring"} == 0
+        expr: backup_relay_state_success{job="i4-backup-monitoring",source="msi-modern"} == 0
         for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "Cannot inspect the Quicksilver relay service"
+          summary: "Cannot inspect the shared backup relay"
           description: "Synchronization alerts cannot safely account for an active relay. Check i4-backup-monitoring.service."
 
       - alert: BackupRelayStuck
         expr: |
-          (backup_relay_running{job="i4-backup-monitoring"} == 1)
+          (backup_relay_running{job="i4-backup-monitoring",source="msi-modern"} == 1)
           and on(host, source)
           (time() - backup_relay_started_timestamp_seconds{job="i4-backup-monitoring"} > 14400)
         for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "Quicksilver relay has exceeded its four-hour grace period"
+          summary: "Shared backup relay has exceeded its four-hour grace period"
           description: "Check i4-quicksilver-backup-relay.service; it was still running at the latest collection."
 
       - alert: BackupStatusUnavailable
-        expr: absent(backup_last_attempt_timestamp_seconds{job="node-exporter",source="nas-server"})
+        expr: |
+          absent(backup_last_attempt_timestamp_seconds{job="node-exporter",source="nas-server"})
+          or
+          absent(backup_last_attempt_timestamp_seconds{job="node-exporter",source="msi-modern"})
         for: 48h
         labels:
           severity: warning
@@ -137,7 +140,7 @@ groups:
           description: "Execution status has been missing for 48 hours; partial-backup detection is unavailable."
 
       - alert: BackupStatusStale
-        expr: time() - backup_last_attempt_timestamp_seconds{job="node-exporter",source="nas-server"} > 172800
+        expr: time() - backup_last_attempt_timestamp_seconds{job="node-exporter",source=~"msi-modern|nas-server"} > 172800
         for: 5m
         labels:
           severity: warning

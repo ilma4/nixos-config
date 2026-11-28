@@ -1,7 +1,7 @@
 # Backup monitoring
 
 NAS inspects Restic snapshot metadata on boot, daily at 07:00, and after a
-Quicksilver relay result. It also runs after relay initialization or password
+shared NAS backup relay result. It also runs after relay initialization or password
 rotation fails. Collection has no dependency on backup success.
 
 The collector reads metadata only, with a five-minute timeout per repository,
@@ -11,14 +11,14 @@ No additional notification account or repository credentials are needed.
 
 ## Snapshot counts and freshness
 
-Query the number of Mac snapshots:
+Query the number of MSI laptop snapshots:
 
 ```promql
-backup_snapshot_count{source="quicksilver"}
+backup_snapshot_count{source="msi-modern"}
 ```
 
 The `repo` label distinguishes `nas-ssd`, `nas-hdd`, and `hetzner`. Snapshots
-must match the configured Mac hostname and `/Users/ilma4`. The NAS `/srv`
+must match the hostname `msi-modern` and `/home/ilma4`. The NAS `/srv`
 backup is monitored separately as `source="nas-server",repo="nas-server"`.
 Counts are gauges: retention can remove snapshots while new backups arrive.
 
@@ -65,10 +65,11 @@ Status survives process and machine restarts. On NAS, node exporter reads
 `/var/lib/i4-backup-metrics/backup.prom`; unreadable paths are logged in the
 backup journal. Quicksilver records status locally in
 `/Users/Shared/i4-backup-metrics/backup.prom` and logs unreadable paths in
-`/var/log/i4-backup.log`. Prometheus no longer scrapes Quicksilver's execution
-status, but its snapshot and replication alerts still run on NAS.
+`/var/log/i4-backup.log`. Quicksilver backups and replication continue, but
+its execution status and snapshots no longer generate alerts. MSI's node
+exporter reads its status from the same path as on NAS.
 
-On NAS, `ResticBackupPartial` has no extra alert delay. Delivery still depends on
+For NAS and MSI, `ResticBackupPartial` has no extra alert delay. Delivery still depends on
 Prometheus being able to scrape the source and on Alertmanager's grouping.
 Missing status for 48 hours and stale completion times over 48 hours have
 separate warnings. Collector silence, missing repository metrics, and
@@ -83,5 +84,7 @@ promtool test rules tests/backup-alerts.test.yml
 ./utils/flake-check.sh
 ```
 
-These checks validate source behavior and configuration. Deployment and a live
-ntfy delivery check require activating the configurations on both hosts.
+These checks validate source behavior and configuration. To replace the old
+Quicksilver metrics immediately after deploying on NAS, start
+`i4-backup-monitoring.service`. Otherwise the next scheduled collection does
+so. Alertmanager sends a resolved notification when an old alert clears.

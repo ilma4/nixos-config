@@ -18,7 +18,8 @@
         };
       });
     compare = ["nas-hdd" "hetzner"];
-    stateFile = "/var/lib/i4-backup-monitoring/state.json";
+    # Do not reuse cached observations from the former Quicksilver monitor.
+    stateFile = "/var/lib/i4-backup-monitoring/msi-modern-state.json";
     pushgatewayUrl = "http://127.0.0.1:9091/metrics/job/i4-backup-monitoring/host/${config.networking.hostName}";
     relayService = "i4-quicksilver-backup-relay.service";
   });
@@ -43,7 +44,7 @@
 in {
   options.i4.backup.monitoring.repositories = lib.mkOption {
     type = lib.types.attrsOf repositoryType;
-    description = "Repositories inspected for Quicksilver snapshot freshness and replication.";
+    description = "Repositories inspected for client snapshot freshness and replication.";
   };
 
   config = {

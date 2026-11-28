@@ -137,9 +137,9 @@ in {
 
   i4.backup.monitoring.repositories =
     builtins.mapAttrs (_: repo: {
-      source = "quicksilver";
-      hostname = constants.quicksilver.hostname;
-      paths = ["/Users/ilma4"];
+      source = "msi-modern";
+      hostname = "msi-modern";
+      paths = ["/home/ilma4"];
       inherit (repo) location passwordFile extraArgs;
     }) {
       nas-ssd = ssdRepo;
