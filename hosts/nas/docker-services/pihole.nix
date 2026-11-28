@@ -6,6 +6,10 @@
   dataDir = "/srv/pihole";
   cfg = constants.nas.pihole;
   dnsRoute = "${cfg.lan-ip}/32 via ${cfg.host-ip}";
+  lanIPv4Gateway = "192.168.1.1";
+  # ULA prefix advertised by the LAN router.
+  lanIPv6Prefix = "fde5:cd53:685e:78c::";
+  lanIPv6Address = "${lanIPv6Prefix}200";
 in {
   dockerCompose.pihole.composeText = ''
     name: pihole
@@ -36,7 +40,7 @@ in {
         networks:
           pihole_net:
             ipv4_address: ${cfg.lan-ip}
-            ipv6_address: "fd00:abcd::200"
+            ipv6_address: "${lanIPv6Address}"
           pihole_host:
             ipv4_address: ${cfg.host-ip}
 
@@ -53,16 +57,20 @@ in {
               gateway: ${cfg.host-gateway}
       pihole_net:
         driver: macvlan
+        enable_ipv6: true
         driver_opts:
-          parent: enp2s0 # <-- change this to your LAN NIC
+          parent: enp2s0
+          # The LAN advertises an on-link IPv6 prefix, but no IPv6 default route.
+          no_default_route: "true"
+        x-podman.routes:
+          - "0.0.0.0/0,${lanIPv4Gateway}"
         ipam:
           config:
-            - subnet: 192.168.1.0/24 # <-- your LAN subnet
-              gateway: 192.168.1.1 # <-- your LAN gateway (router)
-              ip_range: ${cfg.lan-ip}/32 # <-- allocate just one IP for Pi-hole
-            - subnet: "fd00:abcd::/64"
-              gateway: "fd00:abcd::1"
-              ip_range: "fd00:abcd::200/128"
+            - subnet: 192.168.1.0/24
+              gateway: ${lanIPv4Gateway}
+              ip_range: ${cfg.lan-ip}/32
+            - subnet: "${lanIPv6Prefix}/64"
+              ip_range: "${lanIPv6Address}/128"
 
   '';
 
