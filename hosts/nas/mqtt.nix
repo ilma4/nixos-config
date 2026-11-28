@@ -1,14 +1,4 @@
-{pkgs, pkgs-unstable, ...}: let
-  configureZigbeeSockets = pkgs.writeShellApplication {
-    name = "i4-configure-zigbee-sockets";
-    runtimeInputs = with pkgs; [
-      coreutils
-      jq
-      mosquitto
-    ];
-    text = builtins.readFile ../../scripts/i4-configure-zigbee-sockets.sh;
-  };
-in {
+{pkgs, pkgs-unstable, ...}: {
   services.mosquitto = {
     enable = true;
     listeners = [
@@ -89,8 +79,4 @@ in {
     wants = ["mosquitto.service"];
     after = ["mosquitto.service"];
   };
-
-  environment.systemPackages = [
-    configureZigbeeSockets
-  ];
 }
