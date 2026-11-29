@@ -2,6 +2,7 @@
   config,
   constants,
   lib,
+  myLib,
   pkgs,
   ...
 }: let
@@ -9,6 +10,12 @@
   ntfyWebhookUrl = "${constants.ntfy.local-base-url}/${constants.ntfy.topic}?template=alertmanager";
 in let
   alertmanagerUidGid = "${toString config.users.users.alertmanager.uid}:${toString config.users.groups.alertmanager.gid}";
+  zulipWebhookSecret = "zulip-alertmanager-webhook-url";
+  # The bot can only be created after the first Zulip startup.
+  zulipWebhookEnabled =
+    builtins.hasAttr zulipWebhookSecret
+    (myLib.yaml.fromYaml (builtins.readFile config.sops.defaultSopsFile));
+  zulipWebhookPath = "/run/secrets/zulip-webhook-url";
   alertmanagerConfig = pkgs.writeText "alertmanager.yml" ''
     route:
       receiver: ntfy
@@ -26,6 +33,14 @@ in let
         webhook_configs:
           - url: "${ntfyWebhookUrl}"
             send_resolved: true
+    ${lib.optionalString zulipWebhookEnabled (lib.concatLines [
+      "      - url_file: ${zulipWebhookPath}"
+      "        send_resolved: true"
+      "        http_config:"
+      "          follow_redirects: false"
+      "          tls_config:"
+      "            ca_file: /etc/alertmanager/traefik-certs/wildcard-ec.crt"
+    ])}
   '';
   prometheusCompose = ''
     services:
@@ -58,6 +73,12 @@ in let
         volumes:
           - "${alertmanagerConfig}:/etc/alertmanager/alertmanager.yml:ro"
           - "/srv/alertmanager:/alertmanager"
+    ${lib.optionalString zulipWebhookEnabled (lib.concatLines [
+      "      - \"${config.sops.secrets.${zulipWebhookSecret}.path}:${zulipWebhookPath}:ro\""
+      "      - \"${constants.nas.traefik-certs-dir}:/etc/alertmanager/traefik-certs:ro\""
+      "    extra_hosts:"
+      "      - \"${constants.nas.zulip-host}:127.0.0.1\""
+    ])}
         command:
           - "--config.file=/etc/alertmanager/alertmanager.yml"
           - "--storage.path=/alertmanager"
@@ -67,6 +88,19 @@ in let
         restart: unless-stopped
   '';
 in {
+  sops.secrets = lib.mkIf zulipWebhookEnabled {
+    ${zulipWebhookSecret} = {
+      owner = config.users.users.alertmanager.name;
+      mode = "0400";
+      restartUnits = ["alertmanager.service"];
+    };
+  };
+
+  systemd.services.alertmanager = lib.mkIf zulipWebhookEnabled {
+    after = ["traefik-reverse-proxy-pki.service"];
+    wants = ["traefik-reverse-proxy-pki.service"];
+  };
+
   services.prometheus.exporters.snmp = {
     enable = true;
     listenAddress = "127.0.0.1";

@@ -10,7 +10,7 @@
   cfg = config.traefikReverseProxy or {};
 
   baseCertDir = "/var/lib/nginx-reverse-proxy";
-  certsDir = "/var/lib/nginx-reverse-proxy/certs";
+  certsDir = constants.nas.traefik-certs-dir;
   privateDir = "/var/lib/nginx-reverse-proxy/private";
   reverseProxySubnet = "10.20.0.0/24";
   reverseProxyGateway = constants.nas.reverse-proxy-gateway;

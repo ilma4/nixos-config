@@ -47,6 +47,7 @@ in {
     ./docker-services/actual-budget.nix
     ./docker-services/paperless.nix
     ./docker-services/immich/immich.nix
+    ./docker-services/zulip.nix
 
     ./docker-services/grafana.nix
     ./docker-services/node-exporter.nix
