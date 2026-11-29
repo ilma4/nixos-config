@@ -171,6 +171,22 @@
     ${grim} -g "$region" - | ${wl-copy} --type image/png
   '';
   screenshotCommand = "${screenshot}/bin/screenshot";
+  rebootToWindows = pkgs.writeShellScriptBin "i4-reboot-to-windows" ''
+    set -euo pipefail
+    # systemd-boot's auto-detected Windows entry, for the next boot only.
+    exec ${lib.getExe' pkgs.systemd "systemctl"} --boot-loader-entry=auto-windows reboot
+  '';
+  confirmRebootToWindows = pkgs.writeShellScript "confirm-reboot-to-windows" ''
+    set -euo pipefail
+    choice="$(printf '%s\n' 'Cancel' 'Reboot to Windows' |
+      ${tofi} ${tofi-flags} --prompt-text='Restart now? ')" || exit 0
+    [[ "$choice" == 'Reboot to Windows' ]] || exit 0
+
+    if ! error="$(${lib.getExe rebootToWindows} 2>&1)"; then
+      ${lib.getExe' pkgs.libnotify "notify-send"} --urgency=critical 'Could not reboot to Windows' "$error"
+      exit 1
+    fi
+  '';
   focusedBrightness = pkgs.writeShellScript "focused-brightness" ''
     set -euo pipefail
     output="$(${swaymsg} -rt get_outputs | ${lib.getExe pkgs.jq} -er '.[] | select(.active and .focused) | .name')"
@@ -263,6 +279,14 @@ in {
     pkgs.font-awesome_5
     screenshot
     reloadWaybar
+    rebootToWindows
+    (pkgs.makeDesktopItem {
+      name = "i4-reboot-to-windows";
+      desktopName = "Reboot to Windows";
+      comment = "Restart into Windows for the next boot only";
+      exec = "${confirmRebootToWindows}";
+      icon = "system-reboot";
+    })
     (pkgs.makeDesktopItem {
       name = "reload-waybar";
       desktopName = "Reload Waybar";
@@ -364,6 +388,7 @@ in {
     commands = lib.mkOptionDefault {
       Screenshot = screenshotCommand;
       "Reload Waybar" = reloadWaybarCommand;
+      "Reboot to Windows" = "${confirmRebootToWindows}";
       Bluetooth = bluetoothManager;
       toggle-monitor = toggleMonitorCommand;
       "Lock screen" = lockScreen;
