@@ -15,7 +15,8 @@
 #                    running with the SSH agent enabled.
 #
 # Notes:
-# - Uses `nix shell nixpkgs#nixos-rebuild` so it works on macOS/Linux without nixos-rebuild pre-installed.
+# - Stages local flake files in a temporary checkout without modifying the source.
+# - Uses `nix shell nixpkgs#nixos-rebuild-ng` so it works on macOS/Linux without nixos-rebuild pre-installed.
 # - Connects to the remote host as `ilma4` and uses sudo for activation.
 # - Tries <targetHost>.local first, falls back to <targetHost> if unreachable.
 
@@ -105,10 +106,26 @@ elif ! has_nixos_rebuild_arg "--ask-sudo-password"; then
     sudoPasswordArgs=("--ask-sudo-password")
 fi
 
-nix shell nixpkgs#nixos-rebuild-ng --command nixos-rebuild switch \
-    --flake "${flakeRef}" \
+rebuildCommand=(nix shell nixpkgs#nixos-rebuild-ng --command nixos-rebuild switch \
     --target-host "${remoteTarget}" \
     --build-host "${remoteTarget}" \
-    --sudo \
+    --sudo)
+
+flakeLocation="${flakeRef%#*}"
+case "$flakeLocation" in
+    "") sourceDir="." ;;
+    .|..|./*|../*|/*) sourceDir="$flakeLocation" ;;
+    path:*) sourceDir="${flakeLocation#path:}" ;;
+    *) sourceDir="" ;;
+esac
+
+# Leave registry, URL, and parameterized references for Nix to resolve.
+if [[ -n "$sourceDir" && "$sourceDir" != *\?* && -f "$sourceDir/flake.nix" ]]; then
+    exec "$BASH" "${I4_REBUILD_WITH_SNAPSHOT:-$(dirname -- "${BASH_SOURCE[0]}")/nix-rebuild.sh}" \
+        "$sourceDir" "$config" "${rebuildCommand[@]}" \
+        "${sudoPasswordArgs[@]}" "${nixosRebuildArgs[@]}"
+fi
+
+exec "${rebuildCommand[@]}" --flake "$flakeRef" \
     "${sudoPasswordArgs[@]}" \
     "${nixosRebuildArgs[@]}"

@@ -33,7 +33,13 @@
     ${jjSigningConfigPrefix}backends.ssh.program = "${lib.getExe' pkgs.openssh "ssh-keygen"}"
     ${jjSigningConfigPrefix}backends.ssh.allowed-signers = "${jjAllowedSignersFile}"
   '';
-  i4UpdateHostScript = pkgs.writeShellScriptBin "i4-update-host" (builtins.readFile ../scripts/i4-update-host.sh);
+  rebuildWithSnapshot = pkgs.writeShellScript "nix-rebuild-with-snapshot" (builtins.readFile ../scripts/nix-rebuild.sh);
+  i4UpdateHostScript = pkgs.writeShellScriptBin "i4-update-host" ''
+    set -euo pipefail
+    export PATH="${lib.makeBinPath [pkgs.coreutils config.programs.git.package pkgs.rsync]}:$PATH"
+    export I4_REBUILD_WITH_SNAPSHOT=${rebuildWithSnapshot}
+    ${builtins.readFile ../scripts/i4-update-host.sh}
+  '';
   i4UpdateHostZshCompletion = pkgs.writeTextFile {
     name = "i4-update-host-zsh-completion";
     destination = "/share/zsh/site-functions/_i4-update-host";
