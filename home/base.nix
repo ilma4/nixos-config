@@ -162,6 +162,7 @@ in {
         btop
         dekit
         witr
+        python3
 
         (pkgs.writeShellScriptBin "nix-rebuild" ''
           set -euo pipefail
