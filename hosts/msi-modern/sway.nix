@@ -327,10 +327,11 @@ in {
       --replace-fail '        "cpu",
             "memory",' "" \
       --replace-fail '"temperature",' '// "temperature",' \
-      --replace-fail '"tray",' '"bluetooth",
+      --replace-fail '"tray",
+            "custom/power"' '"bluetooth",
             "custom/night-light",
             "custom/hdr",
-            "tray",' \
+            "tray"' \
       --replace-fail '"clock",' '"custom/date",
             "clock#time",' \
       --replace-fail '"clock": {
