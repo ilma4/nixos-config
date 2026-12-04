@@ -31,6 +31,20 @@
   tofi-flags = "--width 800 --height 700  --font ${pkgs.jetbrains-mono}/share/fonts/TTF/JetBrainsMono-Light.ttf";
   foot = lib.getExe config.programs.foot.package;
   bluetoothManager = "${termWithName} bluetui --title=Bluetooth ${lib.getExe pkgs.bluetui}";
+  headphoneCommand = action:
+    pkgs.writeShellScriptBin "wh-1000xm5-${action}" ''
+      set -euo pipefail
+      # The WH-1000XM5 already paired with this laptop.
+      if output="$(${lib.getExe' pkgs.bluez "bluetoothctl"} --timeout 20 ${action} AC:80:0A:93:B1:08 2>&1)"; then
+        printf '%s\n' "$output"
+      else
+        printf '%s\n' "$output" >&2
+        ${lib.getExe' pkgs.libnotify "notify-send"} -- "Could not ${action} WH-1000XM5" "$output" || true
+        exit 1
+      fi
+    '';
+  connectHeadphones = headphoneCommand "connect";
+  disconnectHeadphones = headphoneCommand "disconnect";
   sway-audio-idle-inhibit = "${pkgs.sway-audio-idle-inhibit}/bin/sway-audio-idle-inhibit";
   systemctl = "${lib.getExe' pkgs.systemd "systemctl"} --user";
   nightLightUnit = "wlsunset.service";
@@ -280,6 +294,8 @@ in {
     screenshot
     reloadWaybar
     rebootToWindows
+    connectHeadphones
+    disconnectHeadphones
     (pkgs.makeDesktopItem {
       name = "i4-reboot-to-windows";
       desktopName = "Reboot to Windows";
@@ -391,6 +407,8 @@ in {
       "Reload Waybar" = reloadWaybarCommand;
       "Reboot to Windows" = "${confirmRebootToWindows}";
       Bluetooth = bluetoothManager;
+      "Connect WH-1000XM5" = lib.getExe connectHeadphones;
+      "Disconnect WH-1000XM5" = lib.getExe disconnectHeadphones;
       toggle-monitor = toggleMonitorCommand;
       "Lock screen" = lockScreen;
     };
