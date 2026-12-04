@@ -45,6 +45,13 @@ in {
       # Start the router without loading a model; load Gemma on the first request.
       models-preset = modelsPresetFile;
       no-ui = true;
+      # Disable the RAM prompt cache and automatic reuse of live slot state.
+      cache-ram = 0;
+      no-cache-idle-slots = true;
+      no-cache-prompt = true;
+      ctx-checkpoints = 0;
+      # Explicit /slots save and restore use the SSD-backed systemd CacheDirectory.
+      slot-save-path = "/var/cache/llama-cpp";
     };
     openFirewall = false;
   };
