@@ -35,7 +35,7 @@
       ruff
       rust-analyzer
       taplo
-      typescript-go
+      typescript
       vscode-langservers-extracted
       yaml-language-server
     ]

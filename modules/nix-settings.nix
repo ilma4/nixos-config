@@ -17,7 +17,7 @@ in {
         # allowed-users = [ "ilma4" ];
         # sandbox = true; # enabled on linux by default. Still broken on nix-darwin 25.11
 
-        experimental-features = "nix-command flakes"; # Necessary for using flakes on this system.
+        experimental-features = ["nix-command" "flakes"];
       };
     }
     // lib.optionalAttrs hasNixOptimiseAutomatic {

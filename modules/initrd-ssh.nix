@@ -41,7 +41,6 @@ in {
     }
 
     (lib.mkIf (!disabledForInstall) {
-      boot.initrd.systemd.enable = lib.mkDefault true;
       boot.initrd.network.enable = lib.mkDefault true;
 
       boot.initrd.network.ssh = {

@@ -1,4 +1,5 @@
 {
+  lib,
   pkgs,
   pkgs-unstable,
   ...
@@ -16,6 +17,17 @@
     url = "${modelUrl}/mmproj-F16.gguf?download=true";
     hash = "sha256-aiVRWe5LAbME9jOlfwF919WmnTD/9Sq7JhS/CBPO8DQ=";
   };
+  modelsPresetFile = pkgs.writeText "llama-models.ini" (lib.generators.toINI {} {
+    ${modelName} = {
+      model = "${model}";
+      mmproj = "${mmproj}";
+      load-on-startup = false;
+      sleep-idle-seconds = 300;
+      temp = 1.0;
+      top-p = 0.95;
+      top-k = 64;
+    };
+  });
 in {
   services.llama-cpp = {
     enable = true;
@@ -26,22 +38,14 @@ in {
     # restore n-gpu-layers = 999 and the service's render/video groups,
     # and verify inference no longer triggers GPU fence timeouts.
     package = pkgs-unstable.llama-cpp;
-    host = "0.0.0.0";
-    inherit port;
-    # Start the router without loading a model; load Gemma on the first request.
-    modelsPreset.${modelName} = {
-      model = "${model}";
-      mmproj = "${mmproj}";
-      load-on-startup = false;
-      sleep-idle-seconds = 300;
-      temp = 1.0;
-      top-p = 0.95;
-      top-k = 64;
+    settings = {
+      host = "0.0.0.0";
+      inherit port;
+      # Start the router without loading a model; load Gemma on the first request.
+      models-preset = modelsPresetFile;
+      no-ui = true;
     };
     openFirewall = false;
-    extraFlags = [
-      "--no-ui"
-    ];
   };
 
   networking.firewall.extraCommands = ''
