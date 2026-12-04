@@ -5,22 +5,23 @@
   ...
 }: let
   port = 8080;
-  modelName = "gemma-4-E4B-it-qat-UD-Q4_K_XL";
-  modelUrl = "https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265";
+  modelName = "gemma-4-12B-it-qat-UD-Q4_K_XL";
+  modelUrl = "https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/resolve/980b060c40a8539ac159e0501a3e0f66a6365af3";
   model = pkgs.fetchurl {
     name = "${modelName}.gguf";
     url = "${modelUrl}/${modelName}.gguf?download=true";
-    hash = "sha256-3w/U7gcHLGB8KaChy0+YkYQmzKEvRaJ3a91u5tCaTeM=";
+    hash = "sha256-kP1E4p4NfP/rD9ANxzz9q57QsOlTBuz3gh6mNMlAw3A=";
   };
   mmproj = pkgs.fetchurl {
     name = "mmproj-F16.gguf";
     url = "${modelUrl}/mmproj-F16.gguf?download=true";
-    hash = "sha256-aiVRWe5LAbME9jOlfwF919WmnTD/9Sq7JhS/CBPO8DQ=";
+    hash = "sha256-7MTpMSjag2O32/IZPquYzxFCNT9SzqoMlcCHKZeqrdM=";
   };
   modelsPresetFile = pkgs.writeText "llama-models.ini" (lib.generators.toINI {} {
     ${modelName} = {
       model = "${model}";
       mmproj = "${mmproj}";
+      spec-type = "none";
       load-on-startup = false;
       sleep-idle-seconds = 300;
       temp = 1.0;
