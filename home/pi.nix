@@ -12,6 +12,7 @@
     "npm:@juicesharp/rpiv-web-tools"
     "git:github.com/alexei-ciobanu/pi-compaction-autocontinue"
     "npm:@howaboua/pi-codex-conversion"
+    "npm:@howaboua/pi-codex-provider"
   ];
 
   haPiScript = pkgs.writeShellScriptBin "ha-pi" (lib.replaceStrings
