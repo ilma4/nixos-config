@@ -339,6 +339,8 @@ in {
 
   xdg.configFile."waybar/config.jsonc".source = pkgs.runCommand "waybar-config.jsonc" {} ''
     substitute ${pkgs.waybar}/etc/xdg/waybar/config.jsonc "$out" \
+      --replace-fail '        "mpd",
+    ' "" \
       --replace-fail '"network",' '"custom/system-stats",' \
       --replace-fail '        "cpu",
             "memory",' "" \
