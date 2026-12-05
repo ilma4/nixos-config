@@ -7,8 +7,8 @@
 }: let
   HOME = config.home.homeDirectory;
   inherit (pkgs) stdenv;
-  isDarwin = stdenv.isDarwin;
-  isGenericLinux = stdenv.isLinux && config.targets.genericLinux.enable;
+  isDarwin = stdenv.hostPlatform.isDarwin;
+  isGenericLinux = stdenv.hostPlatform.isLinux && config.targets.genericLinux.enable;
   nixGenerationLink =
     if isGenericLinux
     then "${config.xdg.stateHome}/nix/profiles/home-manager"
@@ -570,7 +570,7 @@ in {
 
       # Keep forwarded agents reachable from tmux unless the host sets its own socket.
       profileExtra =
-        lib.mkIf (stdenv.isLinux && config.configure-ssh && !(config.home.sessionVariables ? SSH_AUTH_SOCK))
+        lib.mkIf (stdenv.hostPlatform.isLinux && config.configure-ssh && !(config.home.sessionVariables ? SSH_AUTH_SOCK))
         ''
           if [ -n "''${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ] && [ ! -h "$SSH_AUTH_SOCK" ]; then
               mkdir -p ${HOME}/.ssh

@@ -153,13 +153,13 @@ in {
             extensions = ["rust-src"] ++ lib.subtractLists (profiles.minimal ++ ["rust-docs"]) profiles.default;
             enableLibsecret = pkgs.stdenv.hostPlatform.isLinux;
           })
-        ++ lib.optional pkgs.stdenv.isDarwin pkgs.darwin.libiconv
+        ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin pkgs.darwin.libiconv
       # TODO: this is a workaround I don't remember for which
       # (lib.mkIf isNotNixOS pkgs-unstable.bazelisk)
       # (lib.mkIf isNotNixOS (pkgs.writeShellScriptBin "bazel" "exec ${pkgs.bazelisk}/bin/bazelisk \"$@\""))
       ;
 
-    home.shellAliases = lib.mkIf (pkgs.stdenv.isDarwin && config.i4.coding-agents.enable) {
+    home.shellAliases = lib.mkIf (pkgs.stdenv.hostPlatform.isDarwin && config.i4.coding-agents.enable) {
       claude = "$HOME/.local/bin/claude --dangerously-skip-permissions";
     };
 
@@ -199,7 +199,7 @@ in {
     home.sessionPath =
       ["$HOME/.local/bin"]
       ++ (
-        if pkgs.stdenv.isDarwin
+        if pkgs.stdenv.hostPlatform.isDarwin
         then ["$HOME/Library/Application Support/JetBrains/Toolbox/scripts"]
         else []
       );

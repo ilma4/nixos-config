@@ -18,12 +18,12 @@ final: prev: {
 
       cargoHash = "sha256-iRNDHmrD592Sc/HQ7AbF1CwQlBvK/0TkrnBtkqnT1Q4=";
 
-      nativeBuildInputs = final.lib.optionals final.stdenv.isLinux [
+      nativeBuildInputs = final.lib.optionals final.stdenv.hostPlatform.isLinux [
         final.pkg-config
       ];
 
       # runtime dependencies
-      buildInputs = final.lib.optionals final.stdenv.isLinux [
+      buildInputs = final.lib.optionals final.stdenv.hostPlatform.isLinux [
         final.systemd
       ];
 

@@ -7,8 +7,8 @@
   ...
 }: let
   inherit (pkgs) stdenv;
-  isDarwin = stdenv.isDarwin;
-  isNixos = stdenv.isLinux && !config.targets.genericLinux.enable;
+  isDarwin = stdenv.hostPlatform.isDarwin;
+  isNixos = stdenv.hostPlatform.isLinux && !config.targets.genericLinux.enable;
   rebuildWithSnapshot = pkgs.writeShellScript "nix-rebuild-with-snapshot" (builtins.readFile ../scripts/nix-rebuild.sh);
   rebuildSource =
     if config.flake-source == null

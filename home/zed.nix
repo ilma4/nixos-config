@@ -5,7 +5,7 @@
   ...
 }: let
   cfg = config.i4.zed;
-  isDarwin = pkgs.stdenv.isDarwin;
+  isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
   # `i4.dev.nix` lives in ./dev.nix, which is not guaranteed to be imported.
   nixToolsEnabled = lib.attrByPath ["i4" "dev" "nix" "enable"] false config;
 
