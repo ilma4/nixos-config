@@ -95,12 +95,14 @@ in {
       ];
     };
 
-    environment.systemPackages = lib.optional (config.system.configurationRevision != null) (
-      pkgs.writeShellScriptBin "i4-revision" ''
-        set -euo pipefail
-        echo '${config.system.configurationRevision}'
-      ''
-    );
+    environment.systemPackages =
+      [pkgs.jq]
+      ++ lib.optional (config.system.configurationRevision != null) (
+        pkgs.writeShellScriptBin "i4-revision" ''
+          set -euo pipefail
+          echo '${config.system.configurationRevision}'
+        ''
+      );
     system.configurationRevision = mkDefault (inputs.self.rev or inputs.self.dirtyRev or "null");
 
     security.rtkit.enable = mkDefault (!config.boot.isContainer); # realtime privileges

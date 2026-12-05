@@ -147,6 +147,7 @@ in {
 
         curl
         wget
+        jq
 
         vifm
         unrar
