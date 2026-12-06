@@ -252,16 +252,14 @@
       name = system;
       value = let
         pkgs = (pkgsSets system).stable;
+        tailscaleTools = [pkgs.terraform pkgs.sops pkgs.python3];
       in {
         mallard-bot = (import ./projects/mallard-bot {inherit pkgs;}).devShell;
         tailscale-terraform = pkgs.mkShell {
-          packages = [pkgs.terraform pkgs.sops pkgs.python3];
+          packages = tailscaleTools;
         };
         default = pkgs.mkShell {
-          packages = [
-            pkgs.bun
-            pkgs.typescript
-          ];
+          packages = [pkgs.bun pkgs.typescript] ++ tailscaleTools;
 
           shellHook = ''
             export FLAKE_LOCATION="$PWD"

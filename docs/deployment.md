@@ -29,10 +29,10 @@ Explicit extra commands below do not push or switch hosts.
 The cache is `${XDG_CACHE_HOME:-$HOME/.cache}/i4-deploy/status.json`. It records
 the last successful deployment per target, with its UTC date and deployment
 inputs. A failure or a declined offer does not clear a previous success.
-`deployed` means the cached inputs match; `pending` lists which inputs
-differ; `unrecorded` means there is no local evidence yet. Status compares host
-records with `@-` and compares extra records with this checkout. It may need
-locally missing Nix inputs to evaluate the desired recovery release.
+`status` uses the last observation if it was checked against the current
+inputs. Otherwise it compares the recorded deployment, if any, with the
+desired inputs. Status compares hosts with `@-` and extras with this checkout.
+It may need locally missing Nix inputs to evaluate the desired recovery release.
 
 The cache does not detect drift on its own. Use `status --refresh` to check
 the running host revisions, read the SSH targets' installed public keys
@@ -41,12 +41,14 @@ live recovery partition's release, embedded keys, and systemd-boot files.
 The recovery check uses read-only mounts in a private namespace; it does not
 reboot or test booting the image.
 
-Refresh reports `unknown` if a check fails or the target is unreachable.
+Refresh saves the result and its UTC check time, including `unknown` if a
+target cannot be checked. It does not change the last deployment date
+or invent one for an unrecorded target. A successful deployment supersedes
+the previous observation.
+
 The local system may not report a Git revision if it was built from a
 temporary snapshot. After a successful recorded rollout, refresh can still
-verify that the active generation matches the one that was deployed. A
-successful live check does not rewrite the cache or invent a deployment date
-for an unrecorded target.
+verify that the active generation matches the one that was deployed.
 
 ## Public SSH keys
 
@@ -80,11 +82,15 @@ Nix does **not** remove it from these devices. GitHub keys are out of scope.
 ./utils/deploy-all.py tailscale
 ```
 
-This runs the existing [Terraform wrapper](../infra/tailscale/README.md) in
-its Nix development shell. It requires the existing local state and SOPS
-credentials and asks for approval after showing Terraform's plan. Status
-tracks configuration and variable changes, not live tailnet drift; use the
-wrapper's `plan` command to check live state. For a coordinated change that
+Both `tailscale` and `status --refresh` use the Terraform and SOPS already on
+`PATH` rather than starting Nix on each call. The default development shell
+provides both: reload direnv or run `nix develop` before using them. The first
+shell load may still need to build Terraform.
+
+The [Terraform wrapper](../infra/tailscale/README.md) requires the existing
+local state and SOPS credentials. Deployment asks for approval after showing
+Terraform's plan. To see the details behind a pending live status, run the
+wrapper's `plan` command. For a coordinated change that
 requires applying Terraform **before** switching NAS, use the explicit
 `tailscale` command first and follow the ordering in the Terraform runbook.
 
@@ -112,8 +118,8 @@ Writing the recovery partition is not atomic; keep a separate bootable copy
 in case the write is interrupted. When the partition layout changes, review
 the device checks in `utils/deploy-recovery-bazzite.sh` before using this command.
 
-Run `recovery` explicitly to establish the first baseline. After that, the
-default rollout only offers another image when the set of main public keys or
+Run `recovery` explicitly to establish the first deployment baseline. After
+that, the default rollout only offers another image when the set of main public keys or
 the NixOS major release (e.g. `26.05` → `26.11`) changes. Ordinary lock-file
 updates and other ISO edits don't trigger a prompt. An explicit `recovery`
 always rebuilds and installs, including after an ISO edit.

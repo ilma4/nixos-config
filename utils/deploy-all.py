@@ -14,6 +14,7 @@ from pathlib import Path
 import platform
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -240,9 +241,10 @@ def tailscale_fingerprint():
 def terraform_command(action):
     if any(value and (key.startswith("TF_CLI_ARGS") or key in {"TF_WORKSPACE", "TF_DATA_DIR"})
            for key, value in os.environ.items()):
-        raise DeployError("Unset Terraform CLI, workspace and data-directory overrides before deploying.")
-    return ("nix", "develop", "--no-update-lock-file", ".#tailscale-terraform",
-            "--command", "./infra/tailscale/terraform.sh", action)
+        raise DeployError("Unset Terraform CLI, workspace and data-directory overrides first.")
+    if missing := [tool for tool in ("terraform", "sops") if not shutil.which(tool)]:
+        raise DeployError(f"Missing from PATH: {', '.join(missing)}. Run nix develop or reload direnv.")
+    return ("./infra/tailscale/terraform.sh", action)
 
 
 def deploy_tailscale():
@@ -335,25 +337,36 @@ def load_cache(path):
     except FileNotFoundError:
         return {}
     if not isinstance(data, dict) or any(
-        not isinstance(entry, dict)
-        or not isinstance(entry.get("deployed_at"), str)
-        or not isinstance(entry.get("inputs"), dict)
-        or not isinstance(entry.get("detail", ""), str)
+        not valid_cache_entry(entry)
         for entry in data.values()
     ):
         raise DeployError(f"Invalid deployment cache: {path}")
     return data
 
 
-def record(path, cache, job, revision, detail=None, generation=None):
-    updated = dict(cache, **{job.name: {
-        "inputs": job.desired,
-        "deployed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "source_revision": revision,
-        "detail": detail or "",
-    }})
-    if generation:
-        updated[job.name]["generation"] = generation
+def valid_cache_entry(entry):
+    if not isinstance(entry, dict) or not {"deployed_at", "observation"}.intersection(entry):
+        return False
+    if "deployed_at" in entry and not (
+        isinstance(entry["deployed_at"], str)
+        and isinstance(entry.get("inputs"), dict)
+        and isinstance(entry.get("detail", ""), str)
+    ):
+        return False
+    if "observation" not in entry:
+        return True
+    check = entry["observation"]
+    return (
+        isinstance(check, dict)
+        and isinstance(check.get("checked_at"), str)
+        and isinstance(check.get("inputs"), dict)
+        and check.get("state") in ("deployed", "pending", "unknown")
+        and isinstance(check.get("detail"), str)
+    )
+
+
+def save_entry(path, cache, name, entry):
+    updated = {**cache, name: entry}
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
         temp = Path(out.name)
         try:
@@ -366,15 +379,55 @@ def record(path, cache, job, revision, detail=None, generation=None):
     cache.update(updated)
 
 
+def timestamp():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def record(path, cache, job, revision, detail=None, generation=None):
+    entry = {
+        "inputs": job.desired,
+        "deployed_at": timestamp(),
+        "source_revision": revision,
+        "detail": detail or "",
+    }
+    if generation:
+        entry["generation"] = generation
+    # A new deployment supersedes any previous observation for this target.
+    save_entry(path, cache, job.name, entry)
+
+
+def record_observation(path, cache, job, state, detail):
+    check = {"inputs": job.desired, "checked_at": timestamp(), "state": state, "detail": detail}
+    entry = dict(cache.get(job.name, {}), observation=check)
+    save_entry(path, cache, job.name, entry)
+    return check
+
+
+def matching_observation(job, entry):
+    check = (entry or {}).get("observation")
+    return check if check and check["inputs"] == job.desired else None
+
+
 def changes(job, entry):
     return [key for key, value in job.desired.items() if entry["inputs"].get(key) != value]
 
 
-def offer(job, entry):
+def offer_reason(job, entry):
+    entry = entry or {}
+    check = matching_observation(job, entry)
+    if check and check["state"] == "deployed":
+        return None
     if job.name == "recovery":
         # No baseline means we can't claim a release or SSH key change.
-        return entry is not None and bool({"release", "keys"}.intersection(changes(job, entry)))
-    return entry is None or bool(changes(job, entry))
+        if "inputs" in entry:
+            changed = {"release", "keys"}.intersection(changes(job, entry))
+            return ", ".join(sorted(changed)) or None
+        return None
+    if check and check["state"] == "pending":
+        return check["detail"] or "live drift"
+    if "inputs" not in entry:
+        return "unrecorded"
+    return ", ".join(changes(job, entry)) or None
 
 
 COMMAND_ERRORS = (DeployError, OSError, subprocess.CalledProcessError, ValueError, KeyError)
@@ -464,26 +517,39 @@ def show_status(path, cache, *, refresh=False):
         print("Working copy is dirty: hosts compare to @-; extras compare to this checkout.")
     failed = False
     for name in (*HOSTS, *EXTRAS):
-        entry = cache.get(name)
-        last = entry["deployed_at"] if entry else "never recorded"
+        entry = cache.get(name, {})
+        last = entry.get("deployed_at", "never recorded")
         try:
             job = (Job(name, {"revision": revision}, lambda: None) if name in HOSTS
                    else extra_job(name, revision))
-            if refresh:
-                state, observed = live_status(job, entry)
-                print(f"{name:24} {state:30} {last}  {observed}".rstrip(), flush=True)
-                continue
         except COMMAND_ERRORS as error:
             print(f"{name:24} unknown ({error}); last success: {last}", flush=True)
             failed = True
             continue
-        if entry is None:
+        if refresh:
+            try:
+                state, observed = live_status(job, entry)
+            except COMMAND_ERRORS as error:
+                state, observed = "unknown", str(error)
+            check = record_observation(path, cache, job, state, observed)
+        else:
+            check = matching_observation(job, entry)
+        if check:
+            detail = f"checked {check['checked_at']}"
+            if check["detail"]:
+                detail += f" — {check['detail']}"
+            print(f"{name:24} {check['state']:30} {last}  {detail}", flush=True)
+            failed |= check["state"] == "unknown"
+            continue
+        if "inputs" not in entry:
             state = "unrecorded"
         elif changed := changes(job, entry):
             state = "pending (" + ", ".join(changed) + ")"
         else:
             state = "deployed"
         detail = f" — {entry['detail']}" if entry and entry.get("detail") else ""
+        if "observation" in entry:
+            detail += " — latest check used different inputs"
         print(f"{name:24} {state:30} {last}{detail}")
     return int(failed)
 
@@ -511,11 +577,13 @@ def deploy(selection, path, cache):
             job = extra_job(name, revision)
             if selection is None:
                 entry = cache.get(name)
-                if not offer(job, entry):
-                    if name == "recovery" and entry is None:
+                if not (reason := offer_reason(job, entry)):
+                    check = matching_observation(job, entry)
+                    if name == "recovery" and "inputs" not in (entry or {}) and not (
+                        check and check["state"] == "deployed"
+                    ):
                         print("recovery: no baseline; run deploy-all.py recovery for the first upload.")
                     continue
-                reason = "unrecorded" if entry is None else ", ".join(changes(job, entry))
                 if not confirm(f"{name} is pending ({reason}). Deploy it now?"):
                     continue
             check_revision(revision)
@@ -535,21 +603,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", nargs="?", choices=("status", "hosts", "keys", *EXTRAS),
                         help="omit for the host rollout and interactive offers for pending extras")
-    parser.add_argument("--refresh", action="store_true", help="probe live targets (status only)")
+    parser.add_argument("--refresh", action="store_true", help="probe live targets and update the status cache")
     args = parser.parse_args()
     selection = args.target
     if args.refresh and selection != "status":
         parser.error("--refresh requires status")
     path = cache_file()
     try:
-        if selection == "status":
-            return show_status(path, load_cache(path), refresh=args.refresh)
+        if selection == "status" and not args.refresh:
+            return show_status(path, load_cache(path))
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         with (path.parent / "deploy.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
-                raise DeployError("Another deployment is already running on this machine.") from error
+                raise DeployError("Another deployment or status refresh is already running on this machine.") from error
+            if args.refresh:
+                return show_status(path, load_cache(path), refresh=True)
             return deploy(selection, path, load_cache(path))
     except COMMAND_ERRORS as error:
         print(error, file=sys.stderr)

@@ -33,11 +33,12 @@ class DeploymentTest(unittest.TestCase):
     def test_recovery_only_offered_for_known_release_or_key_changes(self):
         inputs = {"release": "26.11", "keys": "new", "destination": "bazzite:new"}
         recovery = deploy.Job("recovery", inputs, lambda: None)
-        self.assertFalse(deploy.offer(recovery, None))
-        self.assertFalse(deploy.offer(recovery, {"inputs": inputs}))
-        self.assertFalse(deploy.offer(recovery, {"inputs": dict(inputs, destination="old")}))
-        self.assertTrue(deploy.offer(recovery, {"inputs": dict(inputs, release="26.05")}))
-        self.assertTrue(deploy.offer(recovery, {"inputs": dict(inputs, keys="old")}))
+        self.assertFalse(deploy.offer_reason(recovery, None))
+        self.assertFalse(deploy.offer_reason(recovery, {"inputs": inputs}))
+        self.assertFalse(deploy.offer_reason(recovery, {"inputs": dict(inputs, destination="old")}))
+        self.assertEqual(deploy.offer_reason(recovery, {"inputs": dict(inputs, release="26.05")}),
+                         "release")
+        self.assertEqual(deploy.offer_reason(recovery, {"inputs": dict(inputs, keys="old")}), "keys")
 
     def test_noninteractive_default_rolls_out_only_hosts(self):
         cache = {}
@@ -121,25 +122,62 @@ class DeploymentTest(unittest.TestCase):
             config.write_text('{"ssh":[]}')
             self.assertNotEqual(deploy.tailscale_fingerprint(), before)
 
-    def test_refresh_uses_live_result_without_rewriting_deployment_cache(self):
+    def test_refresh_persists_live_results_without_rewriting_deployment_history(self):
         name = "bazzite-keys"
         job = deploy.Job(name, {"keys": "desired"}, lambda: self.fail("status tried to deploy"))
         cache = {}
         deploy.record(self.cache_file, cache, job, REVISION)
-        before = self.cache_file.read_bytes()
+        deployment = cache[name].copy()
         with (
             patch.object(deploy, "HOSTS", ()),
             patch.object(deploy, "EXTRAS", (name,)),
             patch.object(deploy, "parent_revision", return_value=REVISION),
             patch.object(deploy, "jj", return_value=""),
             patch.object(deploy, "extra_job", return_value=job),
-            patch.object(deploy, "live_status", return_value=("pending", "1 main key missing")),
+            patch.object(deploy, "live_status", return_value=("pending", "1 main key missing")) as live,
             patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
         ):
             self.assertEqual(deploy.show_status(self.cache_file, cache, refresh=True), 0)
+            saved = deploy.load_cache(self.cache_file)
+            self.assertEqual(deploy.show_status(self.cache_file, saved), 0)
+        live.assert_called_once()
         self.assertIn("pending", stdout.getvalue())
-        self.assertIn("1 main key missing", stdout.getvalue())
-        self.assertEqual(self.cache_file.read_bytes(), before)
+        self.assertEqual(stdout.getvalue().count("1 main key missing"), 2)
+        observation = saved[name].pop("observation")
+        self.assertEqual(saved[name], deployment)
+        self.assertEqual(observation["state"], "pending")
+        self.assertRegex(observation["checked_at"], r"^\d{4}-\d{2}-\d{2}T.*\+00:00$")
+        self.assertEqual(deploy.offer_reason(job, cache[name]), "1 main key missing")
+
+    def test_refresh_can_cache_a_target_without_a_deployment_record(self):
+        job = deploy.Job("hetzner-keys", {"keys": "desired"}, lambda: None)
+        cache = {}
+        deploy.record_observation(self.cache_file, cache, job, "deployed", "")
+        saved = deploy.load_cache(self.cache_file)[job.name]
+        self.assertNotIn("deployed_at", saved)
+        self.assertIsNone(deploy.offer_reason(job, saved))
+        changed = deploy.Job(job.name, {"keys": "changed"}, job.deploy)
+        self.assertIsNone(deploy.matching_observation(changed, saved))
+        self.assertEqual(deploy.offer_reason(changed, saved), "unrecorded")
+        deploy.record(self.cache_file, cache, changed, REVISION)
+        self.assertNotIn("observation", deploy.load_cache(self.cache_file)[job.name])
+
+    def test_refresh_caches_unreachable_target_as_unknown(self):
+        name = "bazzite-keys"
+        job = deploy.Job(name, {"keys": "desired"}, lambda: None)
+        cache = {}
+        deploy.record_observation(self.cache_file, cache, job, "deployed", "")
+        with (
+            patch.object(deploy, "HOSTS", ()),
+            patch.object(deploy, "EXTRAS", (name,)),
+            patch.object(deploy, "parent_revision", return_value=REVISION),
+            patch.object(deploy, "jj", return_value=""),
+            patch.object(deploy, "extra_job", return_value=job),
+            patch.object(deploy, "live_status", side_effect=deploy.DeployError("unreachable")),
+            patch.object(sys, "stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual(deploy.show_status(self.cache_file, cache, refresh=True), 1)
+        self.assertEqual(deploy.load_cache(self.cache_file)[name]["observation"]["state"], "unknown")
 
     def test_live_keys_does_not_count_commented_or_restricted_keys(self):
         job = deploy.Job("bazzite-keys", {}, lambda: None)
@@ -172,6 +210,23 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(probe.call_args.args, ("terraform-wrapper", "status"))
         self.assertEqual(probe.call_args.kwargs["ok"], (0, 2))
 
+    def test_tailscale_uses_tools_on_path_without_invoking_nix(self):
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(deploy.shutil, "which", side_effect=lambda tool: f"/bin/{tool}"),
+        ):
+            for action in ("status", "deploy"):
+                self.assertEqual(deploy.terraform_command(action),
+                                 ("./infra/tailscale/terraform.sh", action))
+
+    def test_missing_terraform_tools_suggests_loading_the_shell(self):
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(deploy.shutil, "which", return_value=None),
+        ):
+            with self.assertRaisesRegex(deploy.DeployError, "Run nix develop or reload direnv"):
+                deploy.terraform_command("status")
+
     def test_live_recovery_checks_release_keys_and_boot_files(self):
         keys = "ssh-ed25519 first\n"
         job = deploy.Job("recovery", {"release": "26.11", "keys": deploy.sha256(keys.encode())},
@@ -198,7 +253,7 @@ class DeploymentTest(unittest.TestCase):
         publish.assert_not_called()
         entry = deploy.load_cache(self.cache_file)["recovery"]
         self.assertEqual(entry["detail"], "bazzite:ISO")
-        self.assertFalse(deploy.offer(job, entry))
+        self.assertFalse(deploy.offer_reason(job, entry))
 
     def run_receiver(self, script, *args, data):
         return subprocess.run(("sh", "-c", script, "sh", *args), input=data,
