@@ -11,19 +11,21 @@ in {
   };
 
   config = lib.mkIf cfg.enable (myLib.unifiedModules.enableForConfigurations ["isNixos"] {
-    # Enable avahi server. Machine will be avaliable by address 'hostname.local'
+    # Make the machine available at hostname.local.
     services.avahi = {
       openFirewall = true;
       enable = true;
       nssmdns4 = true;
       nssmdns6 = true;
-      ipv6 = true;
-      publish = {
-        enable = true;
-        domain = true;
-        addresses = true;
+      settings = {
+        server.use-ipv6 = true;
+        publish = {
+          disable-publishing = false;
+          publish-domain = true;
+          publish-addresses = true;
+        };
+        reflector.enable-reflector = true;
       };
-      reflector = true;
     };
   });
 }

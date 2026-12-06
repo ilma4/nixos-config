@@ -30,12 +30,11 @@ while [[ "$1" != --flake ]]; do shift; done
 if [[ -n ${expectedRef:-} ]]; then
     [[ "$2" == "$expectedRef" ]]
 else
-    [[ "$2" == git+file:///*#nas ]]
-    snapshot="${2#git+file://}"
+    [[ "$2" == path:/*#nas ]]
+    snapshot="${2#path:}"
     snapshot="${snapshot%#*}"
     printf '%s\n' "$snapshot" > "$work/snapshot"
-    git -C "$snapshot" ls-files --error-unmatch new-file >/dev/null
-    [[ ! -e "$snapshot/ignored" ]]
+    [[ -f "$snapshot/new-file" && ! -e "$snapshot/ignored" && ! -e "$snapshot/.git" ]]
 fi
 EOF
 chmod +x "$work/bin/"*

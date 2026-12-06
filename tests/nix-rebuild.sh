@@ -30,8 +30,8 @@ status=0
 GIT_INDEX_FILE="$source_dir/.git/index" bash "$helper" "$source_dir" configured-host \
     bash -c '
         set -euo pipefail
-        [[ $# == 4 && $3 == --flake && $4 == git+file:///*#configured-host ]]
-        snapshot="${4#git+file://}"
+        [[ $# == 4 && $3 == --flake && $4 == path:/*#configured-host ]]
+        snapshot="${4#path:}"
         snapshot="${snapshot%#*}"
         # Nix rejects flake paths with a symlink component (on macOS /tmp).
         [[ $(CDPATH= cd -- "$(dirname -- "$snapshot")" && pwd -P) == "$(dirname -- "$snapshot")" ]]
@@ -41,13 +41,16 @@ GIT_INDEX_FILE="$source_dir/.git/index" bash "$helper" "$source_dir" configured-
         [[ $(cat "$snapshot/edited") == new ]]
         [[ -x "$snapshot/$2" && -L "$snapshot/link" ]]
         [[ -f "$snapshot/nested/generated/keep" ]]
-        for omitted in deleted ignored tmp .jj embedded nested/generated/skip; do
+        for omitted in deleted ignored tmp .git .jj embedded nested/generated/skip; do
             [[ ! -e "$snapshot/$omitted" ]]
         done
 
-        # Verify the staged contents are visible to Nix, not just in the copy.
+        # Verify the filtered contents are visible to Nix without a dirty-tree warning.
         [[ -z ${GIT_INDEX_FILE+x} ]]
-        store_path=$(nix eval --offline --raw "${4%#*}#fixture")
+        store_path=$(nix eval --offline --option warn-dirty true --raw "${4%#*}#fixture" 2>"$1/nix-stderr")
+        if grep -F " is dirty" "$1/nix-stderr"; then
+            exit 1
+        fi
         [[ -f "$store_path/$2" && ! -e "$store_path/.git" && ! -e "$store_path/ignored" ]]
         exit 42
     ' _ "$work" "$new_file" || status=$?
@@ -60,10 +63,10 @@ rm -r "$source_dir/.git"
 bash "$helper" "$source_dir" configured-host bash -c '
     set -euo pipefail
     [[ $2 == --flake ]]
-    snapshot="${3#git+file://}"
+    snapshot="${3#path:}"
     snapshot="${snapshot%#*}"
     printf "%s\n" "$snapshot" > "$1/snapshot"
-    git -C "$snapshot" ls-files --error-unmatch flake.nix >/dev/null
+    [[ -f "$snapshot/flake.nix" && ! -e "$snapshot/.git" ]]
 ' _ "$work"
 [[ ! -e $(cat "$work/snapshot") ]]
 [[ ! -e "$source_dir/.git" ]]

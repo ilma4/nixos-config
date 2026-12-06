@@ -76,9 +76,9 @@ in {
 
   # Advertise the NAS on its LAN, without reflecting mDNS through VM and
   # container interfaces. Thread discovery uses OTBR's enp2s0 backbone.
-  services.avahi = {
-    allowInterfaces = ["enp2s0"];
-    reflector = lib.mkForce false;
+  services.avahi.settings = {
+    server.allow-interfaces = ["enp2s0"];
+    reflector.enable-reflector = lib.mkForce false;
   };
 
   # TPM2 is enrolled separately with systemd-cryptenroll, bound to PCR 7.
