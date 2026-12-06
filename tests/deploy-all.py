@@ -61,6 +61,18 @@ class DeploymentTest(unittest.TestCase):
             with self.assertRaisesRegex(deploy.DeployError, "does not match origin/main"):
                 deploy.publish()
 
+    def test_rebase_requires_new_plan_before_pushing(self):
+        with (
+            patch.object(deploy, "check_revision"),
+            patch.object(deploy, "clean_revision", return_value="b" * 40),
+            patch.object(deploy, "jj", side_effect=("upstream changed", "", "")),
+            patch.object(deploy, "confirm", return_value=True),
+            patch.object(deploy, "run") as run,
+        ):
+            with self.assertRaisesRegex(deploy.DeployError, "review the new deployment plan"):
+                deploy.publish(REVISION)
+        self.assertEqual([call.args[1] for call in run.call_args_list], ["git", "rebase"])
+
     def test_recovery_only_offered_for_known_release_or_key_changes(self):
         inputs = {"release": "26.11", "keys": "new", "destination": "bazzite:new"}
         recovery = deploy.Job("recovery", inputs, lambda: None)
@@ -71,49 +83,115 @@ class DeploymentTest(unittest.TestCase):
                          "release")
         self.assertEqual(deploy.offer_reason(recovery, {"inputs": dict(inputs, keys="old")}), "keys")
 
-    def test_noninteractive_default_rolls_out_only_hosts(self):
+    def test_hosts_yes_deploys_only_pending_hosts(self):
         cache = {}
+        def live(job, _entry):
+            return ("deployed", "") if job.name == "quicksilver" else ("pending", "old")
+
         with (
+            patch.object(deploy, "clean_revision", return_value=REVISION),
             patch.object(deploy, "publish", return_value=REVISION),
             patch.object(deploy.sys.stdin, "isatty", return_value=False),
             patch.object(deploy, "deploy_host", return_value=REVISION) as host,
             patch.object(deploy, "extra_job") as extra,
+            patch.object(deploy, "live_status", side_effect=live),
         ):
-            self.assertEqual(deploy.deploy(None, self.cache_file, cache), 0)
-        self.assertEqual([call.args[0] for call in host.call_args_list], list(deploy.HOSTS))
+            self.assertEqual(deploy.deploy("hosts", self.cache_file, cache, yes=True), 0)
+        self.assertEqual([call.args[0] for call in host.call_args_list], list(deploy.HOSTS[:-1]))
         extra.assert_not_called()
         saved = deploy.load_cache(self.cache_file)
         self.assertEqual(set(saved), set(deploy.HOSTS))
         self.assertEqual(saved, cache)
-        for entry in saved.values():
+        self.assertNotIn("deployed_at", saved["quicksilver"])
+        for name in deploy.HOSTS[:-1]:
+            entry = saved[name]
             self.assertEqual(entry["inputs"], {"revision": REVISION})
             self.assertRegex(entry["deployed_at"], r"^\d{4}-\d{2}-\d{2}T.*\+00:00$")
 
-    def test_default_offers_each_pending_extra_but_not_initial_recovery(self):
+    def test_default_checks_everything_then_asks_then_executes_approved_jobs(self):
+        events = []
+
         def fake_extra(name, _revision):
-            return deploy.Job(name, {"keys": "new"}, lambda: self.fail("Declined job ran"))
+            return deploy.Job(name, {"keys": "new"}, lambda: events.append(("apply", name)))
+
+        def live(job, _entry):
+            events.append(("check", job.name))
+            return ("unknown", "unreachable") if job.name == "quicksilver" else ("pending", "old")
+
+        def approve(question):
+            name = question.removeprefix("Deploy ").removesuffix("?")
+            events.append(("ask", name))
+            return name in ("nas", "keenetic-keys")
+
+        def publish(revision):
+            self.assertEqual(revision, REVISION)
+            events.append(("push", "main"))
+            return REVISION
+
+        def host(name, _revision):
+            events.append(("apply", name))
+            return REVISION
 
         with (
-            patch.object(deploy, "publish", return_value=REVISION),
+            patch.object(deploy, "clean_revision", return_value=REVISION),
+            patch.object(deploy, "publish", side_effect=publish),
             patch.object(deploy.sys.stdin, "isatty", return_value=True),
-            patch.object(deploy, "deploy_host", return_value=REVISION),
+            patch.object(deploy, "deploy_host", side_effect=host),
             patch.object(deploy, "extra_job", side_effect=fake_extra),
-            patch.object(deploy, "confirm", return_value=False) as confirm,
+            patch.object(deploy, "live_status", side_effect=live),
+            patch.object(deploy, "confirm", side_effect=approve),
         ):
             self.assertEqual(deploy.deploy(None, self.cache_file, {}), 0)
-        self.assertEqual([call.args[0].split()[0] for call in confirm.call_args_list],
-                         list(deploy.EXTRAS[:-1]))
+        checks = [("check", name) for name in (*deploy.HOSTS, *deploy.EXTRAS)]
+        prompts = [("ask", name) for name in (*deploy.HOSTS[:-1], *deploy.EXTRAS[:-1])]
+        self.assertEqual(events, [*checks, *prompts, ("push", "main"),
+                                  ("apply", "nas"), ("apply", "keenetic-keys")])
+
+    def test_all_declined_or_noninteractive_never_pushes(self):
+        for interactive in (True, False):
+            with (
+                patch.object(deploy, "clean_revision", return_value=REVISION),
+                patch.object(deploy, "publish") as publish,
+                patch.object(deploy.sys.stdin, "isatty", return_value=interactive),
+                patch.object(deploy, "live_status", return_value=("pending", "old")),
+                patch.object(deploy, "confirm", return_value=False),
+                patch.object(deploy, "apply_job") as apply,
+            ):
+                if interactive:
+                    self.assertEqual(deploy.deploy("hosts", self.cache_file, {}), 0)
+                else:
+                    with self.assertRaisesRegex(deploy.DeployError, "Use a terminal"):
+                        deploy.deploy("hosts", self.cache_file, {})
+            publish.assert_not_called()
+            apply.assert_not_called()
+
+    def test_selecting_only_an_extra_does_not_push(self):
+        extra = deploy.Job("keenetic-keys", {"keys": "desired"}, lambda: None)
+        with (
+            patch.object(deploy, "clean_revision", return_value=REVISION),
+            patch.object(deploy, "deployment_plan", return_value=[extra]),
+            patch.object(deploy.sys.stdin, "isatty", return_value=True),
+            patch.object(deploy, "confirm", return_value=True),
+            patch.object(deploy, "publish") as publish,
+            patch.object(deploy, "apply_job") as apply,
+        ):
+            cache = {}
+            self.assertEqual(deploy.deploy(None, self.cache_file, cache), 0)
+        publish.assert_not_called()
+        apply.assert_called_once_with(extra, REVISION, self.cache_file, cache)
 
     def test_actual_remote_revision_recorded_and_other_hosts_still_attempted(self):
         with (
+            patch.object(deploy, "clean_revision", return_value=REVISION),
             patch.object(deploy, "publish", return_value=REVISION),
+            patch.object(deploy, "live_status", return_value=("pending", "old")),
             patch.object(deploy, "deploy_host",
                          side_effect=(REVISION, "b" * 40, deploy.DeployError("failed"))),
         ):
-            self.assertEqual(deploy.deploy("hosts", self.cache_file, {}), 1)
+            self.assertEqual(deploy.deploy("hosts", self.cache_file, {}, yes=True), 1)
         saved = deploy.load_cache(self.cache_file)
         self.assertEqual(saved["nas"]["inputs"], {"revision": "b" * 40})
-        self.assertNotIn("quicksilver", saved)
+        self.assertNotIn("deployed_at", saved["quicksilver"])
 
     def test_failed_extra_preserves_cache(self):
         def fail():

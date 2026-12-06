@@ -6,15 +6,25 @@ SSH access used for the previous Bash script:
 ```sh
 ./utils/deploy-all.py status           # show cached results without connecting to targets
 ./utils/deploy-all.py status --refresh # check live state without deploying
-./utils/deploy-all.py          # hosts first; offer pending extras at a terminal
-./utils/deploy-all.py hosts    # hosts only, even when interactive
+./utils/deploy-all.py          # check targets, ask what to deploy, then apply
+./utils/deploy-all.py hosts    # check and approve host updates only
+./utils/deploy-all.py hosts --yes  # deploy pending hosts without asking
 ```
 
 Deployments require committed changes and a clean, empty working change on top
-of the revision to roll out. The host rollout is unchanged in scope: reconcile
-with `origin/main` (ask before rebasing), push `@-`, run `nix-rebuild` on the
-caller, then invoke the signed updater on NAS (LAN first) and Quicksilver
-(Tailscale SSH). If Jujutsu signs on push, deploy uses the new commit ID
+of the revision to roll out. The default command checks all targets live and
+saves the results. It then asks about pending targets individually, with
+**No** as the default. It collects all choices before pushing or deploying
+anything. Up-to-date targets and unreachable remote targets are skipped. A
+local host whose running revision is unknown can still be selected to
+establish a deployment baseline. Without a terminal, use `hosts --yes` for
+an unattended host rollout.
+
+If any hosts were selected, the script reconciles with `origin/main` and
+pushes `@-` before deploying them. If a rebase is needed and approved, rerun
+the command to review the plan for the new revision. For approved hosts it runs
+`nix-rebuild` on the caller and uses the signed updater on NAS (LAN first) and
+Quicksilver (Tailscale SSH). If Jujutsu signs on push, deploy uses the new commit ID
 after verifying that the change and its contents are unchanged and match
 what was pushed. Host jobs run sequentially, retry failures, and are all
 attempted even if one fails. Remote successes record their reported
@@ -22,9 +32,8 @@ attempted even if one fails. Remote successes record their reported
 record refers to the clean checkout passed through the normal `nix-rebuild`
 workflow, which uses a temporary snapshot with no original Git revision.
 
-The default invocation offers pending extras individually, with **No** as the
-default. A non-interactive default invocation runs only the host rollout.
-Explicit extra commands below do not push or switch hosts.
+Explicit extra commands below don't run the full preflight or push or switch
+hosts. Terraform still shows its own plan and asks for approval before applying.
 
 ## What the status means
 

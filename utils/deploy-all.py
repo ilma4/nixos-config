@@ -103,8 +103,11 @@ def confirm(message, *, default=False):
     return reply in ("y", "yes") or (not reply and default)
 
 
-def publish():
-    clean_revision()
+def publish(expected=None):
+    if expected is None:
+        clean_revision()
+    else:
+        check_revision(expected)
     run("jj", "git", "fetch", "--remote", "origin", "--branch", "main")
     remote_only = "@-..main@origin"
     if changes := jj("log", "--no-graph", "--color", "never", "-r", remote_only,
@@ -118,6 +121,8 @@ def publish():
         if jj("log", "--no-graph", "-r", remote_only, "-T", "commit_id"):
             raise DeployError("Deployment target still does not contain origin/main.")
     revision = clean_revision()
+    if expected is not None and revision != expected:
+        raise DeployError("Rebased onto origin/main. Rerun to review the new deployment plan; nothing was pushed.")
     run("jj", "bookmark", "move", "main", "--to", revision)
     run("jj", "git", "push", "--remote", "origin", "--bookmark", "main")
     # Jujutsu can sign on push, rewriting the commit's Git ID and @-.
@@ -533,6 +538,20 @@ def live_status(job, entry):
     return ("pending" if pending else "deployed", "; ".join([version, *pending]))
 
 
+def target_job(name, revision):
+    if name in HOSTS:
+        return Job(name, {"revision": revision}, lambda: deploy_host(name, revision))
+    return extra_job(name, revision)
+
+
+def refresh_job(path, cache, job):
+    try:
+        state, detail = live_status(job, cache.get(job.name, {}))
+    except COMMAND_ERRORS as error:
+        state, detail = "unknown", str(error)
+    return record_observation(path, cache, job, state, detail)
+
+
 def show_status(path, cache, *, refresh=False):
     revision = parent_revision()
     print(f"Live status (last success dates from {path})" if refresh
@@ -544,20 +563,12 @@ def show_status(path, cache, *, refresh=False):
         entry = cache.get(name, {})
         last = entry.get("deployed_at", "never recorded")
         try:
-            job = (Job(name, {"revision": revision}, lambda: None) if name in HOSTS
-                   else extra_job(name, revision))
+            job = target_job(name, revision)
         except COMMAND_ERRORS as error:
             print(f"{name:24} unknown ({error}); last success: {last}", flush=True)
             failed = True
             continue
-        if refresh:
-            try:
-                state, observed = live_status(job, entry)
-            except COMMAND_ERRORS as error:
-                state, observed = "unknown", str(error)
-            check = record_observation(path, cache, job, state, observed)
-        else:
-            check = matching_observation(job, entry)
+        check = refresh_job(path, cache, job) if refresh else matching_observation(job, entry)
         if check:
             detail = f"checked {check['checked_at']}"
             if check["detail"]:
@@ -578,47 +589,73 @@ def show_status(path, cache, *, refresh=False):
     return int(failed)
 
 
-def deploy(selection, path, cache):
-    revision = publish() if selection in (None, "hosts") else clean_revision()
-    failed = False
-    if selection in (None, "hosts"):
-        for name in HOSTS:
-            try:
-                actual = deploy_host(name, revision)
-                generation = current_generation() if name == LOCAL else None
-                record(path, cache, Job(name, {"revision": actual}, lambda: None), actual, actual,
-                       generation=generation)
-                if actual != revision:
-                    raise DeployError(f"switched to {actual}, not requested revision {revision}")
-            except COMMAND_ERRORS as error:
-                print(f"{name}: {error}", file=sys.stderr)
-                failed = True
-    if selection == "hosts" or (selection is None and not sys.stdin.isatty()):
-        return int(failed)
-    names = EXTRAS if selection is None else KEY_JOBS if selection == "keys" else (selection,)
+def deployment_plan(names, revision, path, cache):
+    candidates = []
+    print(f"Checking deployment targets for {revision[:12]}:", flush=True)
     for name in names:
         try:
-            job = extra_job(name, revision)
-            if selection is None:
-                entry = cache.get(name)
-                if not (reason := offer_reason(job, entry)):
-                    check = matching_observation(job, entry)
-                    if name == "recovery" and "inputs" not in (entry or {}) and not (
-                        check and check["state"] == "deployed"
-                    ):
-                        print("recovery: no baseline; run deploy-all.py recovery for the first upload.")
-                    continue
-                if not confirm(f"{name} is pending ({reason}). Deploy it now?"):
-                    continue
-            check_revision(revision)
-            detail = job.deploy()
-            check_revision(revision)
-            if job.desired != extra_job(name, revision).desired:
-                raise DeployError("Inputs changed during deployment; success was not recorded.")
-            record(path, cache, job, revision, detail)
-            print(f"{name}: deployment recorded.")
+            job = target_job(name, revision)
         except COMMAND_ERRORS as error:
-            print(f"{name}: {error}", file=sys.stderr)
+            print(f"  {name}: unknown — {error}", flush=True)
+            continue
+        check = refresh_job(path, cache, job)
+        state, detail = check["state"], check["detail"]
+        if state == "pending":
+            if offer_reason(job, cache[name]):
+                candidates.append(job)
+            else:
+                detail += "; not offered automatically (use the explicit recovery command)"
+        elif state == "unknown" and name == LOCAL:
+            # A local nix-rebuild can be needed to establish a generation baseline.
+            candidates.append(job)
+            detail += "; can rebuild to establish a baseline"
+        print(f"  {name}: {state}" + (f" — {detail}" if detail else ""), flush=True)
+    return candidates
+
+
+def apply_job(job, revision, path, cache):
+    check_revision(revision)
+    current = target_job(job.name, revision)
+    if current.desired != job.desired and job.name not in HOSTS:
+        raise DeployError("Inputs changed since the plan. Review a new plan before deploying.")
+    detail = current.deploy()
+    if job.name in HOSTS:
+        generation = current_generation() if job.name == LOCAL else None
+        actual = Job(job.name, {"revision": detail}, current.deploy)
+        record(path, cache, actual, detail, detail, generation=generation)
+        if detail != revision:
+            raise DeployError(f"switched to {detail}, not requested revision {revision}")
+    else:
+        check_revision(revision)
+        if current.desired != extra_job(job.name, revision).desired:
+            raise DeployError("Inputs changed during deployment; success was not recorded.")
+        record(path, cache, current, revision, detail)
+        print(f"{job.name}: deployment recorded.")
+
+
+def deploy(selection, path, cache, *, yes=False):
+    revision = clean_revision()
+    if selection in (None, "hosts"):
+        names = HOSTS if selection == "hosts" else (*HOSTS, *EXTRAS)
+        candidates = deployment_plan(names, revision, path, cache)
+        if candidates and not (yes or sys.stdin.isatty()):
+            raise DeployError("No changes applied. Use a terminal to approve the plan, or hosts --yes.")
+        jobs = [job for job in candidates if yes or confirm(f"Deploy {job.name}?")]
+        if not jobs:
+            print("Nothing selected; nothing was pushed or deployed.")
+            return 0
+    else:
+        names = KEY_JOBS if selection == "keys" else (selection,)
+        jobs = [extra_job(name, revision) for name in names]
+    check_revision(revision)
+    if any(job.name in HOSTS for job in jobs):
+        revision = publish(revision)
+    failed = False
+    for job in jobs:
+        try:
+            apply_job(job, revision, path, cache)
+        except COMMAND_ERRORS as error:
+            print(f"{job.name}: {error}", file=sys.stderr)
             failed = True
     return int(failed)
 
@@ -626,12 +663,15 @@ def deploy(selection, path, cache):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", nargs="?", choices=("status", "hosts", "keys", *EXTRAS),
-                        help="omit for the host rollout and interactive offers for pending extras")
+                        help="omit to check all targets, then approve pending deployments")
     parser.add_argument("--refresh", action="store_true", help="probe live targets and update the status cache")
+    parser.add_argument("--yes", action="store_true", help="approve the host-only plan without prompting")
     args = parser.parse_args()
     selection = args.target
     if args.refresh and selection != "status":
         parser.error("--refresh requires status")
+    if args.yes and selection != "hosts":
+        parser.error("--yes requires hosts")
     path = cache_file()
     try:
         if selection == "status" and not args.refresh:
@@ -644,7 +684,7 @@ def main():
                 raise DeployError("Another deployment or status refresh is already running on this machine.") from error
             if args.refresh:
                 return show_status(path, load_cache(path), refresh=True)
-            return deploy(selection, path, load_cache(path))
+            return deploy(selection, path, load_cache(path), yes=args.yes)
     except COMMAND_ERRORS as error:
         print(error, file=sys.stderr)
         return 1
