@@ -30,6 +30,37 @@ class DeploymentTest(unittest.TestCase):
         self.home = Path(directory.name)
         self.cache_file = self.home / "status.json"
 
+    def test_publish_uses_commit_id_rewritten_by_sign_on_push(self):
+        signed = "b" * 40
+        # No upstream changes; signing rewrote the ID but not the change or its tree.
+        with (
+            patch.object(deploy, "clean_revision", side_effect=(REVISION, REVISION, signed)),
+            patch.object(deploy, "jj", side_effect=("", "same-change", "same-change", "")),
+            patch.object(deploy, "revision_at", return_value=signed) as revision_at,
+            patch.object(deploy, "run"),
+        ):
+            self.assertEqual(deploy.publish(), signed)
+        revision_at.assert_called_once_with("main@origin")
+
+    def test_publish_rejects_rewritten_contents(self):
+        with (
+            patch.object(deploy, "clean_revision", side_effect=(REVISION, REVISION, "b" * 40)),
+            patch.object(deploy, "jj", side_effect=("", "same-change", "same-change", "M file")),
+            patch.object(deploy, "run"),
+        ):
+            with self.assertRaisesRegex(deploy.DeployError, "contents changed while pushing"):
+                deploy.publish()
+
+    def test_publish_rejects_mismatched_remote_revision(self):
+        with (
+            patch.object(deploy, "clean_revision", return_value=REVISION),
+            patch.object(deploy, "jj", return_value=""),
+            patch.object(deploy, "revision_at", return_value="b" * 40),
+            patch.object(deploy, "run"),
+        ):
+            with self.assertRaisesRegex(deploy.DeployError, "does not match origin/main"):
+                deploy.publish()
+
     def test_recovery_only_offered_for_known_release_or_key_changes(self):
         inputs = {"release": "26.11", "keys": "new", "destination": "bazzite:new"}
         recovery = deploy.Job("recovery", inputs, lambda: None)

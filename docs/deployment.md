@@ -14,7 +14,9 @@ Deployments require committed changes and a clean, empty working change on top
 of the revision to roll out. The host rollout is unchanged in scope: reconcile
 with `origin/main` (ask before rebasing), push `@-`, run `nix-rebuild` on the
 caller, then invoke the signed updater on NAS (LAN first) and Quicksilver
-(Tailscale SSH). Host jobs run sequentially, retry failures, and are all
+(Tailscale SSH). If Jujutsu signs on push, deploy uses the new commit ID
+after verifying that the change and its contents are unchanged and match
+what was pushed. Host jobs run sequentially, retry failures, and are all
 attempted even if one fails. Remote successes record their reported
 `i4-revision`, which is checked against the requested revision. The local
 record refers to the clean checkout passed through the normal `nix-rebuild`

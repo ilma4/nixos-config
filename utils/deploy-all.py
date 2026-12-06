@@ -71,11 +71,15 @@ def jj(*args):
     return output("jj", *args)
 
 
-def parent_revision():
-    revision = jj("log", "--no-graph", "-r", "@-", "-T", 'commit_id ++ "\\n"')
+def revision_at(revset):
+    revision = jj("log", "--no-graph", "-r", revset, "-T", 'commit_id ++ "\\n"')
     if not REV_RE.fullmatch(revision):
-        raise DeployError("Expected exactly one parent commit (@-).")
+        raise DeployError(f"Expected exactly one commit at {revset}.")
     return revision
+
+
+def parent_revision():
+    return revision_at("@-")
 
 
 def clean_revision():
@@ -116,7 +120,17 @@ def publish():
     revision = clean_revision()
     run("jj", "bookmark", "move", "main", "--to", revision)
     run("jj", "git", "push", "--remote", "origin", "--bookmark", "main")
-    return revision
+    # Jujutsu can sign on push, rewriting the commit's Git ID and @-.
+    published = clean_revision()
+    if published != revision:
+        before = jj("log", "--no-graph", "-r", revision, "-T", "change_id")
+        after = jj("log", "--no-graph", "-r", published, "-T", "change_id")
+        if before != after or jj("diff", "--from", revision, "--to", published, "--summary"):
+            raise DeployError("The deployment change or its contents changed while pushing. Review and retry.")
+        print(f"Using published revision {published[:12]} (was {revision[:12]} before push).", flush=True)
+    if revision_at("main@origin") != published:
+        raise DeployError("The deployment revision does not match origin/main after the push.")
+    return published
 
 
 def deploy_host(name, revision):
