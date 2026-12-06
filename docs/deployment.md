@@ -1,0 +1,119 @@
+# Deployment and status
+
+Run from the deployment checkout with Python 3.11+, Jujutsu, Nix, and the same
+SSH access used for the previous Bash script:
+
+```sh
+./utils/deploy-all.py status           # show cached results without connecting to targets
+./utils/deploy-all.py status --refresh # check live state without deploying
+./utils/deploy-all.py          # hosts first; offer pending extras at a terminal
+./utils/deploy-all.py hosts    # hosts only, even when interactive
+```
+
+Deployments require committed changes and a clean, empty working change on top
+of the revision to roll out. The host rollout is unchanged in scope: reconcile
+with `origin/main` (ask before rebasing), push `@-`, run `nix-rebuild` on the
+caller, then invoke the signed updater on NAS (LAN first) and Quicksilver
+(Tailscale SSH). Host jobs run sequentially, retry failures, and are all
+attempted even if one fails. Remote successes record their reported
+`i4-revision`, which is checked against the requested revision. The local
+record refers to the clean checkout passed through the normal `nix-rebuild`
+workflow, which uses a temporary snapshot with no original Git revision.
+
+The default invocation offers pending extras individually, with **No** as the
+default. A non-interactive default invocation runs only the host rollout.
+Explicit extra commands below do not push or switch hosts.
+
+## What the status means
+
+The cache is `${XDG_CACHE_HOME:-$HOME/.cache}/i4-deploy/status.json`. It records
+the last successful deployment per target, with its UTC date and deployment
+inputs. A failure or a declined offer does not clear a previous success.
+`deployed` means the cached inputs match; `pending` lists which inputs
+differ; `unrecorded` means there is no local evidence yet. Status compares host
+records with `@-` and compares extra records with this checkout. It may need
+locally missing Nix inputs to evaluate the desired recovery release.
+
+The cache does not detect drift on its own. Use `status --refresh` to check
+the running host revisions, read the SSH targets' installed public keys
+(port 23 on Hetzner), run a Terraform plan without applying, and inspect the
+live recovery partition's release, embedded keys, and systemd-boot files.
+The recovery check uses read-only mounts in a private namespace; it does not
+reboot or test booting the image.
+
+Refresh reports `unknown` if a check fails or the target is unreachable.
+The local system may not report a Git revision if it was built from a
+temporary snapshot. After a successful recorded rollout, refresh can still
+verify that the active generation matches the one that was deployed. A
+successful live check does not rewrite the cache or invent a deployment date
+for an unrecorded target.
+
+## Public SSH keys
+
+```sh
+./utils/deploy-all.py keys
+./utils/deploy-all.py bazzite-keys
+./utils/deploy-all.py keenetic-keys
+./utils/deploy-all.py hetzner-keys
+```
+
+All three use `constants.nix:main-pub-keys`. Bazzite uses `ilma4@bazzite`;
+Keenetic uses the `keenetic` OpenSSH alias and a normal shell with
+`~/.ssh/authorized_keys`. Configure the router's SSH user and port in
+`~/.ssh/config` or set `DEPLOY_KEENETIC_SSH=user@host` (use SSH config for a
+nonstandard port). Set up and verify known host keys before the first run;
+the tool does not accept unknown host keys automatically.
+
+On Bazzite and Keenetic, keys are appended only if missing. The script refuses
+to add an unrestricted copy of a key that already appears with options such as
+`from=` or `command=`. Hetzner uses its [additive `install-ssh-key` command][hetzner]
+on port 23. Existing credentials are required to log in. A deployment record
+means the install completed, not that every private key was tested. Verify
+logins with the new key before retiring an old one. Removing a public key from
+Nix does **not** remove it from these devices. GitHub keys are out of scope.
+
+[hetzner]: https://docs.hetzner.com/storage/storage-box/backup-space-ssh-keys/
+
+## Tailscale
+
+```sh
+./utils/deploy-all.py tailscale
+```
+
+This runs the existing [Terraform wrapper](../infra/tailscale/README.md) in
+its Nix development shell. It requires the existing local state and SOPS
+credentials and asks for approval after showing Terraform's plan. Status
+tracks configuration and variable changes, not live tailnet drift; use the
+wrapper's `plan` command to check live state. For a coordinated change that
+requires applying Terraform **before** switching NAS, use the explicit
+`tailscale` command first and follow the ordering in the Terraform runbook.
+
+## Recovery ISO on Bazzite
+
+This workflow targets the machine reachable as `ilma4@bazzite`. It overwrites
+the **existing 4 GiB NixOS recovery partition** `/dev/nvme0n1p3`, not a
+directory or the whole disk. The script checks the partition UUID, label, size,
+and mount state, and requires the expected EFI partition and existing recovery
+entry under `/boot`. It needs non-interactive sudo on that machine.
+
+```sh
+./utils/deploy-all.py recovery
+```
+
+The recovery command builds the [troubleshooting ISO](troubleshooting-iso.md)
+on x86_64 Linux (from macOS it uses `msi-modern.local`). It verifies the
+uploaded ISO's SHA-256 before writing and compares the written bytes to the
+image. It then replaces the **NixOS emergency recovery** systemd-boot entry
+with one that uses the new ISO's matching kernel, initrd, and boot options.
+It doesn't repartition, change the normal boot default, or reboot. To use it,
+choose **NixOS emergency recovery** in the systemd-boot menu.
+
+Writing the recovery partition is not atomic; keep a separate bootable copy
+in case the write is interrupted. When the partition layout changes, review
+the device checks in `utils/deploy-recovery-bazzite.sh` before using this command.
+
+Run `recovery` explicitly to establish the first baseline. After that, the
+default rollout only offers another image when the set of main public keys or
+the NixOS major release (e.g. `26.05` → `26.11`) changes. Ordinary lock-file
+updates and other ISO edits don't trigger a prompt. An explicit `recovery`
+always rebuilds and installs, including after an ISO edit.

@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+
+
+spec = importlib.util.spec_from_file_location(
+    "deploy_all", Path(__file__).resolve().parents[1] / "utils" / "deploy-all.py"
+)
+deploy = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = deploy
+spec.loader.exec_module(deploy)
+
+REVISION = "a" * 40
+
+
+class DeploymentTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.cache_file = self.home / "status.json"
+
+    def test_recovery_only_offered_for_known_release_or_key_changes(self):
+        inputs = {"release": "26.11", "keys": "new", "destination": "bazzite:new"}
+        recovery = deploy.Job("recovery", inputs, lambda: None)
+        self.assertFalse(deploy.offer(recovery, None))
+        self.assertFalse(deploy.offer(recovery, {"inputs": inputs}))
+        self.assertFalse(deploy.offer(recovery, {"inputs": dict(inputs, destination="old")}))
+        self.assertTrue(deploy.offer(recovery, {"inputs": dict(inputs, release="26.05")}))
+        self.assertTrue(deploy.offer(recovery, {"inputs": dict(inputs, keys="old")}))
+
+    def test_noninteractive_default_rolls_out_only_hosts(self):
+        cache = {}
+        with (
+            patch.object(deploy, "publish", return_value=REVISION),
+            patch.object(deploy.sys.stdin, "isatty", return_value=False),
+            patch.object(deploy, "deploy_host", return_value=REVISION) as host,
+            patch.object(deploy, "extra_job") as extra,
+        ):
+            self.assertEqual(deploy.deploy(None, self.cache_file, cache), 0)
+        self.assertEqual([call.args[0] for call in host.call_args_list], list(deploy.HOSTS))
+        extra.assert_not_called()
+        saved = deploy.load_cache(self.cache_file)
+        self.assertEqual(set(saved), set(deploy.HOSTS))
+        self.assertEqual(saved, cache)
+        for entry in saved.values():
+            self.assertEqual(entry["inputs"], {"revision": REVISION})
+            self.assertRegex(entry["deployed_at"], r"^\d{4}-\d{2}-\d{2}T.*\+00:00$")
+
+    def test_default_offers_each_pending_extra_but_not_initial_recovery(self):
+        def fake_extra(name, _revision):
+            return deploy.Job(name, {"keys": "new"}, lambda: self.fail("Declined job ran"))
+
+        with (
+            patch.object(deploy, "publish", return_value=REVISION),
+            patch.object(deploy.sys.stdin, "isatty", return_value=True),
+            patch.object(deploy, "deploy_host", return_value=REVISION),
+            patch.object(deploy, "extra_job", side_effect=fake_extra),
+            patch.object(deploy, "confirm", return_value=False) as confirm,
+        ):
+            self.assertEqual(deploy.deploy(None, self.cache_file, {}), 0)
+        self.assertEqual([call.args[0].split()[0] for call in confirm.call_args_list],
+                         list(deploy.EXTRAS[:-1]))
+
+    def test_actual_remote_revision_recorded_and_other_hosts_still_attempted(self):
+        with (
+            patch.object(deploy, "publish", return_value=REVISION),
+            patch.object(deploy, "deploy_host",
+                         side_effect=(REVISION, "b" * 40, deploy.DeployError("failed"))),
+        ):
+            self.assertEqual(deploy.deploy("hosts", self.cache_file, {}), 1)
+        saved = deploy.load_cache(self.cache_file)
+        self.assertEqual(saved["nas"]["inputs"], {"revision": "b" * 40})
+        self.assertNotIn("quicksilver", saved)
+
+    def test_failed_extra_preserves_cache(self):
+        def fail():
+            raise deploy.DeployError("upload failed")
+
+        job = deploy.Job("recovery", {"keys": "old"}, fail)
+        cache = {}
+        deploy.record(self.cache_file, cache, job, REVISION, "last ISO")
+        before = self.cache_file.read_bytes()
+        with (
+            patch.object(deploy, "clean_revision", return_value=REVISION),
+            patch.object(deploy, "extra_job", return_value=job),
+        ):
+            self.assertEqual(deploy.deploy("recovery", self.cache_file, cache), 1)
+        self.assertEqual(self.cache_file.read_bytes(), before)
+
+    def test_public_key_fingerprint_ignores_order_and_comments(self):
+        kind = b"ssh-ed25519"
+        prefix = len(kind).to_bytes(4, "big") + kind
+        keys = [f"ssh-ed25519 {deploy.base64.b64encode(prefix + blob).decode()}"
+                for blob in (b"example-1", b"example-2")]
+        first = json.dumps([key + " original comment" for key in keys])
+        second = json.dumps([key + " different comment" for key in reversed(keys)])
+        with patch.object(deploy, "output", side_effect=(first, second)):
+            self.assertEqual(deploy.public_keys(), deploy.public_keys())
+
+    def test_tailscale_status_tracks_config_but_not_state(self):
+        project = self.home / "infra" / "tailscale"
+        project.mkdir(parents=True)
+        state = project / "terraform.tfstate"
+        config = project / "policy.hujson"
+        config.write_text("{}")
+        with patch.object(deploy, "ROOT", self.home):
+            before = deploy.tailscale_fingerprint()
+            state.write_text("changed state")
+            self.assertEqual(deploy.tailscale_fingerprint(), before)
+            config.write_text('{"ssh":[]}')
+            self.assertNotEqual(deploy.tailscale_fingerprint(), before)
+
+    def test_refresh_uses_live_result_without_rewriting_deployment_cache(self):
+        name = "bazzite-keys"
+        job = deploy.Job(name, {"keys": "desired"}, lambda: self.fail("status tried to deploy"))
+        cache = {}
+        deploy.record(self.cache_file, cache, job, REVISION)
+        before = self.cache_file.read_bytes()
+        with (
+            patch.object(deploy, "HOSTS", ()),
+            patch.object(deploy, "EXTRAS", (name,)),
+            patch.object(deploy, "parent_revision", return_value=REVISION),
+            patch.object(deploy, "jj", return_value=""),
+            patch.object(deploy, "extra_job", return_value=job),
+            patch.object(deploy, "live_status", return_value=("pending", "1 main key missing")),
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+        ):
+            self.assertEqual(deploy.show_status(self.cache_file, cache, refresh=True), 0)
+        self.assertIn("pending", stdout.getvalue())
+        self.assertIn("1 main key missing", stdout.getvalue())
+        self.assertEqual(self.cache_file.read_bytes(), before)
+
+    def test_live_keys_does_not_count_commented_or_restricted_keys(self):
+        job = deploy.Job("bazzite-keys", {}, lambda: None)
+        with (
+            patch.object(deploy, "public_keys", return_value="ssh-ed25519 first\nssh-ed25519 second\n"),
+            patch.object(deploy, "live_authorized_keys", return_value=(
+                "# ssh-ed25519 second\n" 'from="192.0.2.0/24" ssh-ed25519 second\n'
+                "ssh-ed25519 first some comment\n"
+            )),
+        ):
+            self.assertEqual(deploy.live_status(job, None), ("pending", "1 main key(s) missing"))
+
+    def test_live_local_requires_matching_active_generation_if_revision_is_null(self):
+        job = deploy.Job(deploy.LOCAL, {"revision": REVISION}, lambda: None)
+        entry = {"generation": "/nix/store/deployed", "inputs": job.desired}
+        with patch.object(deploy, "probe", return_value=SimpleNamespace(stdout="null\n")):
+            with patch.object(deploy, "current_generation", return_value="/nix/store/deployed"):
+                self.assertEqual(deploy.live_status(job, entry)[0], "deployed")
+            with patch.object(deploy, "current_generation", return_value="/nix/store/other"):
+                with self.assertRaises(deploy.DeployError):
+                    deploy.live_status(job, entry)
+
+    def test_live_tailscale_plan_exit_two_means_pending(self):
+        job = deploy.Job("tailscale", {}, lambda: None)
+        with (
+            patch.object(deploy, "terraform_command", return_value=("terraform-wrapper", "status")),
+            patch.object(deploy, "probe", return_value=SimpleNamespace(returncode=2)) as probe,
+        ):
+            self.assertEqual(deploy.live_status(job, None), ("pending", "Terraform plan has changes"))
+        self.assertEqual(probe.call_args.args, ("terraform-wrapper", "status"))
+        self.assertEqual(probe.call_args.kwargs["ok"], (0, 2))
+
+    def test_live_recovery_checks_release_keys_and_boot_files(self):
+        keys = "ssh-ed25519 first\n"
+        job = deploy.Job("recovery", {"release": "26.11", "keys": deploy.sha256(keys.encode())},
+                         lambda: None)
+        with patch.object(deploy, "probe", return_value=SimpleNamespace(
+            stdout="26.05.old\nmismatch\nssh-ed25519 other\n"
+        )):
+            self.assertEqual(deploy.live_status(job, None), (
+                "pending", "26.05.old; want 26.11; SSH keys differ; boot entry or files differ"
+            ))
+        with patch.object(deploy, "probe", return_value=SimpleNamespace(
+            stdout=f"26.11.current\nmatch\n{keys}"
+        )):
+            self.assertEqual(deploy.live_status(job, None), ("deployed", "26.11.current"))
+
+    def test_explicit_recovery_records_baseline_without_publishing_hosts(self):
+        job = deploy.Job("recovery", {"release": "26.11", "keys": "new"}, lambda: "bazzite:ISO")
+        with (
+            patch.object(deploy, "clean_revision", return_value=REVISION),
+            patch.object(deploy, "extra_job", return_value=job),
+            patch.object(deploy, "publish") as publish,
+        ):
+            self.assertEqual(deploy.deploy("recovery", self.cache_file, {}), 0)
+        publish.assert_not_called()
+        entry = deploy.load_cache(self.cache_file)["recovery"]
+        self.assertEqual(entry["detail"], "bazzite:ISO")
+        self.assertFalse(deploy.offer(job, entry))
+
+    def run_receiver(self, script, *args, data):
+        return subprocess.run(("sh", "-c", script, "sh", *args), input=data,
+                              env=dict(os.environ, HOME=str(self.home)), capture_output=True)
+
+    def test_linux_key_install_is_additive_and_idempotent(self):
+        file = self.home / ".ssh" / "authorized_keys"
+        file.parent.mkdir()
+        file.write_text("ssh-ed25519 old without a newline")
+        for _ in range(2):
+            result = self.run_receiver(deploy.ADD_KEYS, data=b"ssh-ed25519 new\n")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(file.read_text(), "ssh-ed25519 old without a newline\nssh-ed25519 new\n")
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+
+    def test_linux_key_install_does_not_override_restrictions(self):
+        file = self.home / ".ssh" / "authorized_keys"
+        file.parent.mkdir()
+        previous = 'command="restricted command" ssh-ed25519 limited\n'
+        file.write_text(previous)
+        result = self.run_receiver(deploy.ADD_KEYS, data=b"ssh-ed25519 new\nssh-ed25519 limited\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(file.read_text(), previous)
+
+    def test_recovery_upload_passes_size_checksum_and_raw_iso_to_receiver(self):
+        data = b"example ISO data\x00\xff"
+        image = self.home / "recovery.iso"
+        image.write_bytes(data)
+
+        def ssh(*args, stdin):
+            self.assertEqual(args[-2], deploy.BAZZITE)
+            self.assertTrue(args[-1].endswith(f"deploy-recovery-bazzite {deploy.sha256(data)} {len(data)}"))
+            self.assertEqual(stdin.read(), data)
+
+        with (
+            patch.object(deploy, "build_iso", return_value=image),
+            patch.object(deploy, "check_revision"),
+            patch.object(deploy, "run", side_effect=ssh) as call,
+        ):
+            result = deploy.deploy_recovery(REVISION)
+        call.assert_called_once()
+        self.assertIn("/dev/nvme0n1p3", result)
+
+    def test_recovery_receiver_uses_matching_kernel_initrd_and_boot_options(self):
+        receiver = deploy.ROOT / "utils" / "deploy-recovery-bazzite.sh"
+        script = r"""
+source "$1"
+bsdtar() {
+    case "$3" in
+        EFI/BOOT/grub.cfg)
+            printf '  linux /boot//nix/store/test-linux/bzImage %s\n' "$BOOT_OPTIONS"
+            printf '  initrd /boot//nix/store/test-initrd/initrd\n'
+            ;;
+        boot/nix/store/test-linux/bzImage) printf 'kernel' ;;
+        boot/nix/store/test-initrd/initrd) printf 'initrd' ;;
+        *) return 1 ;;
+    esac
+}
+extract_boot fake.iso "$2" test-digest
+"""
+        for options, valid in (
+            ("${isoboot} init=/nix/store/test-system/init root=fstab loglevel=4", True),
+            ("${isoboot} init=/unknown root=fstab", False),
+        ):
+            with self.subTest(valid=valid):
+                result = subprocess.run(
+                    ("bash", "-c", script, "--", str(receiver), str(self.home)),
+                    env=dict(os.environ, BOOT_OPTIONS=options), text=True, capture_output=True,
+                )
+                if valid:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((self.home / "vmlinuz").read_bytes(), b"kernel")
+                    self.assertEqual((self.home / "initrd").read_bytes(), b"initrd")
+                    self.assertIn("options init=/nix/store/test-system/init root=fstab loglevel=4",
+                                  result.stdout)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,6 +11,6 @@ __pycache__/
 *.py[cod]
 node_modules/
 
-# Failed utils/deploy-all.sh output
+# Legacy deployment logs
 /*-update.log
 mprocs.log

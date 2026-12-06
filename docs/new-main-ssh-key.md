@@ -34,9 +34,12 @@ rebuild (`nix-rebuild` locally, `i4-update-host` for remote hosts):
 
 ## 2. Add the key to non-nix-configurable devices
 
-These devices don't read `constants.nix` and must be updated **manually**:
+These devices don't read `constants.nix` directly. Run
+`./utils/deploy-all.py keys` for Bazzite, Keenetic, and Hetzner, and see the
+[deployment guide](deployment.md#public-ssh-keys) for setup and status. For
+other targets, install the key manually.
 
-### Hetzner storage box
+### Hetzner storage box (manual alternative)
 
 Host: `u478838.your-storagebox.de`, port 23 (see `hetzer-storage` entry in
 `hosts/quicksilver/ilma4-home.nix`).
@@ -44,12 +47,12 @@ Host: `u478838.your-storagebox.de`, port 23 (see `hetzer-storage` entry in
 Append the key to `~/.ssh/authorized_keys` on the box, e.g.:
 
 ```sh
-ssh-copy-id -p 23 -i /path/to/new-key.pub u478838@u478838.your-storagebox.de
+ssh -p 23 u478838@u478838.your-storagebox.de install-ssh-key < /path/to/new-key.pub
 ```
 
 or edit `.ssh/authorized_keys` over sftp / in the Hetzner Robot panel.
 
-### amd-bc-250
+### amd-bc-250 (manual alternative)
 
 Append the key to `~/.ssh/authorized_keys` on the device:
 
@@ -61,5 +64,5 @@ ssh-copy-id -i /path/to/new-key.pub ilma4@amd-bc-250
 
 - Rebuild and switch nix-managed hosts, then confirm you can SSH into each of
   them with the new key.
-- Confirm SSH access to the Hetzner storage box and amd-bc-250 with the new
+- Confirm SSH access to each non-Nix device with the new
   key before retiring any old one.

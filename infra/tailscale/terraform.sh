@@ -3,12 +3,12 @@ set -euo pipefail
 set +x
 
 usage() {
-    echo "Usage: $0 validate|plan|deploy"
+    echo "Usage: $0 validate|plan|status|deploy"
 }
 
 case "${1-}" in
     -h|--help) usage; exit 0 ;;
-    validate|plan|deploy) action=$1 ;;
+    validate|plan|status|deploy) action=$1 ;;
     *) usage >&2; exit 2 ;;
 esac
 [[ $# -eq 1 ]] || { usage >&2; exit 2; }
@@ -56,5 +56,6 @@ export TAILSCALE_OAUTH_CLIENT_ID="$client_id" TAILSCALE_OAUTH_CLIENT_SECRET="$cl
 "${init[@]}"
 case "$action" in
     plan) exec terraform plan -input=false ;;
+    status) exec terraform plan -input=false -no-color -detailed-exitcode ;;
     deploy) exec terraform apply -input=true -auto-approve=false ;;
 esac
