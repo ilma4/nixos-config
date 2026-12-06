@@ -42,7 +42,8 @@ The recovery check uses read-only mounts in a private namespace; it does not
 reboot or test booting the image.
 
 Refresh saves the result and its UTC check time, including `unknown` if a
-target cannot be checked. It does not change the last deployment date
+target cannot be checked. It exits with status 1 if any target is unknown,
+but still checks and saves the other targets. It does not change the last deployment date
 or invent one for an unrecorded target. A successful deployment supersedes
 the previous observation.
 
@@ -60,11 +61,11 @@ verify that the active generation matches the one that was deployed.
 ```
 
 All three use `constants.nix:main-pub-keys`. Bazzite uses `ilma4@bazzite`;
-Keenetic uses the `keenetic` OpenSSH alias and a normal shell with
-`~/.ssh/authorized_keys`. Configure the router's SSH user and port in
-`~/.ssh/config` or set `DEPLOY_KEENETIC_SSH=user@host` (use SSH config for a
-nonstandard port). Set up and verify known host keys before the first run;
-the tool does not accept unknown host keys automatically.
+Keenetic uses `admin@192.168.1.1` on port `2222` and
+`~/.ssh/authorized_keys`. To override the router destination, set
+`DEPLOY_KEENETIC_SSH` to an SSH alias specifying the hostname, user, and port.
+Set up and verify known host keys before the first run; the tool does not
+accept unknown host keys automatically.
 
 On Bazzite and Keenetic, keys are appended only if missing. The script refuses
 to add an unrestricted copy of a key that already appears with options such as
@@ -88,7 +89,10 @@ provides both: reload direnv or run `nix develop` before using them. The first
 shell load may still need to build Terraform.
 
 The [Terraform wrapper](../infra/tailscale/README.md) requires the existing
-local state and SOPS credentials. Deployment asks for approval after showing
+local state and SOPS credentials. If the age key is root-only, run refresh
+from a terminal so sudo can prompt. For unattended checks, point
+`SOPS_AGE_KEY_FILE` at a readable identity authorized to decrypt these
+credentials. Deployment asks for approval after showing
 Terraform's plan. To see the details behind a pending live status, run the
 wrapper's `plan` command. For a coordinated change that
 requires applying Terraform **before** switching NAS, use the explicit

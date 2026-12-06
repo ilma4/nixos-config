@@ -190,6 +190,21 @@ class DeploymentTest(unittest.TestCase):
         ):
             self.assertEqual(deploy.live_status(job, None), ("pending", "1 main key(s) missing"))
 
+    def test_keenetic_uses_verified_endpoint_for_install_and_refresh(self):
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(deploy, "public_keys", return_value="ssh-ed25519 first\n"),
+            patch.object(deploy, "run") as run,
+            patch.object(deploy, "probe", return_value=SimpleNamespace(stdout="")) as probe,
+        ):
+            job = deploy.extra_job("keenetic-keys", REVISION)
+            job.deploy()
+            deploy.live_authorized_keys("keenetic-keys")
+        endpoint = ("-p", "2222", "--", "admin@192.168.1.1")
+        self.assertEqual(job.desired["destination"], "admin@192.168.1.1:2222")
+        self.assertEqual(run.call_args.args[-5:-1], endpoint)
+        self.assertEqual(probe.call_args.args[-5:-1], endpoint)
+
     def test_live_local_requires_matching_active_generation_if_revision_is_null(self):
         job = deploy.Job(deploy.LOCAL, {"revision": REVISION}, lambda: None)
         entry = {"generation": "/nix/store/deployed", "inputs": job.desired}
@@ -209,6 +224,17 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(deploy.live_status(job, None), ("pending", "Terraform plan has changes"))
         self.assertEqual(probe.call_args.args, ("terraform-wrapper", "status"))
         self.assertEqual(probe.call_args.kwargs["ok"], (0, 2))
+
+    def test_interactive_tailscale_status_keeps_terminal_for_sudo(self):
+        job = deploy.Job("tailscale", {}, lambda: None)
+        for interactive in (True, False):
+            with (
+                patch.object(sys.stdin, "isatty", return_value=interactive),
+                patch.object(deploy, "terraform_command", return_value=("terraform-wrapper", "status")),
+                patch.object(deploy, "probe", return_value=SimpleNamespace(returncode=0)) as probe,
+            ):
+                self.assertEqual(deploy.live_status(job, None)[0], "deployed")
+            self.assertEqual(probe.call_args.kwargs["detached"], not interactive)
 
     def test_tailscale_uses_tools_on_path_without_invoking_nix(self):
         with (
@@ -264,7 +290,9 @@ class DeploymentTest(unittest.TestCase):
         file.parent.mkdir()
         file.write_text("ssh-ed25519 old without a newline")
         for _ in range(2):
-            result = self.run_receiver(deploy.ADD_KEYS, data=b"ssh-ed25519 new\n")
+            # The Keenetic shell does not supply mktemp.
+            result = self.run_receiver("mktemp() { exit 99; }\n" + deploy.ADD_KEYS,
+                                       data=b"ssh-ed25519 new\n")
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(file.read_text(), "ssh-ed25519 old without a newline\nssh-ed25519 new\n")
         self.assertEqual(file.stat().st_mode & 0o777, 0o600)

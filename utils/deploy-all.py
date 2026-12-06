@@ -28,13 +28,14 @@ EXTRAS = (*KEY_JOBS, "tailscale", "recovery")
 LOCAL = "local:" + socket.gethostname()
 HOSTS = (LOCAL, "nas", "quicksilver")
 BAZZITE = "ilma4@bazzite"
+KEENETIC = "admin@192.168.1.1"
 RECOVERY_PARTITION = "/dev/nvme0n1p3"
 HETZNER = "u478838@u478838.your-storagebox.de"
 BUILDER = "msi-modern.local"
 ISO_OUTPUT = "packages.x86_64-linux.troubleshooting-iso"
 UPDATE = "sudo -n /run/current-system/sw/bin/update-to-latest.sh"
 REVISION = "/run/current-system/sw/bin/i4-revision"
-STRICT_SSH = ("ssh", "-T", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5")
+STRICT_SSH = ("ssh", "-T", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8")
 PROBE_SSH = (*STRICT_SSH, "-o", "BatchMode=yes")
 REV_RE = re.compile(r"[0-9a-f]{40}")
 
@@ -186,8 +187,7 @@ chmod 700 "$HOME/.ssh"
 file="$HOME/.ssh/authorized_keys"
 touch "$file"
 chmod 600 "$file"
-pending=$(mktemp "$HOME/.ssh/.deploy-keys.XXXXXXXX")
-trap 'rm -f "$pending"' EXIT
+pending=
 while read -r kind key; do
     if awk -v kind="$kind" -v key="$key" '
       /^[[:space:]]*#/ { next }
@@ -202,23 +202,28 @@ while read -r kind key; do
             exit 1
         fi
     fi
-    printf '%s %s\n' "$kind" "$key" >> "$pending"
+    pending="$pending$kind $key
+"
 done
-if [ -s "$pending" ]; then
+if [ -n "$pending" ]; then
     # Keep any existing final line intact, even if it lacks a newline.
-    printf '\n' >> "$file"
-    cat "$pending" >> "$file"
+    printf '\n%s' "$pending" >> "$file"
 fi
 """
 
 
-def deploy_keys(name, target, keys):
+def ssh_target(target, port):
+    return (*(("-p", port) if port else ()), "--", target)
+
+
+def deploy_keys(name, target, port, keys):
+    endpoint = ssh_target(target, port)
     if name == "hetzner-keys":
         for key in keys.splitlines():
-            run(*STRICT_SSH, "-p", "23", "--", target, "install-ssh-key",
+            run(*STRICT_SSH, *endpoint, "install-ssh-key",
                 input=key + "\n", text=True)
     else:
-        run(*STRICT_SSH, "--", target, ssh_command(ADD_KEYS), input=keys, text=True)
+        run(*STRICT_SSH, *endpoint, ssh_command(ADD_KEYS), input=keys, text=True)
 
 
 def sha256(data):
@@ -302,10 +307,13 @@ class Job:
 
 
 def key_target(name):
+    if name == "keenetic-keys":
+        if override := os.environ.get("DEPLOY_KEENETIC_SSH"):
+            return override, None
+        return KEENETIC, "2222"
     return {
-        "bazzite-keys": BAZZITE,
-        "keenetic-keys": os.environ.get("DEPLOY_KEENETIC_SSH") or "keenetic",
-        "hetzner-keys": HETZNER,
+        "bazzite-keys": (BAZZITE, None),
+        "hetzner-keys": (HETZNER, "23"),
     }[name]
 
 
@@ -321,9 +329,9 @@ def extra_job(name, revision):
             raise DeployError(f"Unexpected NixOS release: {release!r}")
         desired.update(release=release, destination=f"{BAZZITE}:{RECOVERY_PARTITION}")
         return Job(name, desired, lambda: deploy_recovery(revision))
-    target = key_target(name)
-    desired["destination"] = target
-    return Job(name, desired, lambda: deploy_keys(name, target, keys))
+    target, port = key_target(name)
+    desired["destination"] = f"{target}:{port}" if name == "keenetic-keys" and port else target
+    return Job(name, desired, lambda: deploy_keys(name, target, port, keys))
 
 
 def cache_file():
@@ -469,13 +477,13 @@ def plain_keys(text):
 
 
 def live_authorized_keys(name):
-    target = key_target(name)
+    target, port = key_target(name)
     if name != "hetzner-keys":
         command = ssh_command('file="$HOME/.ssh/authorized_keys"; if [ -e "$file" ]; then cat "$file"; fi')
-        return probe(*PROBE_SSH, "--", target, command).stdout
+        return probe(*PROBE_SSH, *ssh_target(target, port), command).stdout
     with tempfile.TemporaryDirectory(prefix="i4-keys-") as tmp:
         path = Path(tmp) / "authorized_keys"
-        probe("sftp", "-q", "-b", "-", "-P", "23", "-o", "StrictHostKeyChecking=yes",
+        probe("sftp", "-q", "-b", "-", "-P", port, "-o", "StrictHostKeyChecking=yes",
               "-o", "ConnectTimeout=5", "--", target, input=f'get .ssh/authorized_keys "{path}"\n')
         return path.read_text()
 
@@ -488,7 +496,9 @@ def live_status(job, entry):
         missing = plain_keys(public_keys()) - plain_keys(live_authorized_keys(name))
         return ("pending", f"{len(missing)} main key(s) missing") if missing else ("deployed", "")
     if name == "tailscale":
-        result = probe(*terraform_command("status"), timeout=180, ok=(0, 2), detached=True)
+        # Keep the controlling terminal for sudo when the age key is root-only.
+        result = probe(*terraform_command("status"), timeout=180, ok=(0, 2),
+                       detached=not sys.stdin.isatty())
         return ("pending", "Terraform plan has changes") if result.returncode == 2 else ("deployed", "")
 
     receiver = (ROOT / "utils" / "deploy-recovery-bazzite.sh").read_text()

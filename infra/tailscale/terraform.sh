@@ -36,14 +36,19 @@ if [[ ! -s terraform.tfstate ]]; then
 fi
 
 secrets_file="$repo_dir/secrets/example.yaml"
-sops="$repo_dir/scripts/sops/i4-sops-sudo"
+age_key="${SOPS_AGE_KEY_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/sops/age/keys.txt}"
+if [[ -f "$age_key" && -r "$age_key" ]]; then
+    decrypt=(env "SOPS_AGE_KEY_FILE=$age_key" sops decrypt)
+else
+    decrypt=("$repo_dir/scripts/sops/i4-sops-sudo" decrypt)
+fi
 if ! grep -q '^tailscale-terraform:' "$secrets_file"; then
     echo "Tailscale Terraform credentials are missing. From the repo root, run: ./scripts/tailscale-terraform/create-secrets.sh" >&2
     exit 1
 fi
 
-client_id="$("$sops" decrypt --extract '["tailscale-terraform"]["client_id"]' "$secrets_file")"
-client_secret="$("$sops" decrypt --extract '["tailscale-terraform"]["client_secret"]' "$secrets_file")"
+client_id="$("${decrypt[@]}" --extract '["tailscale-terraform"]["client_id"]' "$secrets_file")"
+client_secret="$("${decrypt[@]}" --extract '["tailscale-terraform"]["client_secret"]' "$secrets_file")"
 if [[ -z "$client_id" || -z "$client_secret" ]]; then
     echo "Tailscale Terraform credentials are incomplete. Rerun create-secrets.sh." >&2
     exit 1
