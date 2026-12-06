@@ -47,6 +47,80 @@
   disconnectHeadphones = headphoneCommand "disconnect";
   sway-audio-idle-inhibit = "${pkgs.sway-audio-idle-inhibit}/bin/sway-audio-idle-inhibit";
   systemctl = "${lib.getExe' pkgs.systemd "systemctl"} --user";
+  sleepInhibitor = mode: "waybar-keep-awake@${mode}.service";
+  displayInhibitor = sleepInhibitor "display";
+  systemInhibitor = sleepInhibitor "system";
+  displayInhibited = "${systemctl} is-active --quiet ${displayInhibitor}";
+  sleepInhibited = "${displayInhibited} ${systemInhibitor}";
+  # Waybar draws square SVGs instead of font glyphs with asymmetric bearings.
+  sleepIcon = name: paths:
+    pkgs.writeText "waybar-${name}.svg" ''
+      <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+           fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        ${paths}
+      </svg>
+    '';
+  moonPath = ''<path d="M20 15a8.5 8.5 0 0 1-11-11 8.5 8.5 0 1 0 11 11Z"/>'';
+  sleepControl = let
+    signal = 9;
+    displayIcon = sleepIcon "display-awake" ''
+      <rect x="3" y="7" width="18" height="12" rx="2"/>
+      <path d="M9 22h6m-3-3v3M7 3l1 1m4-2v2m5-1-1 1"/>
+    '';
+    systemIcon = sleepIcon "sleep-blocked" ''
+      ${moonPath}
+      <path d="m4 4 16 16" stroke="#2d3436" stroke-width="5"/>
+      <path d="m4 4 16 16"/>
+    '';
+    normalIcon = sleepIcon "sleep-allowed" moonPath;
+    command = pkgs.writeShellScript "waybar-sleep-mode" ''
+      set -euo pipefail
+      case "$1" in
+        status)
+          if ${displayInhibited}; then
+            printf '%s\n' '${displayIcon}' 'Display stays on · click to allow display sleep'
+          elif ${systemctl} is-active --quiet ${systemInhibitor}; then
+            printf '%s\n' '${systemIcon}' 'System sleep blocked · click to allow sleep'
+          else
+            printf '%s\n' '${normalIcon}' 'Sleep allowed · click to keep the display on'
+          fi
+          ;;
+        cycle)
+          # Serialize clicks from Waybar instances on different outputs.
+          exec 9>"$XDG_RUNTIME_DIR/waybar-sleep-mode.lock"
+          ${lib.getExe' pkgs.util-linux "flock"} 9
+          if ${displayInhibited}; then
+            ${systemctl} start ${systemInhibitor}
+            ${systemctl} stop ${displayInhibitor}
+          elif ${systemctl} is-active --quiet ${systemInhibitor}; then
+            ${systemctl} stop ${systemInhibitor}
+          else
+            ${systemctl} start ${displayInhibitor}
+          fi
+          ${lib.getExe' pkgs.procps "pkill"} --signal RTMIN+${toString signal} --require-handler --euid "$EUID" --exact '(waybar|\.waybar-wrapped)' || true
+          ;;
+      esac
+    '';
+  in {
+    inherit signal;
+    exec = "${command} status";
+    on-click = "${command} cycle";
+    interval = 10;
+    size = 18;
+  };
+  holdSleepInhibitor = pkgs.writeShellScript "hold-waybar-sleep-inhibitor" ''
+    set -euo pipefail
+    # Report the service ready only after systemd-inhibit has acquired its lock.
+    export NOTIFY_SOCKET="$WAYBAR_NOTIFY_SOCKET"
+    ${lib.getExe' pkgs.systemd "systemd-notify"} --ready
+    exec ${lib.getExe' pkgs.coreutils "sleep"} infinity
+  '';
+  startSleepInhibitor = pkgs.writeShellScript "start-waybar-sleep-inhibitor" ''
+    set -euo pipefail
+    # systemd-inhibit clears NOTIFY_SOCKET from its child's environment.
+    export WAYBAR_NOTIFY_SOCKET="$NOTIFY_SOCKET"
+    exec ${lib.getExe' pkgs.systemd "systemd-inhibit"} --what=sleep --mode=block --who=Waybar --why="Keep the system awake" ${holdSleepInhibitor}
+  '';
   nightLightUnit = "wlsunset.service";
   nightLightControl = pkgs.writeShellScript "waybar-night-light" ''
     set -euo pipefail
@@ -341,6 +415,15 @@ in {
     substitute ${pkgs.waybar}/etc/xdg/waybar/config.jsonc "$out" \
       --replace-fail '        "mpd",
     ' "" \
+      --replace-fail '        "idle_inhibitor",' '        "image#sleep-mode",' \
+      --replace-fail '    "idle_inhibitor": {
+            "format": "{icon}",
+            "format-icons": {
+                "activated": "",
+                "deactivated": ""
+            }
+        },
+    ' "" \
       --replace-fail '"network",' '"custom/system-stats",' \
       --replace-fail '        "cpu",
             "memory",' "" \
@@ -363,7 +446,8 @@ in {
       "custom/date": ${builtins.toJSON waybarDate},
       "custom/hdr": ${builtins.toJSON waybarHdr},
       "custom/night-light": ${builtins.toJSON waybarNightLight},
-      "custom/system-stats": ${builtins.toJSON waybarStats},''}
+      "custom/system-stats": ${builtins.toJSON waybarStats},
+      "image#sleep-mode": ${builtins.toJSON sleepControl},''}
 
     # Keep the CPU package sensor independent of the boot-dependent hwmon number.
     # --replace-fail '"temperature": {' '"temperature": {
@@ -395,6 +479,11 @@ in {
     #custom-system-stats.ram { background-color: #9b59b6; }
 
     #bluetooth, #custom-night-light, #custom-hdr { padding: 0 8px; }
+
+    #image.sleep-mode {
+      padding: 0 10px;
+      background-color: #2d3436;
+    }
 
     * {
       /* The stock config uses both Nerd Fonts and Font Awesome 5 glyphs. */
@@ -434,7 +523,12 @@ in {
   wayland.windowManager.sway.systemd.xdgAutostart = true;
 
   services.swayidle = let
-    suspend = "${lib.getExe' pkgs.systemd "systemctl"} suspend";
+    suspend = pkgs.writeShellScript "suspend-if-allowed" ''
+      set -euo pipefail
+      if ! ${sleepInhibited}; then
+        exec ${lib.getExe' pkgs.systemd "systemctl"} suspend
+      fi
+    '';
     suspendOnBattery = pkgs.writeShellScript "suspend-on-battery" ''
       set -euo pipefail
       if read -r online < /sys/class/power_supply/ADP1/online && [[ "$online" == 0 ]]; then
@@ -446,17 +540,17 @@ in {
     timeouts = [
       {
         timeout = 300;
-        command = "${swaylock} -f -c 000000";
+        command = "if ! ${displayInhibited}; then ${swaylock} -f -c 000000; fi";
       }
       {
         timeout = 600;
-        command = "${swaymsg} \"output * power off\"; ${suspendOnBattery}";
+        command = "if ! ${displayInhibited}; then ${swaymsg} \"output * power off\"; ${suspendOnBattery}; fi";
         resumeCommand = "${swaymsg} \"output * power on\"";
       }
       {
         # Also covers unplugging after the battery timeout has already passed.
         timeout = 3600;
-        command = suspend;
+        command = "${suspend}";
       }
     ];
     events = {
@@ -556,6 +650,18 @@ in {
   };
 
   wayland.windowManager.sway.enable = true;
+
+  systemd.user.services."waybar-keep-awake@" = {
+    Unit = {
+      Description = "Waybar sleep inhibitor (%i)";
+      PartOf = ["sway-session.target"];
+    };
+    Service = {
+      Type = "notify";
+      NotifyAccess = "all";
+      ExecStart = "${startSleepInhibitor}";
+    };
+  };
 
   systemd.user.services.wlsunset = {
     Unit = {
