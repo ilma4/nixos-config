@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 
@@ -180,6 +180,30 @@ class DeploymentTest(unittest.TestCase):
         publish.assert_not_called()
         apply.assert_called_once_with(extra, REVISION, self.cache_file, cache)
 
+    def test_selected_github_keys_are_deployed_before_publishing_hosts(self):
+        events = []
+        jobs = [
+            deploy.Job("nas", {}, lambda: None),
+            deploy.Job("github-keys", {}, lambda: None),
+        ]
+        published = "b" * 40
+
+        def push(revision):
+            events.append(("push", revision))
+            return published
+
+        with (
+            patch.object(deploy, "clean_revision", return_value=REVISION),
+            patch.object(deploy, "deployment_plan", return_value=jobs),
+            patch.object(deploy.sys.stdin, "isatty", return_value=True),
+            patch.object(deploy, "confirm", return_value=True),
+            patch.object(deploy, "publish", side_effect=push),
+            patch.object(deploy, "apply_job",
+                         side_effect=lambda job, revision, *_: events.append((job.name, revision))),
+        ):
+            self.assertEqual(deploy.deploy(None, self.cache_file, {}), 0)
+        self.assertEqual(events, [("github-keys", REVISION), ("push", REVISION), ("nas", published)])
+
     def test_actual_remote_revision_recorded_and_other_hosts_still_attempted(self):
         with (
             patch.object(deploy, "clean_revision", return_value=REVISION),
@@ -217,6 +241,169 @@ class DeploymentTest(unittest.TestCase):
         second = json.dumps([key + " different comment" for key in reversed(keys)])
         with patch.object(deploy, "output", side_effect=(first, second)):
             self.assertEqual(deploy.public_keys(), deploy.public_keys())
+
+    def test_github_key_job_uses_dedicated_keys_and_only_adds_missing_registrations(self):
+        first, second = "ssh-ed25519 first", "ssh-ed25519 second"
+        keys = f"{first}\n{second}\n"
+        unrelated = {"key": "ssh-ed25519 unrelated"}
+        auth, signing = "/user/keys", "/user/ssh_signing_keys"
+        registrations = {
+            auth: [[unrelated], [{"key": f"{first} an existing comment"}]],
+            signing: [[{"key": second}]],
+        }
+        added = []
+        directory = self.home / "github-auth"
+        events = []
+
+        def check_isolation(cwd, env):
+            self.assertEqual(cwd, directory)
+            self.assertEqual(env["GH_CONFIG_DIR"], str(directory))
+            self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+            self.assertTrue(all(name not in env for name in deploy.GITHUB_SESSION_UNSET))
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+
+        def login(*args, cwd, env):
+            check_isolation(cwd, env)
+            self.assertEqual(args[:3], ("gh", "auth", "login"))
+            self.assertIn("--skip-ssh-key", args)
+            self.assertIn("--insecure-storage", args)
+            self.assertEqual(args[-2:], ("--scopes", "admin:public_key,admin:ssh_signing_key"))
+            (directory / "hosts.yml").write_text("temporary credential")
+            events.append("login")
+
+        def gh(*args, cwd, env, **kwargs):
+            check_isolation(cwd, env)
+            if args == ("gh", "auth", "logout", "--help"):
+                return SimpleNamespace(stdout="--no-revoke")
+            if args == ("gh", "auth", "logout", "--hostname", "github.com"):
+                self.assertTrue((directory / "hosts.yml").exists())
+                events.append("revoke")
+                return SimpleNamespace(stderr="Revoked GitHub CLI OAuth token for ilma4")
+            self.assertEqual(args[:4], ("gh", "api", "--hostname", "github.com"))
+            endpoint, *flags = args[4:]
+            if endpoint == "/user":
+                self.assertEqual(flags, ["--jq", ".login"])
+                response = "ilma4\n"
+            elif flags == ["--paginate", "--slurp"]:
+                response = json.dumps(registrations[endpoint])
+            else:
+                self.assertEqual(flags[:3], ["--method", "POST", "--silent"])
+                self.assertEqual(flags[3:6:2], ["--raw-field", "--raw-field"])
+                self.assertTrue(flags[4].startswith("title=nixos-config "))
+                key = flags[-1].removeprefix("key=")
+                added.append((endpoint, key))
+                registrations[endpoint][0].append({"key": key})
+                response = ""
+            return SimpleNamespace(stdout=response)
+
+        with (
+            patch.object(deploy, "public_keys", return_value=keys) as public_keys,
+            patch.object(deploy, "github_public_key_pages", side_effect=registrations.__getitem__),
+            patch.object(deploy, "cache_file", return_value=self.cache_file),
+            patch.object(deploy.sys.stdin, "isatty", return_value=True),
+            patch.dict(os.environ, {"GH_CONFIG_DIR": "/normal", "GH_TOKEN": "normal-token"}),
+            patch.object(deploy, "run", side_effect=login),
+            patch.object(deploy, "probe", side_effect=gh),
+            patch.object(deploy.shutil, "which", return_value="/bin/gh"),
+            patch.object(deploy, "clean_revision", return_value=REVISION),
+            patch.object(deploy, "publish") as publish,
+        ):
+            job = deploy.target_job("github-keys", REVISION)
+            self.assertEqual(job.desired["destination"], "ilma4@github.com")
+            self.assertEqual(deploy.live_status(job, {}), (
+                "pending", "missing registrations: 1 authentication, 1 signing"
+            ))
+            cache = {}
+            self.assertIn("github-keys", deploy.KEY_JOBS)
+            for _ in range(2):
+                self.assertEqual(deploy.deploy("github-keys", self.cache_file, cache), 0)
+            self.assertEqual(deploy.live_status(job, {}), ("deployed", ""))
+            self.assertEqual(os.environ["GH_TOKEN"], "normal-token")
+            self.assertEqual(os.environ["GH_CONFIG_DIR"], "/normal")
+        publish.assert_not_called()
+        self.assertEqual(events, ["login", "revoke"])
+        self.assertFalse(directory.exists())
+        self.assertEqual(added, [(auth, second), (signing, first)])
+        self.assertIn(unrelated, registrations[auth][0])
+        self.assertEqual(cache["github-keys"]["inputs"], job.desired)
+        self.assertTrue(all(call.args == ("github-pub-keys",) for call in public_keys.call_args_list))
+
+    def test_github_key_upload_rejects_wrong_account(self):
+        api = Mock(return_value="another-user\n")
+        with self.assertRaisesRegex(deploy.DeployError, "expected 'ilma4'"):
+            deploy.upload_github_keys("ssh-ed25519 first\n", api)
+        api.assert_called_once_with("/user", "--jq", ".login")
+
+    def test_github_key_upload_checks_both_lists_before_writing(self):
+        api = Mock(side_effect=(
+            "ilma4\n", "[[]]", deploy.DeployError("signing key permissions missing")
+        ))
+        with self.assertRaisesRegex(deploy.DeployError, "signing key permissions missing"):
+            deploy.upload_github_keys("ssh-ed25519 first\n", api)
+        self.assertEqual(len(api.call_args_list), 3)
+        self.assertEqual(api.call_args.args, ("/user/ssh_signing_keys", "--paginate", "--slurp"))
+
+    def test_github_temporary_credentials_are_revoked_if_upload_fails_or_is_interrupted(self):
+        directory = self.home / "github-auth"
+
+        def login(*_args, **_kwargs):
+            (directory / "hosts.yml").write_text("temporary credential")
+
+        for error in (deploy.DeployError("upload failed"), KeyboardInterrupt()):
+            with (
+                self.subTest(error=type(error)),
+                patch.object(deploy, "github_public_key_pages", return_value=[[]]),
+                patch.object(deploy, "cache_file", return_value=self.cache_file),
+                patch.object(deploy.sys.stdin, "isatty", return_value=True),
+                patch.object(deploy.shutil, "which", return_value="/bin/gh"),
+                patch.object(deploy, "run", side_effect=login),
+                patch.object(deploy, "upload_github_keys", side_effect=error),
+                patch.object(deploy, "probe", side_effect=(
+                    SimpleNamespace(stdout="--no-revoke"),
+                    SimpleNamespace(stderr="Revoked GitHub CLI OAuth token"),
+                )) as probe,
+            ):
+                with self.assertRaises(type(error)):
+                    deploy.deploy_github_keys("ssh-ed25519 first\n")
+                self.assertEqual(probe.call_args.args, ("gh", "auth", "logout", "--hostname", "github.com"))
+                self.assertFalse(directory.exists())
+
+    def test_github_failed_revocation_keeps_isolated_credentials_for_retry(self):
+        directory = self.home / "github-auth"
+
+        def login(*_args, **_kwargs):
+            (directory / "hosts.yml").write_text("temporary credential")
+
+        with (
+            patch.object(deploy, "github_public_key_pages", return_value=[[]]),
+            patch.object(deploy, "cache_file", return_value=self.cache_file),
+            patch.object(deploy.sys.stdin, "isatty", return_value=True),
+            patch.object(deploy.shutil, "which", return_value="/bin/gh"),
+            patch.object(deploy, "run", side_effect=login) as run,
+            patch.object(deploy, "upload_github_keys"),
+            patch.object(deploy, "probe", side_effect=(
+                SimpleNamespace(stdout="--no-revoke"), deploy.DeployError("network error")
+            )),
+        ):
+            for _ in range(2):
+                with self.assertRaisesRegex(deploy.DeployError, "Temporary GitHub login may still be active"):
+                    deploy.deploy_github_keys("ssh-ed25519 first\n")
+            run.assert_called_once()
+            self.assertTrue((directory / "hosts.yml").exists())
+
+    def test_github_does_not_log_in_with_a_cli_that_only_removes_local_credentials(self):
+        with (
+            patch.object(deploy, "github_public_key_pages", return_value=[[]]),
+            patch.object(deploy, "cache_file", return_value=self.cache_file),
+            patch.object(deploy.sys.stdin, "isatty", return_value=True),
+            patch.object(deploy.shutil, "which", return_value="/bin/gh"),
+            patch.object(deploy, "probe", return_value=SimpleNamespace(stdout="Logout locally")),
+            patch.object(deploy, "run") as run,
+        ):
+            with self.assertRaisesRegex(deploy.DeployError, "Upgrade gh"):
+                deploy.deploy_github_keys("ssh-ed25519 first\n")
+        run.assert_not_called()
+        self.assertFalse((self.home / "github-auth").exists())
 
     def test_tailscale_status_tracks_config_but_not_state(self):
         project = self.home / "infra" / "tailscale"

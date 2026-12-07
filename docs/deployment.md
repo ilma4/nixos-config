@@ -20,6 +20,8 @@ local host whose running revision is unknown can still be selected to
 establish a deployment baseline. Without a terminal, use `hosts --yes` for
 an unattended host rollout.
 
+If GitHub key deployment was selected, the script attempts it before pushing
+so the new keys can be used for authentication and signature verification.
 If any hosts were selected, the script reconciles with `origin/main` and
 pushes `@-` before deploying them. If a rebase is needed and approved, rerun
 the command to review the plan for the new revision. For approved hosts it runs
@@ -46,8 +48,8 @@ desired inputs. Status compares hosts with `@-` and extras with this checkout.
 It may need locally missing Nix inputs to evaluate the desired recovery release.
 
 The cache does not detect drift on its own. Use `status --refresh` to check
-the running host revisions, read the SSH targets' installed public keys
-(port 23 on Hetzner), run a Terraform plan without applying, and inspect the
+the running host revisions, read installed SSH keys (port 23 on Hetzner and
+both key types on GitHub), run a Terraform plan without applying, and inspect the
 live recovery partition's release, embedded keys, and systemd-boot files.
 The recovery check uses read-only mounts in a private namespace; it does not
 reboot or test booting the image.
@@ -69,9 +71,11 @@ verify that the active generation matches the one that was deployed.
 ./utils/deploy-all.py bazzite-keys
 ./utils/deploy-all.py keenetic-keys
 ./utils/deploy-all.py hetzner-keys
+./utils/deploy-all.py github-keys
 ```
 
-All three use `constants.nix:main-pub-keys`. Bazzite uses `ilma4@bazzite`;
+Bazzite, Keenetic, and Hetzner use `constants.nix:main-pub-keys`.
+Bazzite uses `ilma4@bazzite`;
 Keenetic uses `admin@192.168.1.1` on port `2222` and
 `~/.ssh/authorized_keys`. To override the router destination, set
 `DEPLOY_KEENETIC_SSH` to an SSH alias specifying the hostname, user, and port.
@@ -84,9 +88,39 @@ to add an unrestricted copy of a key that already appears with options such as
 on port 23. Existing credentials are required to log in. A deployment record
 means the install completed, not that every private key was tested. Verify
 logins with the new key before retiring an old one. Removing a public key from
-Nix does **not** remove it from these devices. GitHub keys are out of scope.
+Nix does **not** remove it from these devices.
 
 [hetzner]: https://docs.hetzner.com/storage/storage-box/backup-space-ssh-keys/
+
+### GitHub
+
+The `github-keys` target (also included in `keys`) reads
+`constants.nix:github-pub-keys` and registers each key separately for SSH
+authentication and SSH signing on the `ilma4` account. It checks which
+registrations are missing and never removes or replaces existing ones.
+
+From a terminal, run:
+
+```sh
+./utils/deploy-all.py github-keys
+```
+
+Status checks read GitHub's public key lists without a token. If anything is
+missing at deploy time, approve a one-time browser login as `ilma4`. This
+requires a version of `gh` whose `auth logout` revokes OAuth tokens (its help
+shows `--no-revoke`). The script requests the key-write scopes only for that
+login. It ignores token environment overrides, leaves your normal `gh` login
+untouched, and revokes the temporary token even if the upload fails.
+
+The temporary credentials are stored in a private `github-auth` directory
+next to the deployment cache. If revocation cannot be confirmed, the script
+keeps that directory and prints an isolated logout command to retry. If the
+process is killed before cleanup, rerun `github-keys` for the same recovery
+instructions. Do not delete the directory as a substitute for revoking the
+token.
+
+Test SSH with `ssh -T git@github.com` and check that a commit signed locally
+with a registered key shows as **Verified** on GitHub.
 
 ## Tailscale
 

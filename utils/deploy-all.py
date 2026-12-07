@@ -20,11 +20,20 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
-KEY_JOBS = ("bazzite-keys", "keenetic-keys", "hetzner-keys")
+GITHUB_KEY_JOB = "github-keys"
+KEY_JOBS = ("bazzite-keys", "keenetic-keys", "hetzner-keys", GITHUB_KEY_JOB)
 EXTRAS = (*KEY_JOBS, "tailscale", "recovery")
+GITHUB_HOST = "github.com"
+GITHUB_LOGIN = "ilma4"
+GITHUB_KEY_SCOPES = "admin:public_key,admin:ssh_signing_key"
+GITHUB_KEY_ENDPOINTS = {
+    "authentication": "/user/keys",
+    "signing": "/user/ssh_signing_keys",
+}
 LOCAL = "local:" + socket.gethostname()
 HOSTS = (LOCAL, "nas", "quicksilver")
 BAZZITE = "ilma4@bazzite"
@@ -44,18 +53,18 @@ class DeployError(Exception):
     pass
 
 
-def run(*args, **kwargs):
-    return subprocess.run(args, cwd=ROOT, check=True, **kwargs)
+def run(*args, cwd=ROOT, **kwargs):
+    return subprocess.run(args, cwd=cwd, check=True, **kwargs)
 
 
 def output(*args):
     return run(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
-def probe(*args, input=None, timeout=20, ok=(0,), detached=False):
+def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=ROOT, env=None):
     kwargs = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
     try:
-        result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True,
+        result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True,
                                 timeout=timeout, start_new_session=detached, **kwargs)
     except subprocess.TimeoutExpired as error:
         raise DeployError(f"{args[0]} timed out after {timeout}s") from error
@@ -175,10 +184,10 @@ def deploy_host(name, revision):
     return actual
 
 
-def public_keys():
-    value = json.loads(output("nix", "eval", "--json", "--file", "constants.nix", "main-pub-keys"))
+def public_keys(attribute="main-pub-keys"):
+    value = json.loads(output("nix", "eval", "--json", "--file", "constants.nix", attribute))
     if not isinstance(value, list) or not value:
-        raise DeployError("Expected a non-empty list of main public SSH keys.")
+        raise DeployError(f"Expected a non-empty list of public SSH keys in constants.nix:{attribute}.")
     keys = set()
     for line in value:
         parts = line.split() if isinstance(line, str) else []
@@ -243,6 +252,121 @@ def deploy_keys(name, target, port, keys):
                 input=key + "\n", text=True)
     else:
         run(*STRICT_SSH, *endpoint, ssh_command(ADD_KEYS), input=keys, text=True)
+
+
+def github_public_key_pages(endpoint):
+    suffix = endpoint.rsplit("/", 1)[-1]
+    pages = []
+    while True:
+        page = len(pages) + 1
+        url = f"https://api.github.com/users/{GITHUB_LOGIN}/{suffix}?per_page=100&page={page}"
+        request = Request(url, headers={"Accept": "application/vnd.github+json"})
+        with urlopen(request, timeout=10) as response:
+            pages.append(json.load(response))
+            if 'rel="next"' not in response.headers.get("Link", ""):
+                return pages
+
+
+def missing_github_keys(keys, *, api=None):
+    desired = plain_keys(keys)
+    missing = {}
+    for role, endpoint in GITHUB_KEY_ENDPOINTS.items():
+        pages = (github_public_key_pages(endpoint) if api is None
+                 else json.loads(api(endpoint, "--paginate", "--slurp")))
+        if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
+            raise DeployError(f"Unexpected GitHub {role} key list.")
+        installed = set()
+        for page in pages:
+            for entry in page:
+                if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
+                    raise DeployError(f"Unexpected GitHub {role} key entry.")
+                installed.update(plain_keys(entry["key"]))
+        missing[role] = desired - installed
+    return missing
+
+
+GITHUB_SESSION_UNSET = (
+    "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+    "GH_DEBUG", "DEBUG", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE",
+)
+
+
+def github_session_settings(directory):
+    # Keep both the normal gh login and the normal Git credential helpers untouched.
+    return {
+        "GH_CONFIG_DIR": str(directory),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_COUNT": "0",
+        "GIT_CEILING_DIRECTORIES": str(directory.parent),
+    }
+
+
+def github_session_recovery(directory):
+    unset = [arg for name in GITHUB_SESSION_UNSET for arg in ("-u", name)]
+    settings = [f"{name}={value}" for name, value in github_session_settings(directory).items()]
+    logout = shlex.join(("env", *unset, *settings, "gh", "auth", "logout", "--hostname", GITHUB_HOST))
+    return (f"Temporary GitHub login may still be active. To revoke it, run:\n"
+            f"  cd {shlex.quote(str(directory))} && {logout}\n"
+            f"Remove {directory} only after gh confirms revocation.")
+
+
+def upload_github_keys(keys, api):
+    login = api("/user", "--jq", ".login").strip()
+    if login.lower() != GITHUB_LOGIN:
+        raise DeployError(f"Temporary GitHub login is {login!r}; expected {GITHUB_LOGIN!r}.")
+    missing = missing_github_keys(keys, api=api)
+    for role, endpoint in GITHUB_KEY_ENDPOINTS.items():
+        for key in sorted(missing[role]):
+            title = f"nixos-config {sha256(key.encode())[:12]}"
+            api(endpoint, "--method", "POST", "--silent",
+                "--raw-field", f"title={title}", "--raw-field", f"key={key}")
+    counts = ", ".join(f"{len(absent)} {role}" for role, absent in missing.items())
+    return f"{GITHUB_LOGIN}@{GITHUB_HOST}: added {counts}"
+
+
+def deploy_github_keys(keys):
+    directory = (cache_file().parent / "github-auth").resolve()
+    if directory.exists():
+        raise DeployError(github_session_recovery(directory))
+    if not any(missing_github_keys(keys).values()):
+        return f"{GITHUB_LOGIN}@{GITHUB_HOST}: all keys already registered"
+    if not sys.stdin.isatty():
+        raise DeployError("Run github-keys in a terminal to approve the one-time GitHub login.")
+    if not shutil.which("gh"):
+        raise DeployError("GitHub CLI (gh) is required to manage GitHub SSH keys.")
+
+    directory.mkdir(mode=0o700)
+    env = {name: value for name, value in os.environ.items() if name not in GITHUB_SESSION_UNSET}
+    env.update(github_session_settings(directory))
+
+    def api(endpoint, *args):
+        return probe("gh", "api", "--hostname", GITHUB_HOST, endpoint, *args,
+                     cwd=directory, env=env).stdout
+
+    try:
+        help_text = probe("gh", "auth", "logout", "--help", cwd=directory, env=env).stdout
+        if "--no-revoke" not in help_text:
+            raise DeployError("Upgrade gh to a version that revokes OAuth tokens on logout.")
+        print(f"Approve the one-time GitHub login for {GITHUB_LOGIN}; it will be revoked after upload.",
+              flush=True)
+        run("gh", "auth", "login", "--hostname", GITHUB_HOST, "--web", "--expiring",
+            "--git-protocol", "ssh", "--skip-ssh-key", "--insecure-storage",
+            "--scopes", GITHUB_KEY_SCOPES, cwd=directory, env=env)
+        return upload_github_keys(keys, api)
+    finally:
+        # A failed or interrupted login can still have persisted its token.
+        if (directory / "hosts.yml").exists():
+            try:
+                logout = probe("gh", "auth", "logout", "--hostname", GITHUB_HOST,
+                               timeout=45, cwd=directory, env=env)
+                if "Revoked GitHub CLI OAuth token" not in logout.stderr:
+                    raise DeployError("gh did not confirm token revocation.")
+                print("Revoked the temporary GitHub login.", flush=True)
+            except (DeployError, OSError, KeyboardInterrupt) as error:
+                raise DeployError(f"{error}\n{github_session_recovery(directory)}") from error
+        shutil.rmtree(directory)
 
 
 def sha256(data):
@@ -339,6 +463,10 @@ def key_target(name):
 def extra_job(name, revision):
     if name == "tailscale":
         return Job(name, {"config": tailscale_fingerprint()}, deploy_tailscale)
+    if name == GITHUB_KEY_JOB:
+        keys = public_keys("github-pub-keys")
+        desired = {"keys": sha256(keys.encode()), "destination": f"{GITHUB_LOGIN}@{GITHUB_HOST}"}
+        return Job(name, desired, lambda: deploy_github_keys(keys))
     keys = public_keys()
     desired = {"keys": sha256(keys.encode())}
     if name == "recovery":
@@ -511,6 +639,10 @@ def live_status(job, entry):
     name = job.name
     if name in HOSTS:
         return live_host(job, entry)
+    if name == GITHUB_KEY_JOB:
+        missing = missing_github_keys(public_keys("github-pub-keys"))
+        detail = ", ".join(f"{len(keys)} {role}" for role, keys in missing.items() if keys)
+        return ("pending", f"missing registrations: {detail}") if detail else ("deployed", "")
     if name in KEY_JOBS:
         missing = plain_keys(public_keys()) - plain_keys(live_authorized_keys(name))
         return ("pending", f"{len(missing)} main key(s) missing") if missing else ("deployed", "")
@@ -648,10 +780,15 @@ def deploy(selection, path, cache, *, yes=False):
         names = KEY_JOBS if selection == "keys" else (selection,)
         jobs = [extra_job(name, revision) for name in names]
     check_revision(revision)
-    if any(job.name in HOSTS for job in jobs):
-        revision = publish(revision)
+    if selection is None:
+        # A newly registered key may be needed to authenticate or sign the push.
+        jobs.sort(key=lambda job: job.name != GITHUB_KEY_JOB)
+    published = False
     failed = False
     for job in jobs:
+        if job.name in HOSTS and not published:
+            revision = publish(revision)
+            published = True
         try:
             apply_job(job, revision, path, cache)
         except COMMAND_ERRORS as error:
