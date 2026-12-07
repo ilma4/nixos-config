@@ -328,12 +328,17 @@ class DeploymentTest(unittest.TestCase):
         first = json.dumps([key + " original comment" for key in keys])
         second = json.dumps([key + " different comment" for key in reversed(keys)])
         with patch.object(deploy, "output", side_effect=(first, second)):
-            self.assertEqual(deploy.public_keys(), deploy.public_keys())
+            original, changed = deploy.public_keys(), deploy.public_keys()
+        self.assertEqual(original, dict.fromkeys(keys, "original comment"))
+        self.assertEqual(changed, dict.fromkeys(keys, "different comment"))
+        self.assertEqual(deploy.key_fingerprint(original), deploy.key_fingerprint(changed))
+        self.assertEqual(deploy.key_fingerprint(original),
+                         deploy.sha256("".join(f"{key}\n" for key in sorted(keys)).encode()))
 
     def test_github_key_job_uses_dedicated_keys_and_only_adds_missing_registrations(self):
         first, second = "ssh-ed25519 Zmlyc3Q=", "ssh-ed25519 c2Vjb25k"
-        keys = f"{first}\n{second}\n"
-        unrelated = {"key": device_key(b"u"), "id": 418}
+        keys = {first: "configured workstation", second: ""}
+        unrelated = {"key": device_key(b"u"), "id": 418, "title": "retired laptop"}
         auth, signing = "/user/keys", "/user/ssh_signing_keys"
         registrations = {
             auth: [[unrelated], [{"key": f"{first} an existing comment"}]],
@@ -417,11 +422,15 @@ class DeploymentTest(unittest.TestCase):
                 "pending", "1 extra registration(s) available for review"
             ))
             self.assertIn("extra           -", stdout.getvalue())
+            self.assertIn(f"present         missing  {deploy.key_label(first)}  'configured workstation'",
+                          stdout.getvalue())
+            self.assertIn("'retired laptop'", stdout.getvalue())
             self.assertIn("All configured keys are registered; no GitHub login needed.", stdout.getvalue())
             self.assertEqual(os.environ["GH_TOKEN"], "normal-token")
             self.assertEqual(os.environ["GH_CONFIG_DIR"], "/normal")
         publish.assert_not_called()
         self.assertEqual(confirm.call_count, 2)
+        self.assertIn("'retired laptop'", confirm.call_args.args[0])
         self.assertEqual(events, ["login", "revoke"])
         self.assertFalse(directory.exists())
         self.assertEqual(added, [(auth, second), (signing, first)])
@@ -432,7 +441,7 @@ class DeploymentTest(unittest.TestCase):
     def test_github_key_upload_rejects_wrong_account(self):
         api = Mock(return_value="another-user\n")
         with self.assertRaisesRegex(deploy.DeployError, "expected 'ilma4'"):
-            deploy.upload_github_keys("ssh-ed25519 first\n", api)
+            deploy.upload_github_keys({"ssh-ed25519 first": ""}, api)
         api.assert_called_once_with("/user", "--jq", ".login")
 
     def test_github_key_upload_checks_both_lists_before_writing(self):
@@ -440,7 +449,7 @@ class DeploymentTest(unittest.TestCase):
             "ilma4\n", "[[]]", deploy.DeployError("signing key permissions missing")
         ))
         with self.assertRaisesRegex(deploy.DeployError, "signing key permissions missing"):
-            deploy.upload_github_keys("ssh-ed25519 first\n", api)
+            deploy.upload_github_keys({"ssh-ed25519 first": ""}, api)
         self.assertEqual(len(api.call_args_list), 3)
         self.assertEqual(api.call_args.args, ("/user/ssh_signing_keys", "--paginate", "--slurp"))
 
@@ -452,7 +461,7 @@ class DeploymentTest(unittest.TestCase):
             json.dumps([[{"key": desired}, {"key": extra, "id": 8}]]), ""
         ))
         result = deploy.upload_github_keys(
-            desired, api, approved=[("authentication", extra, 5), ("signing", extra, 8)],
+            {desired: ""}, api, approved=[("authentication", extra, 5), ("signing", extra, 8)],
         )
         self.assertEqual(len(api.call_args_list), 4)
         api.assert_called_with("/user/ssh_signing_keys/8", "--method", "DELETE", "--silent")
@@ -467,8 +476,8 @@ class DeploymentTest(unittest.TestCase):
 
         with (
             patch.object(deploy, "github_registered_keys", return_value={
-                "authentication": {desired: 1, extra: 7},
-                "signing": {desired: 2, extra: 8},
+                "authentication": {desired: deploy.GitHubKey(1), extra: deploy.GitHubKey(7)},
+                "signing": {desired: deploy.GitHubKey(2), extra: deploy.GitHubKey(8)},
             }),
             patch.object(deploy, "cache_file", return_value=self.cache_file),
             patch.object(deploy.sys.stdin, "isatty", return_value=True),
@@ -481,7 +490,7 @@ class DeploymentTest(unittest.TestCase):
                 SimpleNamespace(stderr="Revoked GitHub CLI OAuth token"),
             )),
         ):
-            deploy.deploy_github_keys(desired)
+            deploy.deploy_github_keys({desired: ""})
         self.assertIn("authentication", confirm.call_args_list[0].args[0])
         self.assertIn("signing", confirm.call_args_list[1].args[0])
         self.assertEqual(upload.call_args.args[2:], ([("signing", extra, 8)], 1))
@@ -507,7 +516,7 @@ class DeploymentTest(unittest.TestCase):
                 )) as probe,
             ):
                 with self.assertRaises(type(error)):
-                    deploy.deploy_github_keys("ssh-ed25519 Zmlyc3Q=\n")
+                    deploy.deploy_github_keys({"ssh-ed25519 Zmlyc3Q=": ""})
                 self.assertEqual(probe.call_args.args, ("gh", "auth", "logout", "--hostname", "github.com"))
                 self.assertFalse(directory.exists())
 
@@ -530,7 +539,7 @@ class DeploymentTest(unittest.TestCase):
         ):
             for _ in range(2):
                 with self.assertRaisesRegex(deploy.DeployError, "Temporary GitHub login may still be active"):
-                    deploy.deploy_github_keys("ssh-ed25519 Zmlyc3Q=\n")
+                    deploy.deploy_github_keys({"ssh-ed25519 Zmlyc3Q=": ""})
             run.assert_called_once()
             self.assertTrue((directory / "hosts.yml").exists())
 
@@ -544,7 +553,7 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy, "run") as run,
         ):
             with self.assertRaisesRegex(deploy.DeployError, "Upgrade gh"):
-                deploy.deploy_github_keys("ssh-ed25519 Zmlyc3Q=\n")
+                deploy.deploy_github_keys({"ssh-ed25519 Zmlyc3Q=": ""})
         run.assert_not_called()
         self.assertFalse((self.home / "github-auth").exists())
 
@@ -556,7 +565,7 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy, "probe") as probe,
         ):
             with self.assertRaisesRegex(OSError, "check failed"):
-                deploy.deploy_github_keys("ssh-ed25519 Zmlyc3Q=\n")
+                deploy.deploy_github_keys({"ssh-ed25519 Zmlyc3Q=": ""})
         run.assert_not_called()
         probe.assert_not_called()
         self.assertFalse((self.home / "github-auth").exists())
@@ -635,7 +644,7 @@ class DeploymentTest(unittest.TestCase):
         job = deploy.Job("bazzite-keys", {}, lambda: None)
         first, second = device_key(b"a"), device_key(b"b")
         with (
-            patch.object(deploy, "public_keys", return_value=f"{first}\n{second}\n"),
+            patch.object(deploy, "public_keys", return_value={first: "", second: ""}),
             patch.object(deploy, "live_authorized_keys", return_value=(
                 f"# {second}\n" f'from="192.0.2.0/24" {second}\n'
                 f"{first} some comment\n"
@@ -643,10 +652,25 @@ class DeploymentTest(unittest.TestCase):
         ):
             self.assertEqual(deploy.live_status(job, None), ("pending", "1 main key(s) missing"))
 
+    def test_device_report_shows_comments_for_missing_and_existing_keys(self):
+        first, second, third = (device_key(byte) for byte in (b"a", b"b", b"c"))
+        with (
+            patch.object(deploy, "live_authorized_keys", return_value=f"{second}\n{third} remote comment\n"),
+            patch.object(deploy, "run") as run,
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+        ):
+            deploy.deploy_keys("bazzite-keys", "bazzite", None, {
+                first: "missing workstation key", second: "configured comment", third: "another comment",
+            })
+        self.assertIn(f"missing: {deploy.key_label(first)}  'missing workstation key'", stdout.getvalue())
+        self.assertIn(f"present: {deploy.key_label(second)}  'configured comment'", stdout.getvalue())
+        self.assertIn(f"present: {deploy.key_label(third)}  'remote comment'", stdout.getvalue())
+        self.assertEqual(run.call_args.kwargs["input"], f"{first}\n")
+
     def test_keenetic_uses_verified_endpoint_for_install_and_refresh(self):
         with (
             patch.dict(os.environ, {}, clear=True),
-            patch.object(deploy, "public_keys", return_value=device_key(b"a") + "\n"),
+            patch.object(deploy, "public_keys", return_value={device_key(b"a"): ""}),
             patch.object(deploy, "run") as run,
             patch.object(deploy, "probe", return_value=SimpleNamespace(stdout="")) as probe,
         ):
@@ -665,7 +689,7 @@ class DeploymentTest(unittest.TestCase):
         for name in ("bazzite-keys", "keenetic-keys", "hetzner-keys"):
             with (
                 self.subTest(name=name),
-                patch.object(deploy, "public_keys", return_value=f"{desired}\n"),
+                patch.object(deploy, "public_keys", return_value={desired: ""}),
                 patch.object(deploy, "live_authorized_keys", return_value=before),
                 patch.object(deploy, "clean_revision", return_value=REVISION),
                 patch.object(deploy, "confirm", side_effect=(False, True)) as confirm,

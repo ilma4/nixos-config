@@ -1,6 +1,8 @@
 let
   msiModernGithubKey = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBArFXhJn2oeCuqw5m3g/Kk4Xoe4g5Hi8ZynF/qOcuUOu2dzKOTJ4W7JTURHVgrmAiuW3KmoSMlfYuM9NuKF+lCI= ilma4@msi-modern GitHub TPM2";
 in {
+  # For new main and GitHub keys, include the machine, purpose, and where the
+  # private key is stored in the SSH key comment (e.g. "msi-modern GitHub TPM2").
   # How to add a new key: docs/new-main-ssh-key.md
   main-pub-keys = [
     # quicksilver secretive 'main-key'

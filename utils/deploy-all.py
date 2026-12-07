@@ -231,9 +231,9 @@ def public_keys(attribute="main-pub-keys"):
     value = json.loads(output("nix", "eval", "--json", "--file", "constants.nix", attribute))
     if not isinstance(value, list) or not value:
         raise DeployError(f"Expected a non-empty list of public SSH keys in constants.nix:{attribute}.")
-    keys = set()
+    keys = {}
     for line in value:
-        parts = line.split() if isinstance(line, str) else []
+        parts = line.strip().split(maxsplit=2) if isinstance(line, str) else []
         if len(parts) < 2 or not re.fullmatch(r"[a-zA-Z0-9@._+-]+", parts[0]):
             raise DeployError("Invalid public SSH key in constants.nix.")
         kind, blob = parts[:2]
@@ -242,8 +242,14 @@ def public_keys(attribute="main-pub-keys"):
         encoded_kind = kind.encode("ascii")
         if not decoded.startswith(len(encoded_kind).to_bytes(4, "big") + encoded_kind):
             raise DeployError("Public SSH key type does not match its blob.")
-        keys.add(f"{kind} {blob}")
-    return "".join(f"{key}\n" for key in sorted(keys))
+        key = f"{kind} {blob}"
+        if not keys.get(key):
+            keys[key] = parts[2] if len(parts) == 3 else ""
+    return keys
+
+
+def key_fingerprint(keys):
+    return sha256("".join(f"{key}\n" for key in sorted(keys)).encode())
 
 
 def ssh_command(script, *args):
@@ -287,10 +293,11 @@ def ssh_target(target, port):
     return (*(("-p", port) if port else ()), "--", target)
 
 
-def key_label(key):
+def key_label(key, comment=""):
     kind, blob = key.split()
     digest = hashlib.sha256(base64.b64decode(blob)).digest()
-    return f"SHA256:{base64.b64encode(digest).decode().rstrip('=')}  {kind}"
+    label = f"SHA256:{base64.b64encode(digest).decode().rstrip('=')}  {kind}"
+    return label + (f"  {comment!r}" if comment else "")
 
 
 @dataclass(frozen=True)
@@ -300,8 +307,8 @@ class AuthorizedKey:
     options: str = ""
     comment: str = ""
 
-    def label(self):
-        return (key_label(self.key) + (f"  {self.comment!r}" if self.comment else "")
+    def label(self, fallback_comment=""):
+        return (key_label(self.key, self.comment or fallback_comment)
                 + (f"  (options: {self.options!r})" if self.options else ""))
 
 
@@ -377,7 +384,7 @@ def replace_authorized_keys(name, target, port, before, after):
 
 
 def deploy_keys(name, target, port, keys):
-    desired = plain_keys(keys)
+    desired = keys.keys()
     before = live_authorized_keys(name)
     entries = list(authorized_key_entries(before))
     present = {entry.key for entry in entries if not entry.options}
@@ -387,10 +394,10 @@ def deploy_keys(name, target, port, keys):
     print(f"SSH keys on {target}:", flush=True)
     for key in sorted(missing):
         state = "missing unrestricted entry" if key in restricted else "missing"
-        print(f"  {state}: {key_label(key)}", flush=True)
+        print(f"  {state}: {key_label(key, keys[key])}", flush=True)
     for entry in entries:
         state = "present" if entry.key in desired else "extra"
-        print(f"  {state}: {entry.label()}", flush=True)
+        print(f"  {state}: {entry.label(keys.get(entry.key, ''))}", flush=True)
     unparsed = sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in before.splitlines())
     if unparsed > len(entries):
         print(f"  Kept {unparsed - len(entries)} unrecognized line(s) unchanged.", flush=True)
@@ -441,6 +448,12 @@ def github_public_key_pages(endpoint):
                 return pages
 
 
+@dataclass(frozen=True)
+class GitHubKey:
+    id: object
+    comment: str = ""
+
+
 def github_registered_keys(*, api=None):
     registered = {}
     for role, endpoint in GITHUB_KEY_ENDPOINTS.items():
@@ -456,7 +469,13 @@ def github_registered_keys(*, api=None):
                 keys = plain_keys(entry["key"])
                 if len(keys) != 1:
                     raise DeployError(f"Unexpected GitHub {role} key value.")
-                installed[keys.pop()] = entry.get("id")
+                comment = next((fields[2] for line in entry["key"].splitlines()
+                                if not line.lstrip().startswith("#")
+                                and len(fields := line.split(maxsplit=2)) == 3), "")
+                title = entry.get("title")
+                if not comment and isinstance(title, str):
+                    comment = title
+                installed[keys.pop()] = GitHubKey(entry.get("id"), comment)
         registered[role] = installed
     return registered
 
@@ -466,12 +485,15 @@ def github_key_report(desired, registered):
         f"GitHub SSH keys for {GITHUB_LOGIN}@{GITHUB_HOST} (from constants.nix):",
         "  Authentication  Signing  Key",
     ]
-    extra = set().union(*registered.values()) - desired
-    for key in sorted(desired | extra):
+    for key in sorted(set(desired).union(*registered.values())):
         found, absent = ("present", "missing") if key in desired else ("extra", "-")
         auth = found if key in registered["authentication"] else absent
         signing = found if key in registered["signing"] else absent
-        lines.append(f"  {auth:14}  {signing:7}  {key_label(key)}")
+        comments = [desired.get(key)] if desired.get(key) else [
+            installed[key].comment for installed in registered.values() if key in installed
+        ]
+        label = key_label(key) + "".join(f"  {comment!r}" for comment in dict.fromkeys(filter(None, comments)))
+        lines.append(f"  {auth:14}  {signing:7}  {label}")
     return "\n".join(lines)
 
 
@@ -506,7 +528,7 @@ def upload_github_keys(keys, api, approved=(), kept=0):
     login = api("/user", "--jq", ".login").strip()
     if login.lower() != GITHUB_LOGIN:
         raise DeployError(f"Temporary GitHub login is {login!r}; expected {GITHUB_LOGIN!r}.")
-    desired = plain_keys(keys)
+    desired = keys.keys()
     registered = github_registered_keys(api=api)
     missing = {role: desired - installed.keys() for role, installed in registered.items()}
     for role, endpoint in GITHUB_KEY_ENDPOINTS.items():
@@ -518,14 +540,16 @@ def upload_github_keys(keys, api, approved=(), kept=0):
             print(f"github-keys: added {len(missing[role])} {role} key(s).", flush=True)
     removed = 0
     for role, key, key_id in approved:
-        if registered[role].get(key) != key_id:
+        entry = registered[role].get(key)
+        label = key_label(key, entry.comment if entry else "")
+        if entry is None or entry.id != key_id:
             kept += 1
-            print(f"github-keys: {role} key changed since review; left alone: {key_label(key)}",
+            print(f"github-keys: {role} key changed since review; left alone: {label}",
                   flush=True)
             continue
         api(f"{GITHUB_KEY_ENDPOINTS[role]}/{key_id}", "--method", "DELETE", "--silent")
         removed += 1
-        print(f"github-keys: removed {role} key {key_label(key)}.", flush=True)
+        print(f"github-keys: removed {role} key {label}.", flush=True)
     counts = ", ".join(f"{len(absent)} {role}" for role, absent in missing.items())
     return f"added {counts}; removed {removed}, kept {kept} extra"
 
@@ -534,18 +558,19 @@ def deploy_github_keys(keys):
     directory = (cache_file().parent / "github-auth").resolve()
     if directory.exists():
         raise DeployError(github_session_recovery(directory))
-    desired = plain_keys(keys)
     registered = github_registered_keys()
-    print(github_key_report(desired, registered), flush=True)
+    print(github_key_report(keys, registered), flush=True)
+    desired = keys.keys()
     approved = []
     extras = 0
     for role, installed in registered.items():
         for key in sorted(installed.keys() - desired):
             extras += 1
-            key_id = installed[key]
+            key_id = installed[key].id
+            label = key_label(key, installed[key].comment)
             if type(key_id) is not int or key_id <= 0:
-                print(f"Cannot safely identify extra {role} key {key_label(key)}; leaving it alone.", flush=True)
-            elif confirm(f"Remove extra GitHub {role} key {key_label(key)}?"):
+                print(f"Cannot safely identify extra {role} key {label}; leaving it alone.", flush=True)
+            elif confirm(f"Remove extra GitHub {role} key {label}?"):
                 approved.append((role, key, key_id))
     kept = extras - len(approved)
     if not approved and all(desired <= installed.keys() for installed in registered.values()):
@@ -704,10 +729,10 @@ def extra_job(name, revision):
         return Job(name, {"config": tailscale_fingerprint()}, deploy_tailscale)
     if name == GITHUB_KEY_JOB:
         keys = public_keys("github-pub-keys")
-        desired = {"keys": sha256(keys.encode()), "destination": f"{GITHUB_LOGIN}@{GITHUB_HOST}"}
+        desired = {"keys": key_fingerprint(keys), "destination": f"{GITHUB_LOGIN}@{GITHUB_HOST}"}
         return Job(name, desired, lambda: deploy_github_keys(keys))
     keys = public_keys()
-    desired = {"keys": sha256(keys.encode())}
+    desired = {"keys": key_fingerprint(keys)}
     if name == "recovery":
         with flake_ref(revision) as flake:
             release = output("nix", "eval", "--no-update-lock-file", "--raw",
@@ -884,7 +909,7 @@ def live_status(job, entry):
     if name in HOSTS:
         return live_host(job, entry)
     if name == GITHUB_KEY_JOB:
-        desired = plain_keys(public_keys("github-pub-keys"))
+        desired = public_keys("github-pub-keys").keys()
         registered = github_registered_keys()
         missing = ", ".join(f"{len(desired - keys.keys())} {role}" for role, keys in registered.items()
                             if desired - keys.keys())
@@ -894,7 +919,7 @@ def live_status(job, entry):
             detail.append(f"{extras} extra registration(s) available for review")
         return ("pending", "; ".join(detail)) if detail else ("deployed", "")
     if name in KEY_JOBS:
-        desired = plain_keys(public_keys())
+        desired = public_keys().keys()
         entries = list(authorized_key_entries(live_authorized_keys(name)))
         missing = desired - {entry.key for entry in entries if not entry.options}
         extras = sum(entry.key not in desired for entry in entries)
@@ -918,8 +943,7 @@ def live_status(job, entry):
     pending = []
     if release[0] != job.desired["release"]:
         pending.append(f"want {job.desired['release']}")
-    actual_keys = "".join(f"{key}\n" for key in sorted(plain_keys(keys)))
-    if sha256(actual_keys.encode()) != job.desired["keys"]:
+    if key_fingerprint(plain_keys(keys)) != job.desired["keys"]:
         pending.append("SSH keys differ")
     if boot != "match":
         pending.append("boot entry or files differ")
