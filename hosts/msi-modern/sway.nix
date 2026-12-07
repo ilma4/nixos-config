@@ -770,8 +770,6 @@ in {
   '';
 
   wayland.windowManager.sway.config.keybindings = lib.mkOptionDefault {
-    "Mod1+Return" = "exec ${foot}";
-
     "${modifier}+T" = "exec ${termWithName} floating-term";
     "${modifier}+space" = "exec ${tofi}-drun --drun-launch=true ${tofi-flags}";
 
