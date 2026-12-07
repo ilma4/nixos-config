@@ -15,9 +15,10 @@ SSH access used for the previous Bash script:
 
 By default, deployments require a clean, empty working change on top of the
 revision to roll out. Use `--revision REVSET` (which must select one commit),
-or `--parent` as shorthand for `--revision '@-'`, to use a temporary Jujutsu
-workspace without cleaning your current checkout. These flags work for both
-status and deployment. The temporary workspace uses only the selected files;
+or `--parent` as shorthand for `--revision '@-'`, to use an isolated
+`jj run --ignore-changes --clean` checkout without cleaning your current
+checkout. These flags work for both status and deployment; approval prompts
+still use your terminal. Commands run against the selected files only.
 Tailscale uses the existing Terraform state from the original checkout (for
 revision snapshots with a wrapper that supports it).
 

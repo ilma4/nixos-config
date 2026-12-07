@@ -4,7 +4,6 @@
 import argparse
 import base64
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
@@ -25,8 +24,10 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 
-ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = Path(__file__).resolve()
+ROOT = SCRIPT.parents[1]
 WORKSPACE_SOURCE = None
+WORKSPACE_REVISION = None
 GITHUB_KEY_JOB = "github-keys"
 KEY_JOBS = ("bazzite-keys", "keenetic-keys", "hetzner-keys", GITHUB_KEY_JOB)
 EXTRAS = (*KEY_JOBS, "tailscale", "recovery")
@@ -81,7 +82,14 @@ def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=None, env=
 
 
 def jj(*args):
-    return output("jj", *args)
+    return run_jj(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def run_jj(*args, **kwargs):
+    if WORKSPACE_SOURCE is not None:
+        # jj run checks out files without registering a separate Jujutsu workspace.
+        return run("jj", "--ignore-working-copy", *args, cwd=WORKSPACE_SOURCE, **kwargs)
+    return run("jj", *args, **kwargs)
 
 
 def revision_at(revset):
@@ -92,34 +100,63 @@ def revision_at(revset):
 
 
 def parent_revision():
-    return revision_at("@-")
+    return WORKSPACE_REVISION or revision_at("@-")
 
 
-@contextmanager
-def revision_workspace(revset):
-    global ROOT, WORKSPACE_SOURCE
+JJ_RUN_ENTRY = """
+import json
+import os
+import runpy
+import sys
+
+fd = int(sys.argv[1])
+# jj run connects stdin to /dev/null, even with --passthrough.
+os.dup2(fd, 0)
+os.close(fd)
+sys.stdin = sys.__stdin__ = open(0, encoding=sys.stdin.encoding, errors=sys.stdin.errors, closefd=False)
+worker = runpy.run_path(sys.argv[2])
+sys.exit(worker["run_selected"](*json.loads(sys.argv[3])))
+"""
+
+
+def run_at_revision(revset, selection, path, *, refresh, yes):
     revision = revision_at(revset)
-    source = ROOT
-    with tempfile.TemporaryDirectory(prefix="i4-deploy-") as tmp:
-        directory = Path(tmp).resolve()
-        workspace = directory / "checkout"
-        name = directory.name
-        try:
-            run("jj", "workspace", "add", "--no-colocate", "--sparse-patterns", "full",
-                "--name", name, "--revision", revision, str(workspace))
-            ROOT, WORKSPACE_SOURCE = workspace, source
-            check_revision(revision)
-            print(f"Using Jujutsu revision {revision[:12]} in {workspace}", flush=True)
-            yield
-        finally:
-            ROOT, WORKSPACE_SOURCE = source, None
-            if (workspace / ".jj").exists():
-                run("jj", "--ignore-working-copy", "workspace", "forget", name)
+    args = json.dumps([str(ROOT), revision, selection, str(path.absolute()), refresh, yes])
+    fd = os.dup(0)
+    try:
+        result = subprocess.run(
+            ("jj", "--ignore-working-copy", "run", "--ignore-changes", "--clean", "--root",
+             "--sparse-patterns", "full", "--passthrough", "--jobs", "1", "--revision", revision,
+             "--", sys.executable, "-c", JJ_RUN_ENTRY, str(fd), str(SCRIPT), args),
+            cwd=ROOT, pass_fds=(fd,),
+        )
+        return result.returncode
+    finally:
+        os.close(fd)
+
+
+def run_selected(source, revision, selection, path, refresh, yes):
+    global ROOT, WORKSPACE_SOURCE, WORKSPACE_REVISION
+    try:
+        workspace = Path.cwd().resolve()
+        if (os.environ.get("JJ_COMMIT_ID") != revision or workspace == Path(source)
+                or workspace != Path(os.environ["JJ_WORKSPACE_ROOT"]).resolve()):
+            raise DeployError("jj run did not check out the requested revision.")
+        ROOT, WORKSPACE_SOURCE, WORKSPACE_REVISION = workspace, Path(source), revision
+        print(f"Using Jujutsu revision {revision[:12]} in {workspace}", flush=True)
+        return execute(selection, Path(path), refresh=refresh, yes=yes)
+    except COMMAND_ERRORS as error:
+        print(error, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nDeployment interrupted.", file=sys.stderr)
+        return 130
 
 
 def clean_revision():
-    if changes := jj("diff", "--summary", "--color", "never"):
-        raise DeployError(f"Repository has uncommitted or untracked changes:\n{changes}")
+    if WORKSPACE_SOURCE is None:
+        if changes := jj("diff", "--summary", "--color", "never"):
+            raise DeployError(f"Repository has uncommitted or untracked changes:\n{changes}")
     return parent_revision()
 
 
@@ -139,12 +176,13 @@ def confirm(message, *, default=False):
 
 
 def publish(expected=None):
+    global WORKSPACE_REVISION
     if expected is None:
         clean_revision()
     else:
         check_revision(expected)
-    run("jj", "git", "fetch", "--remote", "origin", "--branch", "main")
-    remote_only = "@-..main@origin"
+    run_jj("git", "fetch", "--remote", "origin", "--branch", "main")
+    remote_only = f"{WORKSPACE_REVISION or '@-'}..main@origin"
     if changes := jj("log", "--no-graph", "--color", "never", "-r", remote_only,
                      "-T", 'commit_id.short() ++ " " ++ description.first_line() ++ "\\n"'):
         print(f"origin/main has commits not in the deployment target (@-):\n{changes}")
@@ -153,7 +191,7 @@ def publish(expected=None):
                               "Select a newer revision; nothing was pushed.")
         if not confirm("Rebase local changes onto origin/main first?", default=True):
             raise DeployError("Deployment cancelled; nothing was pushed.")
-        run("jj", "rebase", "-r", "main@origin..@", "--onto", "main@origin")
+        run_jj("rebase", "-r", "main@origin..@", "--onto", "main@origin")
         if jj("log", "--no-graph", "-r", "conflicts() & (main@origin..@)", "-T", "commit_id"):
             raise DeployError("Rebase left conflicts. Resolve them before deploying.")
         if jj("log", "--no-graph", "-r", remote_only, "-T", "commit_id"):
@@ -161,10 +199,10 @@ def publish(expected=None):
     revision = clean_revision()
     if expected is not None and revision != expected:
         raise DeployError("Rebased onto origin/main. Rerun to review the new deployment plan; nothing was pushed.")
-    run("jj", "bookmark", "move", "main", "--to", revision)
-    run("jj", "git", "push", "--remote", "origin", "--bookmark", "main")
+    run_jj("bookmark", "move", "main", "--to", revision)
+    run_jj("git", "push", "--remote", "origin", "--bookmark", "main")
     # Jujutsu can sign on push, rewriting the commit's Git ID and @-.
-    published = clean_revision()
+    published = revision_at("main@origin") if WORKSPACE_SOURCE is not None else clean_revision()
     if published != revision:
         before = jj("log", "--no-graph", "-r", revision, "-T", "change_id")
         after = jj("log", "--no-graph", "-r", published, "-T", "change_id")
@@ -173,6 +211,8 @@ def publish(expected=None):
         print(f"Using published revision {published[:12]} (was {revision[:12]} before push).", flush=True)
     if revision_at("main@origin") != published:
         raise DeployError("The deployment revision does not match origin/main after the push.")
+    if WORKSPACE_SOURCE is not None:
+        WORKSPACE_REVISION = published
     return published
 
 
@@ -620,11 +660,17 @@ def terraform_environment():
     return dict(os.environ, I4_TAILSCALE_STATE_FILE=str(state))
 
 
+def flake_ref():
+    # jj run materializes files under .jj, where automatic flake detection can find
+    # the original checkout's .git instead of using the selected source.
+    return "path:." if WORKSPACE_SOURCE is not None else "."
+
+
 def build_iso(workdir):
     link = workdir / "result"
     if platform.system() == "Darwin":
         snapshot = json.loads(output("nix", "flake", "archive", "--no-update-lock-file",
-                                     "--json", "--to", f"ssh://{BUILDER}", "."))["path"]
+                                     "--json", "--to", f"ssh://{BUILDER}", flake_ref()))["path"]
         tmp = output(*STRICT_SSH, BUILDER, "mktemp -d /tmp/i4-recovery.XXXXXXXX")
         if not re.fullmatch(r"/tmp/i4-recovery\.[a-zA-Z0-9]+", tmp):
             raise DeployError("Unexpected temporary directory on the ISO build host.")
@@ -641,7 +687,7 @@ def build_iso(workdir):
                 print(f"Could not clean ISO staging on {BUILDER}: {error}", file=sys.stderr)
         images = list(workdir.glob("*.iso"))
     else:
-        run("nix", "build", "--no-update-lock-file", f".#{ISO_OUTPUT}", "--out-link", str(link))
+        run("nix", "build", "--no-update-lock-file", f"{flake_ref()}#{ISO_OUTPUT}", "--out-link", str(link))
         images = list((link / "iso").glob("*.iso"))
     if len(images) != 1 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*\.iso", images[0].name):
         raise DeployError("Expected exactly one ISO with a safe filename.")
@@ -692,7 +738,7 @@ def extra_job(name, revision):
     desired = {"keys": sha256(keys.encode())}
     if name == "recovery":
         release = output("nix", "eval", "--no-update-lock-file", "--raw",
-                         ".#nixosConfigurations.troubleshooting.config.system.nixos.release")
+                         f"{flake_ref()}#nixosConfigurations.troubleshooting.config.system.nixos.release")
         if not re.fullmatch(r"\d{2}\.\d{2}", release):
             raise DeployError(f"Unexpected NixOS release: {release!r}")
         desired.update(release=release, destination=f"{BAZZITE}:{RECOVERY_PARTITION}")
@@ -925,7 +971,7 @@ def show_status(path, cache, *, refresh=False):
     revision = parent_revision()
     print(f"Live status (last success dates from {path})" if refresh
           else f"Cached status (not a live check): {path}", flush=True)
-    if jj("diff", "--summary", "--color", "never"):
+    if WORKSPACE_SOURCE is None and jj("diff", "--summary", "--color", "never"):
         print("Working copy is dirty: hosts compare to @-; extras compare to this checkout.")
     failed = False
     for name in (*HOSTS, *EXTRAS):
@@ -1065,6 +1111,12 @@ def deploy_targets(selection, path, cache, yes, summary):
     return int(failed)
 
 
+def execute(selection, path, *, refresh, yes):
+    if selection == "status":
+        return show_status(path, load_cache(path), refresh=refresh)
+    return deploy(selection, path, load_cache(path), yes=yes)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", nargs="?", choices=("status", "hosts", "keys", *EXTRAS),
@@ -1084,21 +1136,18 @@ def main():
     if args.yes and selection not in ("hosts", "keys", *KEY_JOBS):
         parser.error("--yes requires hosts or a key deployment")
     path = cache_file()
-    checkout = revision_workspace(args.revision) if args.revision is not None else nullcontext()
     try:
-        if selection == "status" and not args.refresh:
-            with checkout:
-                return show_status(path, load_cache(path))
+        if selection == "status" and not args.refresh and args.revision is None:
+            return execute(selection, path, refresh=False, yes=False)
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         with (path.parent / "deploy.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise DeployError("Another deployment or status refresh is already running on this machine.") from error
-            with checkout:
-                if args.refresh:
-                    return show_status(path, load_cache(path), refresh=True)
-                return deploy(selection, path, load_cache(path), yes=args.yes)
+            if args.revision is not None:
+                return run_at_revision(args.revision, selection, path, refresh=args.refresh, yes=args.yes)
+            return execute(selection, path, refresh=args.refresh, yes=args.yes)
     except COMMAND_ERRORS as error:
         print(error, file=sys.stderr)
         return 1

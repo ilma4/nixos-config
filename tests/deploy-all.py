@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import pty
 import subprocess
 import sys
 import tempfile
@@ -37,40 +38,65 @@ class DeploymentTest(unittest.TestCase):
         self.cache_file = self.home / "status.json"
 
     @unittest.skipUnless(deploy.shutil.which("jj"), "requires Jujutsu")
-    def test_revision_workspace_uses_committed_files_and_leaves_dirty_checkout_alone(self):
+    def test_jj_run_uses_selected_files_and_forwards_stdin_without_amending_commits(self):
         source = self.home / "source"
         source.mkdir()
         config = source / "config"
-        with patch.object(deploy, "ROOT", source):
+        worker = self.home / "worker.py"
+        worker.write_text(f"""
+import runpy
+import sys
+from pathlib import Path
+
+run_selected = runpy.run_path({str(deploy.SCRIPT)!r})["run_selected"]
+ns = run_selected.__globals__
+
+def check(selection, path, *, refresh, yes):
+    assert selection == "status" and refresh and not yes
+    assert path.is_absolute()
+    assert ns["ROOT"] == Path.cwd() != ns["WORKSPACE_SOURCE"]
+    assert ns["parent_revision"]() == ns["revision_at"]("@-")
+    assert ns["flake_ref"]() == "path:."
+    assert ns["terraform_environment"]()["I4_TAILSCALE_STATE_FILE"] == str(
+        ns["WORKSPACE_SOURCE"] / "infra" / "tailscale" / "terraform.tfstate"
+    )
+    assert Path("config").read_text() == "selected revision\\n"
+    assert sys.stdin.isatty()
+    assert input() == "from caller's stdin"
+    Path("config").write_text("do not amend the revision")
+    return 0
+
+ns["execute"] = check
+""")
+        with patch.object(deploy, "ROOT", source), patch.object(deploy, "SCRIPT", worker):
             deploy.run("jj", "git", "init", "--no-colocate", stdout=subprocess.DEVNULL)
             config.write_text("selected revision\n")
             deploy.run("jj", "commit", "-m", "workspace test", stdout=subprocess.DEVNULL)
             expected = deploy.parent_revision()
             config.write_text("uncommitted edit\n")
-            with self.assertRaisesRegex(deploy.DeployError, "test failure"):
-                with deploy.revision_workspace("@-"):
-                    workspace = deploy.ROOT
-                    self.assertNotEqual(workspace, source)
-                    self.assertEqual(deploy.clean_revision(), expected)
-                    self.assertEqual(deploy.probe("cat", "config").stdout, "selected revision\n")
-                    self.assertEqual(deploy.terraform_environment()["I4_TAILSCALE_STATE_FILE"],
-                                     str(source / "infra" / "tailscale" / "terraform.tfstate"))
-                    raise deploy.DeployError("test failure")
-            self.assertEqual(deploy.ROOT, source)
-            self.assertFalse(workspace.exists())
-            self.assertNotIn(workspace.parent.name, deploy.jj("workspace", "list"))
+            original_stdin = os.dup(0)
+            terminal, stdin = pty.openpty()
+            try:
+                os.write(terminal, b"from caller's stdin\n")
+                os.dup2(stdin, 0)
+                result = deploy.run_at_revision("@-", "status", self.cache_file, refresh=True, yes=False)
+            finally:
+                os.dup2(original_stdin, 0)
+                os.close(original_stdin)
+                os.close(stdin)
+                os.close(terminal)
+            self.assertEqual(result, 0)
+            self.assertEqual(deploy.parent_revision(), expected)
             self.assertEqual(config.read_text(), "uncommitted edit\n")
 
     def test_parent_flag_forwards_parent_revision_and_status_options(self):
         with (
             patch.object(sys, "argv", ["deploy-all.py", "--parent", "status", "--refresh"]),
             patch.object(deploy, "cache_file", return_value=self.cache_file),
-            patch.object(deploy, "revision_workspace", return_value=deploy.nullcontext()) as workspace,
-            patch.object(deploy, "show_status", return_value=0) as status,
+            patch.object(deploy, "run_at_revision", return_value=0) as run,
         ):
             self.assertEqual(deploy.main(), 0)
-            workspace.assert_called_once_with("@-")
-        status.assert_called_once_with(self.cache_file, {}, refresh=True)
+        run.assert_called_once_with("@-", "status", self.cache_file, refresh=True, yes=False)
 
     def test_workspace_local_deployment_uses_selected_source_not_installed_wrapper(self):
         with (
@@ -105,6 +131,23 @@ class DeploymentTest(unittest.TestCase):
         ):
             with self.assertRaisesRegex(deploy.DeployError, "contents changed while pushing"):
                 deploy.publish()
+
+    def test_jj_run_publish_uses_pinned_revision_and_accepts_verified_signing_rewrite(self):
+        signed = "b" * 40
+        with (
+            patch.object(deploy, "WORKSPACE_SOURCE", self.home),
+            patch.object(deploy, "WORKSPACE_REVISION", REVISION),
+            patch.object(deploy, "jj", side_effect=("", "same-change", "same-change", "")) as jj,
+            patch.object(deploy, "revision_at", return_value=signed),
+            patch.object(deploy, "run") as run,
+        ):
+            self.assertEqual(deploy.publish(REVISION), signed)
+            deploy.check_revision(signed)
+        self.assertIn(f"{REVISION}..main@origin", jj.call_args_list[0].args)
+        self.assertIn(REVISION, run.call_args_list[1].args)
+        for call in run.call_args_list:
+            self.assertEqual(call.args[:2], ("jj", "--ignore-working-copy"))
+            self.assertEqual(call.kwargs["cwd"], self.home)
 
     def test_publish_rejects_mismatched_remote_revision(self):
         with (
