@@ -105,8 +105,11 @@ From a terminal, run:
 ./utils/deploy-all.py github-keys
 ```
 
-Status checks read GitHub's public key lists without a token. If anything is
-missing at deploy time, approve a one-time browser login as `ilma4`. This
+The command first reads GitHub's public key lists without a token. It shows
+each configured key's OpenSSH fingerprint and whether its authentication and
+signing registrations are present or missing. If all registrations are present,
+it exits without asking for authorization. If any are missing, approve a
+one-time browser login as `ilma4`. This
 requires a version of `gh` whose `auth logout` revokes OAuth tokens (its help
 shows `--no-revoke`). The script requests the key-write scopes only for that
 login. It ignores token environment overrides, leaves your normal `gh` login

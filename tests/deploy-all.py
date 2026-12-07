@@ -243,7 +243,7 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(deploy.public_keys(), deploy.public_keys())
 
     def test_github_key_job_uses_dedicated_keys_and_only_adds_missing_registrations(self):
-        first, second = "ssh-ed25519 first", "ssh-ed25519 second"
+        first, second = "ssh-ed25519 Zmlyc3Q=", "ssh-ed25519 c2Vjb25k"
         keys = f"{first}\n{second}\n"
         unrelated = {"key": "ssh-ed25519 unrelated"}
         auth, signing = "/user/keys", "/user/ssh_signing_keys"
@@ -264,6 +264,10 @@ class DeploymentTest(unittest.TestCase):
 
         def login(*args, cwd, env):
             check_isolation(cwd, env)
+            self.assertIn("present         missing  SHA256:p5N7ZLjKpY8Dchu2us9ceMsjX+vg5wsbhM2ZVBRhoI4",
+                          stdout.getvalue())
+            self.assertIn("missing         present  SHA256:FjZ6rLZ6SgF8jairlWgsyzkIY3gPcRTdoKDgxVZEx8Q",
+                          stdout.getvalue())
             self.assertEqual(args[:3], ("gh", "auth", "login"))
             self.assertIn("--skip-ssh-key", args)
             self.assertIn("--insecure-storage", args)
@@ -307,6 +311,7 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy.shutil, "which", return_value="/bin/gh"),
             patch.object(deploy, "clean_revision", return_value=REVISION),
             patch.object(deploy, "publish") as publish,
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
         ):
             job = deploy.target_job("github-keys", REVISION)
             self.assertEqual(job.desired["destination"], "ilma4@github.com")
@@ -315,9 +320,11 @@ class DeploymentTest(unittest.TestCase):
             ))
             cache = {}
             self.assertIn("github-keys", deploy.KEY_JOBS)
-            for _ in range(2):
+            self.assertEqual(deploy.deploy("github-keys", self.cache_file, cache), 0)
+            with patch.object(deploy.shutil, "which", side_effect=AssertionError("gh not needed")):
                 self.assertEqual(deploy.deploy("github-keys", self.cache_file, cache), 0)
             self.assertEqual(deploy.live_status(job, {}), ("deployed", ""))
+            self.assertIn("All configured keys are registered; no GitHub login needed.", stdout.getvalue())
             self.assertEqual(os.environ["GH_TOKEN"], "normal-token")
             self.assertEqual(os.environ["GH_CONFIG_DIR"], "/normal")
         publish.assert_not_called()
@@ -364,7 +371,7 @@ class DeploymentTest(unittest.TestCase):
                 )) as probe,
             ):
                 with self.assertRaises(type(error)):
-                    deploy.deploy_github_keys("ssh-ed25519 first\n")
+                    deploy.deploy_github_keys("ssh-ed25519 Zmlyc3Q=\n")
                 self.assertEqual(probe.call_args.args, ("gh", "auth", "logout", "--hostname", "github.com"))
                 self.assertFalse(directory.exists())
 
@@ -387,7 +394,7 @@ class DeploymentTest(unittest.TestCase):
         ):
             for _ in range(2):
                 with self.assertRaisesRegex(deploy.DeployError, "Temporary GitHub login may still be active"):
-                    deploy.deploy_github_keys("ssh-ed25519 first\n")
+                    deploy.deploy_github_keys("ssh-ed25519 Zmlyc3Q=\n")
             run.assert_called_once()
             self.assertTrue((directory / "hosts.yml").exists())
 
@@ -401,8 +408,21 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy, "run") as run,
         ):
             with self.assertRaisesRegex(deploy.DeployError, "Upgrade gh"):
-                deploy.deploy_github_keys("ssh-ed25519 first\n")
+                deploy.deploy_github_keys("ssh-ed25519 Zmlyc3Q=\n")
         run.assert_not_called()
+        self.assertFalse((self.home / "github-auth").exists())
+
+    def test_github_does_not_log_in_when_public_status_is_unavailable(self):
+        with (
+            patch.object(deploy, "github_public_key_pages", side_effect=OSError("check failed")),
+            patch.object(deploy, "cache_file", return_value=self.cache_file),
+            patch.object(deploy, "run") as run,
+            patch.object(deploy, "probe") as probe,
+        ):
+            with self.assertRaisesRegex(OSError, "check failed"):
+                deploy.deploy_github_keys("ssh-ed25519 Zmlyc3Q=\n")
+        run.assert_not_called()
+        probe.assert_not_called()
         self.assertFalse((self.home / "github-auth").exists())
 
     def test_tailscale_status_tracks_config_but_not_state(self):

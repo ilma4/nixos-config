@@ -285,6 +285,21 @@ def missing_github_keys(keys, *, api=None):
     return missing
 
 
+def github_key_report(keys, missing):
+    lines = [
+        f"GitHub SSH keys for {GITHUB_LOGIN}@{GITHUB_HOST} (from constants.nix):",
+        "  Authentication  Signing  Configured key",
+    ]
+    for key in sorted(plain_keys(keys)):
+        kind, blob = key.split()
+        digest = hashlib.sha256(base64.b64decode(blob)).digest()
+        fingerprint = "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
+        auth = "missing" if key in missing["authentication"] else "present"
+        signing = "missing" if key in missing["signing"] else "present"
+        lines.append(f"  {auth:14}  {signing:7}  {fingerprint}  {kind}")
+    return "\n".join(lines)
+
+
 GITHUB_SESSION_UNSET = (
     "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
     "GH_DEBUG", "DEBUG", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
@@ -330,7 +345,10 @@ def deploy_github_keys(keys):
     directory = (cache_file().parent / "github-auth").resolve()
     if directory.exists():
         raise DeployError(github_session_recovery(directory))
-    if not any(missing_github_keys(keys).values()):
+    missing = missing_github_keys(keys)
+    print(github_key_report(keys, missing), flush=True)
+    if not any(missing.values()):
+        print("All configured keys are registered; no GitHub login needed.", flush=True)
         return f"{GITHUB_LOGIN}@{GITHUB_HOST}: all keys already registered"
     if not sys.stdin.isatty():
         raise DeployError("Run github-keys in a terminal to approve the one-time GitHub login.")
