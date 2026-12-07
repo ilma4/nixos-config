@@ -4,6 +4,7 @@
 import argparse
 import base64
 from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
@@ -24,6 +25,7 @@ from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE_SOURCE = None
 GITHUB_KEY_JOB = "github-keys"
 KEY_JOBS = ("bazzite-keys", "keenetic-keys", "hetzner-keys", GITHUB_KEY_JOB)
 EXTRAS = (*KEY_JOBS, "tailscale", "recovery")
@@ -53,18 +55,19 @@ class DeployError(Exception):
     pass
 
 
-def run(*args, cwd=ROOT, **kwargs):
-    return subprocess.run(args, cwd=cwd, check=True, **kwargs)
+def run(*args, cwd=None, **kwargs):
+    return subprocess.run(args, cwd=ROOT if cwd is None else cwd, check=True, **kwargs)
 
 
 def output(*args):
     return run(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
-def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=ROOT, env=None):
+def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=None, env=None):
     kwargs = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
     try:
-        result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True,
+        result = subprocess.run(args, cwd=ROOT if cwd is None else cwd, env=env,
+                                capture_output=True, text=True,
                                 timeout=timeout, start_new_session=detached, **kwargs)
     except subprocess.TimeoutExpired as error:
         raise DeployError(f"{args[0]} timed out after {timeout}s") from error
@@ -89,6 +92,28 @@ def revision_at(revset):
 
 def parent_revision():
     return revision_at("@-")
+
+
+@contextmanager
+def revision_workspace(revset):
+    global ROOT, WORKSPACE_SOURCE
+    revision = revision_at(revset)
+    source = ROOT
+    with tempfile.TemporaryDirectory(prefix="i4-deploy-") as tmp:
+        directory = Path(tmp).resolve()
+        workspace = directory / "checkout"
+        name = directory.name
+        try:
+            run("jj", "workspace", "add", "--no-colocate", "--sparse-patterns", "full",
+                "--name", name, "--revision", revision, str(workspace))
+            ROOT, WORKSPACE_SOURCE = workspace, source
+            check_revision(revision)
+            print(f"Using Jujutsu revision {revision[:12]} in {workspace}", flush=True)
+            yield
+        finally:
+            ROOT, WORKSPACE_SOURCE = source, None
+            if (workspace / ".jj").exists():
+                run("jj", "--ignore-working-copy", "workspace", "forget", name)
 
 
 def clean_revision():
@@ -122,6 +147,9 @@ def publish(expected=None):
     if changes := jj("log", "--no-graph", "--color", "never", "-r", remote_only,
                      "-T", 'commit_id.short() ++ " " ++ description.first_line() ++ "\\n"'):
         print(f"origin/main has commits not in the deployment target (@-):\n{changes}")
+        if WORKSPACE_SOURCE is not None:
+            raise DeployError("The selected revision does not contain origin/main. "
+                              "Select a newer revision; nothing was pushed.")
         if not confirm("Rebase local changes onto origin/main first?", default=True):
             raise DeployError("Deployment cancelled; nothing was pushed.")
         run("jj", "rebase", "-r", "main@origin..@", "--onto", "main@origin")
@@ -149,7 +177,15 @@ def publish(expected=None):
 
 def deploy_host(name, revision):
     if name == LOCAL:
-        command = ("nix-rebuild",)
+        if WORKSPACE_SOURCE is None:
+            command = ("nix-rebuild",)
+        else:
+            # The installed nix-rebuild wrapper uses a fixed source path, not its cwd.
+            rebuild, flake_output = ("darwin-rebuild", "quicksilver") if platform.system() == "Darwin" else (
+                "nixos-rebuild", socket.gethostname()
+            )
+            command = ("bash", "./scripts/nix-rebuild.sh", str(ROOT), flake_output,
+                       "sudo", rebuild, "switch")
     else:
         if name == "quicksilver":
             ssh = ("tailscale", "ssh", "malakhov@quicksilver", "-o", "BatchMode=yes")
@@ -414,7 +450,15 @@ def terraform_command(action):
 
 
 def deploy_tailscale():
-    run(*terraform_command("deploy"))
+    run(*terraform_command("deploy"), env=terraform_environment())
+
+
+def terraform_environment():
+    if WORKSPACE_SOURCE is None:
+        return None
+    # Keep one local backend and its lock; only the Terraform source is revision-specific.
+    state = WORKSPACE_SOURCE / "infra" / "tailscale" / "terraform.tfstate"
+    return dict(os.environ, I4_TAILSCALE_STATE_FILE=str(state))
 
 
 def build_iso(workdir):
@@ -667,7 +711,7 @@ def live_status(job, entry):
     if name == "tailscale":
         # Keep the controlling terminal for sudo when the age key is root-only.
         result = probe(*terraform_command("status"), timeout=180, ok=(0, 2),
-                       detached=not sys.stdin.isatty())
+                       detached=not sys.stdin.isatty(), env=terraform_environment())
         return ("pending", "Terraform plan has changes") if result.returncode == 2 else ("deployed", "")
 
     receiver = (ROOT / "utils" / "deploy-recovery-bazzite.sh").read_text()
@@ -821,6 +865,11 @@ def main():
                         help="omit to check all targets, then approve pending deployments")
     parser.add_argument("--refresh", action="store_true", help="probe live targets and update the status cache")
     parser.add_argument("--yes", action="store_true", help="approve the host-only plan without prompting")
+    revision = parser.add_mutually_exclusive_group()
+    revision.add_argument("--revision", metavar="REVSET",
+                          help="run in a temporary workspace at the selected Jujutsu revision")
+    revision.add_argument("--parent", dest="revision", action="store_const", const="@-",
+                          help="alias for --revision @-")
     args = parser.parse_args()
     selection = args.target
     if args.refresh and selection != "status":
@@ -828,18 +877,21 @@ def main():
     if args.yes and selection != "hosts":
         parser.error("--yes requires hosts")
     path = cache_file()
+    checkout = revision_workspace(args.revision) if args.revision is not None else nullcontext()
     try:
         if selection == "status" and not args.refresh:
-            return show_status(path, load_cache(path))
+            with checkout:
+                return show_status(path, load_cache(path))
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         with (path.parent / "deploy.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise DeployError("Another deployment or status refresh is already running on this machine.") from error
-            if args.refresh:
-                return show_status(path, load_cache(path), refresh=True)
-            return deploy(selection, path, load_cache(path), yes=args.yes)
+            with checkout:
+                if args.refresh:
+                    return show_status(path, load_cache(path), refresh=True)
+                return deploy(selection, path, load_cache(path), yes=args.yes)
     except COMMAND_ERRORS as error:
         print(error, file=sys.stderr)
         return 1

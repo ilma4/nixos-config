@@ -30,8 +30,9 @@ if [[ "$action" == validate ]]; then
     exec terraform validate
 fi
 
-if [[ ! -s terraform.tfstate ]]; then
-    echo "Existing terraform.tfstate not found. Restore the local state before running $action; see infra/tailscale/README.md." >&2
+state_file="${I4_TAILSCALE_STATE_FILE:-$project_dir/terraform.tfstate}"
+if [[ "$state_file" != /* || ! -s "$state_file" ]]; then
+    echo "Existing Terraform state not found at $state_file. Restore the local state before running $action; see infra/tailscale/README.md." >&2
     exit 1
 fi
 
@@ -60,7 +61,7 @@ export TAILSCALE_OAUTH_CLIENT_ID="$client_id" TAILSCALE_OAUTH_CLIENT_SECRET="$cl
 
 "${init[@]}"
 case "$action" in
-    plan) exec terraform plan -input=false ;;
-    status) exec terraform plan -input=false -no-color -detailed-exitcode ;;
-    deploy) exec terraform apply -input=true -auto-approve=false ;;
+    plan) exec terraform plan -input=false -state="$state_file" ;;
+    status) exec terraform plan -input=false -no-color -detailed-exitcode -state="$state_file" ;;
+    deploy) exec terraform apply -input=true -auto-approve=false -state="$state_file" ;;
 esac

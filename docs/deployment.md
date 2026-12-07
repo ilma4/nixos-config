@@ -9,10 +9,19 @@ SSH access used for the previous Bash script:
 ./utils/deploy-all.py          # check targets, ask what to deploy, then apply
 ./utils/deploy-all.py hosts    # check and approve host updates only
 ./utils/deploy-all.py hosts --yes  # deploy pending hosts without asking
+./utils/deploy-all.py status --refresh --revision main@origin
+./utils/deploy-all.py github-keys --parent
 ```
 
-Deployments require committed changes and a clean, empty working change on top
-of the revision to roll out. The default command checks all targets live and
+By default, deployments require a clean, empty working change on top of the
+revision to roll out. Use `--revision REVSET` (which must select one commit),
+or `--parent` as shorthand for `--revision '@-'`, to use a temporary Jujutsu
+workspace without cleaning your current checkout. These flags work for both
+status and deployment. The temporary workspace uses only the selected files;
+Tailscale uses the existing Terraform state from the original checkout (for
+revision snapshots with a wrapper that supports it).
+
+The default command checks all targets live and
 saves the results. It then asks about pending targets individually, with
 **No** as the default. It collects all choices before pushing or deploying
 anything. Up-to-date targets and unreachable remote targets are skipped. A
@@ -24,7 +33,9 @@ If GitHub key deployment was selected, the script attempts it before pushing
 so the new keys can be used for authentication and signature verification.
 If any hosts were selected, the script reconciles with `origin/main` and
 pushes `@-` before deploying them. If a rebase is needed and approved, rerun
-the command to review the plan for the new revision. For approved hosts it runs
+the command to review the plan for the new revision. A revision selected via
+`--revision` or `--parent` is never automatically rebased onto `origin/main`.
+For approved hosts it runs
 `nix-rebuild` on the caller and uses the signed updater on NAS (LAN first) and
 Quicksilver (Tailscale SSH). If Jujutsu signs on push, deploy uses the new commit ID
 after verifying that the change and its contents are unchanged and match

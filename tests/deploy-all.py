@@ -30,6 +30,55 @@ class DeploymentTest(unittest.TestCase):
         self.home = Path(directory.name)
         self.cache_file = self.home / "status.json"
 
+    @unittest.skipUnless(deploy.shutil.which("jj"), "requires Jujutsu")
+    def test_revision_workspace_uses_committed_files_and_leaves_dirty_checkout_alone(self):
+        source = self.home / "source"
+        source.mkdir()
+        config = source / "config"
+        with patch.object(deploy, "ROOT", source):
+            deploy.run("jj", "git", "init", "--no-colocate", stdout=subprocess.DEVNULL)
+            config.write_text("selected revision\n")
+            deploy.run("jj", "commit", "-m", "workspace test", stdout=subprocess.DEVNULL)
+            expected = deploy.parent_revision()
+            config.write_text("uncommitted edit\n")
+            with self.assertRaisesRegex(deploy.DeployError, "test failure"):
+                with deploy.revision_workspace("@-"):
+                    workspace = deploy.ROOT
+                    self.assertNotEqual(workspace, source)
+                    self.assertEqual(deploy.clean_revision(), expected)
+                    self.assertEqual(deploy.probe("cat", "config").stdout, "selected revision\n")
+                    self.assertEqual(deploy.terraform_environment()["I4_TAILSCALE_STATE_FILE"],
+                                     str(source / "infra" / "tailscale" / "terraform.tfstate"))
+                    raise deploy.DeployError("test failure")
+            self.assertEqual(deploy.ROOT, source)
+            self.assertFalse(workspace.exists())
+            self.assertNotIn(workspace.parent.name, deploy.jj("workspace", "list"))
+            self.assertEqual(config.read_text(), "uncommitted edit\n")
+
+    def test_parent_flag_forwards_parent_revision_and_status_options(self):
+        with (
+            patch.object(sys, "argv", ["deploy-all.py", "--parent", "status", "--refresh"]),
+            patch.object(deploy, "cache_file", return_value=self.cache_file),
+            patch.object(deploy, "revision_workspace", return_value=deploy.nullcontext()) as workspace,
+            patch.object(deploy, "show_status", return_value=0) as status,
+        ):
+            self.assertEqual(deploy.main(), 0)
+            workspace.assert_called_once_with("@-")
+        status.assert_called_once_with(self.cache_file, {}, refresh=True)
+
+    def test_workspace_local_deployment_uses_selected_source_not_installed_wrapper(self):
+        with (
+            patch.object(deploy, "ROOT", self.home / "workspace"),
+            patch.object(deploy, "WORKSPACE_SOURCE", self.home),
+            patch.object(deploy, "check_revision"),
+            patch.object(deploy.platform, "system", return_value="Linux"),
+            patch.object(deploy.socket, "gethostname", return_value="msi-modern"),
+            patch.object(deploy, "run") as run,
+        ):
+            self.assertEqual(deploy.deploy_host(deploy.LOCAL, REVISION), REVISION)
+        run.assert_called_once_with("bash", "./scripts/nix-rebuild.sh", str(self.home / "workspace"),
+                                    "msi-modern", "sudo", "nixos-rebuild", "switch")
+
     def test_publish_uses_commit_id_rewritten_by_sign_on_push(self):
         signed = "b" * 40
         # No upstream changes; signing rewrote the ID but not the change or its tree.
