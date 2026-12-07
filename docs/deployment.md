@@ -13,6 +13,15 @@ SSH access used for the previous Bash script:
 ./utils/deploy-all.py github-keys --parent
 ```
 
+Zsh completion for targets, flags, and Jujutsu bookmarks is installed when
+`i4.dev.nix.enable` is enabled. To try it without rebuilding, run this from
+the repository root in Zsh:
+
+```zsh
+fpath=("$PWD/scripts/completions" "${fpath[@]}")
+autoload -Uz compinit && compinit -D
+```
+
 By default, deployments require a clean, empty working change on top of the
 revision to roll out. Use `--revision REVSET` (which must select one commit),
 or `--parent` as shorthand for `--revision '@-'`, to use a temporary Jujutsu

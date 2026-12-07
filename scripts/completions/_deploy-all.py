@@ -1,0 +1,81 @@
+#compdef deploy-all.py
+
+_deploy_all_revisions() {
+  local script=$words[1] bookmarks
+  local -a expl revisions=( '@' '@-' )
+
+  if (( $+commands[jj] )); then
+    [[ $script == */* ]] || script=${commands[$script]:-$script}
+    # Use the same checkout as the script, without snapshotting or fetching.
+    bookmarks=$(command jj --ignore-working-copy -R "${script:A:h:h}" bookmark list --all-remotes \
+      -T 'name ++ if(remote, "@" ++ remote) ++ "\n"' 2>/dev/null) &&
+      revisions+=("${(@f)bookmarks}")
+  fi
+
+  _wanted revisions expl 'Jujutsu revision' compadd -a revisions
+}
+
+_deploy-all.py() {
+  local context state state_descr line word target
+  local -A opt_args
+  local -a specs targets
+  local -a status_target=( 'status:show deployment status' )
+  local -a yes_targets=(
+    'hosts:check and deploy pending host updates'
+    'keys:deploy SSH keys to all key targets'
+    'bazzite-keys:deploy SSH keys to Bazzite'
+    'keenetic-keys:deploy SSH keys to Keenetic'
+    'hetzner-keys:deploy SSH keys to Hetzner'
+    'github-keys:register SSH authentication and signing keys on GitHub'
+  )
+
+  # Options may precede the target. Skip the separate value of --revision.
+  local -i skip=0 endopts=0
+  for word in "${(@)words[2,CURRENT-1]}"; do
+    if (( skip )); then
+      skip=0
+    elif (( endopts )); then
+      target=$word
+      break
+    else
+      case $word in
+        --revision) skip=1 ;;
+        --) endopts=1 ;;
+        -*) ;;
+        *) target=$word; break ;;
+      esac
+    fi
+  done
+
+  specs=(
+    '(-h --help)'{-h,--help}'[show help and exit]'
+    '(--parent)--revision=[use a temporary workspace at the selected revision]:revision:_deploy_all_revisions'
+    '(--revision)--parent[use the parent revision (@-)]'
+  )
+  case $target in
+    ''|status) specs+=('(--yes)--refresh[probe live targets and update the status cache]') ;;
+  esac
+  case $target in
+    ''|hosts|keys|bazzite-keys|keenetic-keys|hetzner-keys|github-keys)
+      specs+=('(--refresh)--yes[skip host plan prompts; key removals still require approval]') ;;
+  esac
+
+  _arguments -C -S "${specs[@]}" '1:deployment target:->target' && return
+  if [[ $state == target ]]; then
+    if (( ${+opt_args[--refresh]} )); then
+      targets=("${status_target[@]}")
+    elif (( ${+opt_args[--yes]} )); then
+      targets=("${yes_targets[@]}")
+    else
+      targets=(
+        "${status_target[@]}"
+        "${yes_targets[@]}"
+        'tailscale:apply the Tailscale Terraform configuration'
+        'recovery:build and deploy the Bazzite recovery ISO'
+      )
+    fi
+    _describe 'deployment target' targets
+  fi
+}
+
+_deploy-all.py "$@"
