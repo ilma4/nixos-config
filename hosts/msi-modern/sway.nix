@@ -5,9 +5,31 @@
   ...
 }: let
   swaylock = "${pkgs.swaylock}/bin/swaylock";
-  # Keep the inhibitor alive until the foreground locker exits on unlock.
-  lockScreen = "${lib.getExe' pkgs.systemd "systemd-inhibit"} --what=sleep --mode=block --who='Lock screen' --why='Keep Sway awake while manually locked' ${swaylock} -c 000000";
   swaymsg = "${pkgs.sway}/bin/swaymsg";
+  lockScreen = pkgs.writeShellScript "lock-screen" ''
+    set -euo pipefail
+
+    # Never power off the displays until Sway confirms the session is locked.
+    coproc locker { exec ${swaylock} -c 000000 --ready-fd 3 3>&1 1>&2; }
+    lockerPid=$!
+    readyFd="''${locker[0]:-}"
+    if [[ -n "$readyFd" ]] && read -r -u "$readyFd"; then
+      # Use a one-shot idle timer so the input that launched Tofi's command
+      # doesn't immediately wake the displays again.
+      ${lib.getExe config.services.swayidle.package} -C /dev/null -w \
+        timeout 1 '${swaymsg} "output * power off"' \
+        resume '${swaymsg} "output * power on"; kill -TERM "$PPID"' &
+      idlePid=$!
+      cleanup() {
+        kill "$idlePid" 2>/dev/null || true
+        wait "$idlePid" || true
+        ${swaymsg} "output * power on" || true
+      }
+      trap cleanup EXIT
+      trap 'exit 1' HUP INT TERM
+    fi
+    wait "$lockerPid"
+  '';
   dell = "Dell Inc. DELL U2725QE 7WH9B34";
   # From Dell's U2725QE driver: https://www.catalog.update.microsoft.com/Search.aspx?q=U2725QE
   dellDisplayP3Profile =
@@ -501,7 +523,8 @@ in {
       "Connect WH-1000XM5" = lib.getExe connectHeadphones;
       "Disconnect WH-1000XM5" = lib.getExe disconnectHeadphones;
       toggle-monitor = toggleMonitorCommand;
-      "Lock screen" = lockScreen;
+      # Keep the inhibitor alive until the locker exits on unlock.
+      "Lock screen" = "${lib.getExe' pkgs.systemd "systemd-inhibit"} --what=sleep --mode=block --who='Lock screen' --why='Keep Sway awake while manually locked' ${lockScreen}";
     };
   };
 
