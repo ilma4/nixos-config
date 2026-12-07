@@ -19,6 +19,8 @@ or `--parent` as shorthand for `--revision '@-'`, to use an isolated
 `jj run --ignore-changes --clean` checkout without cleaning your current
 checkout. These flags work for both status and deployment; approval prompts
 still use your terminal. Commands run against the selected files only.
+Nix reads the exact commit from the original workspace's Git backend, since
+the temporary checkout has no Git repository of its own.
 Tailscale uses the existing Terraform state from the original checkout (for
 revision snapshots with a wrapper that supports it).
 
@@ -36,15 +38,14 @@ If any hosts were selected, the script reconciles with `origin/main` and
 pushes `@-` before deploying them. If a rebase is needed and approved, rerun
 the command to review the plan for the new revision. A revision selected via
 `--revision` or `--parent` is never automatically rebased onto `origin/main`.
-For approved hosts it runs
-`nix-rebuild` on the caller and uses the signed updater on NAS (LAN first) and
-Quicksilver (Tailscale SSH). If Jujutsu signs on push, deploy uses the new commit ID
+For approved hosts it runs `nixos-rebuild` or `darwin-rebuild` directly on the
+caller with the pinned Git flake. It uses the signed updater on NAS (LAN first)
+and Quicksilver (Tailscale SSH). If Jujutsu signs on push, deploy uses the new commit ID
 after verifying that the change and its contents are unchanged and match
 what was pushed. Host jobs run sequentially, retry failures, and are all
-attempted even if one fails. Remote successes record their reported
-`i4-revision`, which is checked against the requested revision. The local
-record refers to the clean checkout passed through the normal `nix-rebuild`
-workflow, which uses a temporary snapshot with no original Git revision.
+attempted even if one fails. All hosts report their active revision via
+`i4-revision`, which is checked against the requested revision. The standalone
+`nix-rebuild` command still uses a temporary snapshot.
 
 Explicit extra commands below don't run the full preflight or push or switch
 hosts. Terraform still shows its own plan and asks for approval before applying.
@@ -58,7 +59,8 @@ the last successful deployment per target, with its UTC date and deployment
 inputs. A failure or a declined offer does not clear a previous success.
 `status` uses the last observation if it was checked against the current
 inputs. Otherwise it compares the recorded deployment, if any, with the
-desired inputs. Status compares hosts with `@-` and extras with this checkout.
+desired inputs. Status compares hosts and the recovery release with `@-`
+by default, and uses the working copy for other inputs.
 It may need locally missing Nix inputs to evaluate the desired recovery release.
 
 The cache does not detect drift on its own. Use `status --refresh` to check
@@ -179,7 +181,8 @@ entry under `/boot`. It needs non-interactive sudo on that machine.
 ```
 
 The recovery command builds the [troubleshooting ISO](troubleshooting-iso.md)
-on x86_64 Linux (from macOS it uses `msi-modern.local`). It verifies the
+from the pinned Git flake. On macOS it evaluates the derivation locally and
+copies it to `msi-modern.local` for the x86_64 Linux build. It verifies the
 uploaded ISO's SHA-256 before writing and compares the written bytes to the
 image. It then replaces the **NixOS emergency recovery** systemd-boot entry
 with one that uses the new ISO's matching kernel, initrd, and boot options.

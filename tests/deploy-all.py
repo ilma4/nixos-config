@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -39,9 +40,12 @@ class DeploymentTest(unittest.TestCase):
 
     @unittest.skipUnless(deploy.shutil.which("jj"), "requires Jujutsu")
     def test_jj_run_uses_selected_files_and_forwards_stdin_without_amending_commits(self):
-        source = self.home / "source"
+        source = self.home / "source checkout"
         source.mkdir()
         config = source / "config"
+        (source / "flake.nix").write_text(
+            '{ outputs = { self }: { selected = self.rev + ":" + builtins.readFile ./config; }; }'
+        )
         worker = self.home / "worker.py"
         worker.write_text(f"""
 import runpy
@@ -56,7 +60,14 @@ def check(selection, path, *, refresh, yes):
     assert path.is_absolute()
     assert ns["ROOT"] == Path.cwd() != ns["WORKSPACE_SOURCE"]
     assert ns["parent_revision"]() == ns["revision_at"]("@-")
-    assert ns["flake_ref"]() == "path:."
+    revision = ns["parent_revision"]()
+    flake = ns["flake_ref"](revision)
+    assert flake == "git+" + (ns["WORKSPACE_SOURCE"] / ".jj/repo/store/git").as_uri() + "?rev=" + revision
+    if ns["shutil"].which("nix"):
+        assert ns["output"](
+            "nix", "--extra-experimental-features", "nix-command flakes", "eval",
+            "--offline", "--no-update-lock-file", "--raw", flake + "#selected"
+        ) == revision + ":selected revision"
     assert ns["terraform_environment"]()["I4_TAILSCALE_STATE_FILE"] == str(
         ns["WORKSPACE_SOURCE"] / "infra" / "tailscale" / "terraform.tfstate"
     )
@@ -98,18 +109,24 @@ ns["execute"] = check
             self.assertEqual(deploy.main(), 0)
         run.assert_called_once_with("@-", "status", self.cache_file, refresh=True, yes=False)
 
-    def test_workspace_local_deployment_uses_selected_source_not_installed_wrapper(self):
+    def test_local_deployment_uses_pinned_git_flake_and_reports_running_revision(self):
+        repository = self.home / ".git"
+        flake = f"git+{repository.as_uri()}?rev={REVISION}"
+        running = "b" * 40
         with (
-            patch.object(deploy, "ROOT", self.home / "workspace"),
-            patch.object(deploy, "WORKSPACE_SOURCE", self.home),
+            patch.object(deploy, "jj", return_value=str(repository)),
             patch.object(deploy, "check_revision"),
-            patch.object(deploy.platform, "system", return_value="Linux"),
             patch.object(deploy.socket, "gethostname", return_value="msi-modern"),
             patch.object(deploy, "run") as run,
+            patch.object(deploy, "output", return_value=running) as output,
         ):
-            self.assertEqual(deploy.deploy_host(deploy.LOCAL, REVISION), REVISION)
-        run.assert_called_once_with("bash", "./scripts/nix-rebuild.sh", str(self.home / "workspace"),
-                                    "msi-modern", "sudo", "nixos-rebuild", "switch")
+            for system, rebuild, host in (("Linux", "nixos-rebuild", "msi-modern"),
+                                          ("Darwin", "darwin-rebuild", "quicksilver")):
+                with self.subTest(system=system), patch.object(deploy.platform, "system", return_value=system):
+                    self.assertEqual(deploy.deploy_host(deploy.LOCAL, REVISION), running)
+                    run.assert_called_with("sudo", rebuild, "switch", "--no-update-lock-file",
+                                           "--flake", f"{flake}#{host}")
+                    output.assert_called_with(deploy.REVISION)
 
     def test_publish_uses_commit_id_rewritten_by_sign_on_push(self):
         signed = "b" * 40
@@ -834,13 +851,34 @@ ns["execute"] = check
             self.assertEqual(stdin.read(), data)
 
         with (
-            patch.object(deploy, "build_iso", return_value=image),
+            patch.object(deploy, "build_iso", return_value=image) as build,
             patch.object(deploy, "check_revision"),
             patch.object(deploy, "run", side_effect=ssh) as call,
         ):
             result = deploy.deploy_recovery(REVISION)
+        self.assertEqual(build.call_args.args[1], REVISION)
         call.assert_called_once()
         self.assertIn("/dev/nvme0n1p3", result)
+
+    def test_macos_recovery_build_sends_the_pinned_git_flakes_derivation(self):
+        flake = f"git+{(self.home / '.git').as_uri()}?rev={REVISION}"
+        drv = "/nix/store/example-recovery.iso.drv"
+        tmp = "/tmp/i4-recovery.ABC123"
+        image = self.home / "recovery.iso"
+        image.touch()
+        with (
+            patch.object(deploy, "flake_ref", return_value=flake) as flake_ref,
+            patch.object(deploy.platform, "system", return_value="Darwin"),
+            patch.object(deploy, "output", side_effect=(drv, tmp)) as output,
+            patch.object(deploy, "run") as run,
+        ):
+            self.assertEqual(deploy.build_iso(self.home, REVISION), image)
+        flake_ref.assert_called_once_with(REVISION)
+        self.assertEqual(output.call_args_list[0].args, (
+            "nix", "eval", "--no-update-lock-file", "--raw", f"{flake}#{deploy.ISO_OUTPUT}.drvPath",
+        ))
+        self.assertEqual(run.call_args_list[0].args, ("nix", "copy", "--to", f"ssh://{deploy.BUILDER}", drv))
+        self.assertEqual(shlex.split(run.call_args_list[1].args[-1])[:3], ["nix", "build", f"{drv}^out"])
 
     def test_recovery_receiver_uses_matching_kernel_initrd_and_boot_options(self):
         receiver = deploy.ROOT / "utils" / "deploy-recovery-bazzite.sh"

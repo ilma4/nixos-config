@@ -218,15 +218,12 @@ def publish(expected=None):
 
 def deploy_host(name, revision):
     if name == LOCAL:
-        if WORKSPACE_SOURCE is None:
-            command = ("nix-rebuild",)
-        else:
-            # The installed nix-rebuild wrapper uses a fixed source path, not its cwd.
-            rebuild, flake_output = ("darwin-rebuild", "quicksilver") if platform.system() == "Darwin" else (
-                "nixos-rebuild", socket.gethostname()
-            )
-            command = ("bash", "./scripts/nix-rebuild.sh", str(ROOT), flake_output,
-                       "sudo", rebuild, "switch")
+        # The standalone nix-rebuild wrapper snapshots files and drops Git metadata.
+        rebuild, flake_output = ("darwin-rebuild", "quicksilver") if platform.system() == "Darwin" else (
+            "nixos-rebuild", socket.gethostname()
+        )
+        command = ("sudo", rebuild, "switch", "--no-update-lock-file",
+                   "--flake", f"{flake_ref(revision)}#{flake_output}")
     else:
         if name == "quicksilver":
             ssh = ("tailscale", "ssh", "malakhov@quicksilver", "-o", "BatchMode=yes")
@@ -251,11 +248,7 @@ def deploy_host(name, revision):
             time.sleep(1)
         else:
             break
-    if name == LOCAL:
-        # nix-rebuild uses a temporary snapshot with no original Git revision.
-        check_revision(revision)
-        return revision
-    actual = output(*ssh, REVISION)
+    actual = output(REVISION) if name == LOCAL else output(*ssh, REVISION)
     if not REV_RE.fullmatch(actual):
         raise DeployError(f"{name} switched but did not report a valid revision.")
     return actual
@@ -660,22 +653,26 @@ def terraform_environment():
     return dict(os.environ, I4_TAILSCALE_STATE_FILE=str(state))
 
 
-def flake_ref():
-    # jj run materializes files under .jj, where automatic flake detection can find
-    # the original checkout's .git instead of using the selected source.
-    return "path:." if WORKSPACE_SOURCE is not None else "."
+def flake_ref(revision):
+    # jj run has no Git checkout of its own. Read the selected commit directly
+    # from the original workspace's Git backend, including non-colocated repos.
+    repository = Path(jj("git", "root")).resolve()
+    return f"git+{repository.as_uri()}?rev={revision}"
 
 
-def build_iso(workdir):
+def build_iso(workdir, revision):
     link = workdir / "result"
+    installable = f"{flake_ref(revision)}#{ISO_OUTPUT}"
     if platform.system() == "Darwin":
-        snapshot = json.loads(output("nix", "flake", "archive", "--no-update-lock-file",
-                                     "--json", "--to", f"ssh://{BUILDER}", flake_ref()))["path"]
+        # Evaluate the Git flake here; send its derivation rather than asking
+        # the builder to re-evaluate an archive without Git revision metadata.
+        drv = output("nix", "eval", "--no-update-lock-file", "--raw", f"{installable}.drvPath")
+        run("nix", "copy", "--to", f"ssh://{BUILDER}", drv)
         tmp = output(*STRICT_SSH, BUILDER, "mktemp -d /tmp/i4-recovery.XXXXXXXX")
         if not re.fullmatch(r"/tmp/i4-recovery\.[a-zA-Z0-9]+", tmp):
             raise DeployError("Unexpected temporary directory on the ISO build host.")
         try:
-            build = ("nix", "build", "--no-update-lock-file", f"path:{snapshot}#{ISO_OUTPUT}",
+            build = ("nix", "build", f"{drv}^out",
                      "--out-link", tmp + "/result", "--max-jobs", "2", "--cores", "4")
             run(*STRICT_SSH, BUILDER, shlex.join(build))
             run("scp", "-o", "StrictHostKeyChecking=yes", f"{BUILDER}:{tmp}/result/iso/*.iso",
@@ -687,7 +684,7 @@ def build_iso(workdir):
                 print(f"Could not clean ISO staging on {BUILDER}: {error}", file=sys.stderr)
         images = list(workdir.glob("*.iso"))
     else:
-        run("nix", "build", "--no-update-lock-file", f"{flake_ref()}#{ISO_OUTPUT}", "--out-link", str(link))
+        run("nix", "build", "--no-update-lock-file", installable, "--out-link", str(link))
         images = list((link / "iso").glob("*.iso"))
     if len(images) != 1 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*\.iso", images[0].name):
         raise DeployError("Expected exactly one ISO with a safe filename.")
@@ -696,7 +693,7 @@ def build_iso(workdir):
 
 def deploy_recovery(revision):
     with tempfile.TemporaryDirectory(prefix="i4-recovery-") as tmp:
-        iso = build_iso(Path(tmp))
+        iso = build_iso(Path(tmp), revision)
         check_revision(revision)
         receiver = (ROOT / "utils" / "deploy-recovery-bazzite.sh").read_text()
         with iso.open("rb") as stream:
@@ -738,7 +735,7 @@ def extra_job(name, revision):
     desired = {"keys": sha256(keys.encode())}
     if name == "recovery":
         release = output("nix", "eval", "--no-update-lock-file", "--raw",
-                         f"{flake_ref()}#nixosConfigurations.troubleshooting.config.system.nixos.release")
+                         f"{flake_ref(revision)}#nixosConfigurations.troubleshooting.config.system.nixos.release")
         if not re.fullmatch(r"\d{2}\.\d{2}", release):
             raise DeployError(f"Unexpected NixOS release: {release!r}")
         desired.update(release=release, destination=f"{BAZZITE}:{RECOVERY_PARTITION}")
@@ -972,7 +969,7 @@ def show_status(path, cache, *, refresh=False):
     print(f"Live status (last success dates from {path})" if refresh
           else f"Cached status (not a live check): {path}", flush=True)
     if WORKSPACE_SOURCE is None and jj("diff", "--summary", "--color", "never"):
-        print("Working copy is dirty: hosts compare to @-; extras compare to this checkout.")
+        print("Working copy is dirty: hosts and the recovery release use @-; other inputs use this checkout.")
     failed = False
     for name in (*HOSTS, *EXTRAS):
         entry = cache.get(name, {})
@@ -1021,7 +1018,7 @@ def deployment_plan(names, revision, path, cache):
             else:
                 detail += "; not offered automatically (use the explicit recovery command)"
         elif state == "unknown" and name == LOCAL:
-            # A local nix-rebuild can be needed to establish a generation baseline.
+            # Offer a local rebuild even if the current system revision is unknown.
             candidates.append(job)
             detail += "; can rebuild to establish a baseline"
         print(f"  {name}: {state}" + (f" — {detail}" if detail else ""), flush=True)
