@@ -47,6 +47,8 @@ workflow, which uses a temporary snapshot with no original Git revision.
 
 Explicit extra commands below don't run the full preflight or push or switch
 hosts. Terraform still shows its own plan and asks for approval before applying.
+All deployments end with a summary of completed, declined, or failed actions,
+including how many keys were added, removed, or kept.
 
 ## What the status means
 
@@ -93,13 +95,20 @@ Keenetic uses `admin@192.168.1.1` on port `2222` and
 Set up and verify known host keys before the first run; the tool does not
 accept unknown host keys automatically.
 
-On Bazzite and Keenetic, keys are appended only if missing. The script refuses
-to add an unrestricted copy of a key that already appears with options such as
-`from=` or `command=`. Hetzner uses its [additive `install-ssh-key` command][hetzner]
-on port 23. Existing credentials are required to log in. A deployment record
-means the install completed, not that every private key was tested. Verify
-logins with the new key before retiring an old one. Removing a public key from
-Nix does **not** remove it from these devices.
+Key deployments show present, missing, and extra keys by OpenSSH fingerprint.
+Extra means installed but not listed in the selected revision. Each extra
+entry requires its own confirmation, with **No** as the default. Neither
+`--yes` nor a noninteractive run can approve removals.
+
+The device targets display any SSH options (such as `from=` or `command=`)
+before asking to remove an extra entry. The script refuses to add an
+unrestricted copy of a key that has only restricted entries. Comments,
+unrecognized lines, and unapproved entries are preserved. Hetzner uses
+its [`install-ssh-key` command][hetzner] for additions and SFTP for approved
+removals on port 23.
+The script rechecks the file before replacing it; don't edit it concurrently.
+Existing credentials are required to log in. Verify logins with a configured
+key before retiring an old one; the deployment does not test your private keys.
 
 [hetzner]: https://docs.hetzner.com/storage/storage-box/backup-space-ssh-keys/
 
@@ -108,7 +117,8 @@ Nix does **not** remove it from these devices.
 The `github-keys` target (also included in `keys`) reads
 `constants.nix:github-pub-keys` and registers each key separately for SSH
 authentication and SSH signing on the `ilma4` account. It checks which
-registrations are missing and never removes or replaces existing ones.
+registrations are present, missing, or extra. Authentication and signing
+registrations are reviewed separately.
 
 From a terminal, run:
 
@@ -116,15 +126,13 @@ From a terminal, run:
 ./utils/deploy-all.py github-keys
 ```
 
-The command first reads GitHub's public key lists without a token. It shows
-each configured key's OpenSSH fingerprint and whether its authentication and
-signing registrations are present or missing. If all registrations are present,
-it exits without asking for authorization. If any are missing, approve a
-one-time browser login as `ilma4`. This
+The command first reads GitHub's public key lists without a token. It only
+asks for a one-time browser login as `ilma4` when a registration is missing
+or you approve removal of an extra registration. This
 requires a version of `gh` whose `auth logout` revokes OAuth tokens (its help
 shows `--no-revoke`). The script requests the key-write scopes only for that
 login. It ignores token environment overrides, leaves your normal `gh` login
-untouched, and revokes the temporary token even if the upload fails.
+untouched, and revokes the temporary token even if a key change fails.
 
 The temporary credentials are stored in a private `github-auth` directory
 next to the deployment cache. If revocation cannot be confirmed, the script

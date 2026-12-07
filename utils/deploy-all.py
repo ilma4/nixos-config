@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -280,14 +281,145 @@ def ssh_target(target, port):
     return (*(("-p", port) if port else ()), "--", target)
 
 
+def key_label(key):
+    kind, blob = key.split()
+    digest = hashlib.sha256(base64.b64decode(blob)).digest()
+    return f"SHA256:{base64.b64encode(digest).decode().rstrip('=')}  {kind}"
+
+
+@dataclass(frozen=True)
+class AuthorizedKey:
+    key: str
+    line: str
+    options: str = ""
+    comment: str = ""
+
+    def label(self):
+        return (key_label(self.key) + (f"  {self.comment!r}" if self.comment else "")
+                + (f"  (options: {self.options!r})" if self.options else ""))
+
+
+# The leading option field can contain quoted spaces or escaped quotes.
+SSH_FIELD = r'(?:[^\s"\\]|\\.|"(?:[^"\\]|\\.)*")+'
+SSH_KEY_FIELDS = r"(?P<kind>[a-zA-Z0-9@._+-]+)\s+(?P<blob>[A-Za-z0-9+/]+={0,2})(?:\s+(?P<comment>.*))?\s*"
+AUTHORIZED_KEY = re.compile(r"\s*" + SSH_KEY_FIELDS)
+RESTRICTED_KEY = re.compile(rf"\s*(?P<options>{SSH_FIELD})\s+" + SSH_KEY_FIELDS)
+
+
+def authorized_key_entries(text):
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("#"):
+            continue
+        for pattern in (AUTHORIZED_KEY, RESTRICTED_KEY):
+            fields = pattern.fullmatch(line.rstrip("\r\n"))
+            if fields is None:
+                continue
+            kind, blob = fields["kind"], fields["blob"]
+            try:
+                decoded = base64.b64decode(blob, validate=True)
+            except ValueError:
+                continue
+            if decoded.startswith(len(kind).to_bytes(4, "big") + kind.encode()):
+                yield AuthorizedKey(f"{kind} {blob}", line, fields.groupdict().get("options", ""),
+                                    fields["comment"] or "")
+                break
+
+
+REPLACE_AUTHORIZED_KEYS = r"""
+set -eu
+umask 077
+file="$HOME/.ssh/authorized_keys"
+tmp="$HOME/.ssh/$2"
+[ -f "$file" ] && [ ! -L "$file" ] || {
+    echo "authorized_keys is not a regular file; refusing to replace it." >&2
+    exit 1
+}
+mkdir -- "$tmp"
+trap 'rm -rf -- "$tmp"' EXIT
+cat > "$tmp/authorized_keys"
+actual=$(sha256sum "$file")
+if [ "${actual%% *}" != "$1" ]; then
+    echo "authorized_keys changed since review; refusing to replace it." >&2
+    exit 1
+fi
+mv -f -- "$tmp/authorized_keys" "$file"
+"""
+
+
+def replace_authorized_keys(name, target, port, before, after):
+    stage = ".i4-keys-" + uuid4().hex
+    if name != "hetzner-keys":
+        command = ssh_command(REPLACE_AUTHORIZED_KEYS, sha256(before.encode()), stage)
+        run(*STRICT_SSH, *ssh_target(target, port), command, input=after, text=True)
+        return
+    remote = f".ssh/{stage}"
+    with tempfile.TemporaryDirectory(prefix="i4-keys-") as tmp:
+        path = Path(tmp) / "authorized_keys"
+        path.write_text(after)
+        try:
+            storage_sftp(target, port, f'put "{path}" {remote}\nchmod 600 {remote}\n')
+            if live_authorized_keys(name) != before:
+                raise DeployError("authorized_keys changed since review; refusing to replace it.")
+            # SFTP rename must replace atomically or fail. Never unlink the destination first.
+            storage_sftp(target, port, f"rename {remote} .ssh/authorized_keys\n")
+        except (OSError, DeployError, KeyboardInterrupt):
+            try:
+                storage_sftp(target, port, f"-rm {remote}\n")
+            except (OSError, DeployError) as error:
+                print(f"Could not clean up {target}:{remote}: {error}", file=sys.stderr)
+            raise
+
+
 def deploy_keys(name, target, port, keys):
+    desired = plain_keys(keys)
+    before = live_authorized_keys(name)
+    entries = list(authorized_key_entries(before))
+    present = {entry.key for entry in entries if not entry.options}
+    restricted = {entry.key for entry in entries if entry.options}
+    extra = [entry for entry in entries if entry.key not in desired]
+    missing = desired - present
+    print(f"SSH keys on {target}:", flush=True)
+    for key in sorted(missing):
+        state = "missing unrestricted entry" if key in restricted else "missing"
+        print(f"  {state}: {key_label(key)}", flush=True)
+    for entry in entries:
+        state = "present" if entry.key in desired else "extra"
+        print(f"  {state}: {entry.label()}", flush=True)
+    unparsed = sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in before.splitlines())
+    if unparsed > len(entries):
+        print(f"  Kept {unparsed - len(entries)} unrecognized line(s) unchanged.", flush=True)
+    if missing & restricted:
+        raise DeployError("Refusing to add an unrestricted copy of a key with SSH options.")
+    approved = [entry for entry in extra if confirm(f"Remove extra key from {target}: {entry.label()}?")]
     endpoint = ssh_target(target, port)
     if name == "hetzner-keys":
-        for key in keys.splitlines():
+        for key in sorted(missing):
             run(*STRICT_SSH, *endpoint, "install-ssh-key",
                 input=key + "\n", text=True)
-    else:
-        run(*STRICT_SSH, *endpoint, ssh_command(ADD_KEYS), input=keys, text=True)
+    elif missing:
+        run(*STRICT_SSH, *endpoint, ssh_command(ADD_KEYS),
+            input="".join(f"{key}\n" for key in sorted(missing)), text=True)
+    if missing:
+        print(f"{name}: added {len(missing)} key(s).", flush=True)
+    if approved:
+        current = live_authorized_keys(name)
+        lines = current.splitlines(keepends=True)
+        latest = list(authorized_key_entries(current))
+        if not desired <= {entry.key for entry in latest if not entry.options}:
+            raise DeployError("Could not verify the configured keys; no extra keys were removed.")
+        reviewed = before.splitlines()
+        current_lines = current.splitlines()
+        for entry in approved:
+            line = entry.line.rstrip("\r\n")
+            if current_lines.count(line) != reviewed.count(line):
+                raise DeployError("An approved key entry changed since review; no extra keys were removed.")
+        for entry in approved:
+            index = current_lines.index(entry.line.rstrip("\r\n"))
+            current_lines.pop(index)
+            lines.pop(index)
+        replace_authorized_keys(name, target, port, current, "".join(lines))
+        print(f"{name}: removed {len(approved)} key(s).", flush=True)
+    return f"added {len(missing)}, removed {len(approved)}, kept {len(extra) - len(approved)} extra"
 
 
 def github_public_key_pages(endpoint):
@@ -303,36 +435,37 @@ def github_public_key_pages(endpoint):
                 return pages
 
 
-def missing_github_keys(keys, *, api=None):
-    desired = plain_keys(keys)
-    missing = {}
+def github_registered_keys(*, api=None):
+    registered = {}
     for role, endpoint in GITHUB_KEY_ENDPOINTS.items():
         pages = (github_public_key_pages(endpoint) if api is None
                  else json.loads(api(endpoint, "--paginate", "--slurp")))
         if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
             raise DeployError(f"Unexpected GitHub {role} key list.")
-        installed = set()
+        installed = {}
         for page in pages:
             for entry in page:
                 if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
                     raise DeployError(f"Unexpected GitHub {role} key entry.")
-                installed.update(plain_keys(entry["key"]))
-        missing[role] = desired - installed
-    return missing
+                keys = plain_keys(entry["key"])
+                if len(keys) != 1:
+                    raise DeployError(f"Unexpected GitHub {role} key value.")
+                installed[keys.pop()] = entry.get("id")
+        registered[role] = installed
+    return registered
 
 
-def github_key_report(keys, missing):
+def github_key_report(desired, registered):
     lines = [
         f"GitHub SSH keys for {GITHUB_LOGIN}@{GITHUB_HOST} (from constants.nix):",
-        "  Authentication  Signing  Configured key",
+        "  Authentication  Signing  Key",
     ]
-    for key in sorted(plain_keys(keys)):
-        kind, blob = key.split()
-        digest = hashlib.sha256(base64.b64decode(blob)).digest()
-        fingerprint = "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
-        auth = "missing" if key in missing["authentication"] else "present"
-        signing = "missing" if key in missing["signing"] else "present"
-        lines.append(f"  {auth:14}  {signing:7}  {fingerprint}  {kind}")
+    extra = set().union(*registered.values()) - desired
+    for key in sorted(desired | extra):
+        found, absent = ("present", "missing") if key in desired else ("extra", "-")
+        auth = found if key in registered["authentication"] else absent
+        signing = found if key in registered["signing"] else absent
+        lines.append(f"  {auth:14}  {signing:7}  {key_label(key)}")
     return "\n".join(lines)
 
 
@@ -363,29 +496,55 @@ def github_session_recovery(directory):
             f"Remove {directory} only after gh confirms revocation.")
 
 
-def upload_github_keys(keys, api):
+def upload_github_keys(keys, api, approved=(), kept=0):
     login = api("/user", "--jq", ".login").strip()
     if login.lower() != GITHUB_LOGIN:
         raise DeployError(f"Temporary GitHub login is {login!r}; expected {GITHUB_LOGIN!r}.")
-    missing = missing_github_keys(keys, api=api)
+    desired = plain_keys(keys)
+    registered = github_registered_keys(api=api)
+    missing = {role: desired - installed.keys() for role, installed in registered.items()}
     for role, endpoint in GITHUB_KEY_ENDPOINTS.items():
         for key in sorted(missing[role]):
             title = f"nixos-config {sha256(key.encode())[:12]}"
             api(endpoint, "--method", "POST", "--silent",
                 "--raw-field", f"title={title}", "--raw-field", f"key={key}")
+        if missing[role]:
+            print(f"github-keys: added {len(missing[role])} {role} key(s).", flush=True)
+    removed = 0
+    for role, key, key_id in approved:
+        if registered[role].get(key) != key_id:
+            kept += 1
+            print(f"github-keys: {role} key changed since review; left alone: {key_label(key)}",
+                  flush=True)
+            continue
+        api(f"{GITHUB_KEY_ENDPOINTS[role]}/{key_id}", "--method", "DELETE", "--silent")
+        removed += 1
+        print(f"github-keys: removed {role} key {key_label(key)}.", flush=True)
     counts = ", ".join(f"{len(absent)} {role}" for role, absent in missing.items())
-    return f"{GITHUB_LOGIN}@{GITHUB_HOST}: added {counts}"
+    return f"added {counts}; removed {removed}, kept {kept} extra"
 
 
 def deploy_github_keys(keys):
     directory = (cache_file().parent / "github-auth").resolve()
     if directory.exists():
         raise DeployError(github_session_recovery(directory))
-    missing = missing_github_keys(keys)
-    print(github_key_report(keys, missing), flush=True)
-    if not any(missing.values()):
+    desired = plain_keys(keys)
+    registered = github_registered_keys()
+    print(github_key_report(desired, registered), flush=True)
+    approved = []
+    extras = 0
+    for role, installed in registered.items():
+        for key in sorted(installed.keys() - desired):
+            extras += 1
+            key_id = installed[key]
+            if type(key_id) is not int or key_id <= 0:
+                print(f"Cannot safely identify extra {role} key {key_label(key)}; leaving it alone.", flush=True)
+            elif confirm(f"Remove extra GitHub {role} key {key_label(key)}?"):
+                approved.append((role, key, key_id))
+    kept = extras - len(approved)
+    if not approved and all(desired <= installed.keys() for installed in registered.values()):
         print("All configured keys are registered; no GitHub login needed.", flush=True)
-        return f"{GITHUB_LOGIN}@{GITHUB_HOST}: all keys already registered"
+        return f"all configured keys registered; kept {kept} extra"
     if not sys.stdin.isatty():
         raise DeployError("Run github-keys in a terminal to approve the one-time GitHub login.")
     if not shutil.which("gh"):
@@ -403,12 +562,12 @@ def deploy_github_keys(keys):
         help_text = probe("gh", "auth", "logout", "--help", cwd=directory, env=env).stdout
         if "--no-revoke" not in help_text:
             raise DeployError("Upgrade gh to a version that revokes OAuth tokens on logout.")
-        print(f"Approve the one-time GitHub login for {GITHUB_LOGIN}; it will be revoked after upload.",
+        print(f"Approve the one-time GitHub login for {GITHUB_LOGIN}; it will be revoked after the key changes.",
               flush=True)
         run("gh", "auth", "login", "--hostname", GITHUB_HOST, "--web", "--expiring",
             "--git-protocol", "ssh", "--skip-ssh-key", "--insecure-storage",
             "--scopes", GITHUB_KEY_SCOPES, cwd=directory, env=env)
-        return upload_github_keys(keys, api)
+        return upload_github_keys(keys, api, approved, kept)
     finally:
         # A failed or interrupted login can still have persisted its token.
         if (directory / "hosts.yml").exists():
@@ -692,9 +851,13 @@ def live_authorized_keys(name):
         return probe(*PROBE_SSH, *ssh_target(target, port), command).stdout
     with tempfile.TemporaryDirectory(prefix="i4-keys-") as tmp:
         path = Path(tmp) / "authorized_keys"
-        probe("sftp", "-q", "-b", "-", "-P", port, "-o", "StrictHostKeyChecking=yes",
-              "-o", "ConnectTimeout=5", "--", target, input=f'get .ssh/authorized_keys "{path}"\n')
-        return path.read_text()
+        storage_sftp(target, port, f'get .ssh/authorized_keys "{path}"\n')
+        return path.read_bytes().decode()
+
+
+def storage_sftp(target, port, commands):
+    return probe("sftp", "-q", "-b", "-", "-P", port, "-o", "StrictHostKeyChecking=yes",
+                 "-o", "ConnectTimeout=5", "--", target, input=commands)
 
 
 def live_status(job, entry):
@@ -702,12 +865,24 @@ def live_status(job, entry):
     if name in HOSTS:
         return live_host(job, entry)
     if name == GITHUB_KEY_JOB:
-        missing = missing_github_keys(public_keys("github-pub-keys"))
-        detail = ", ".join(f"{len(keys)} {role}" for role, keys in missing.items() if keys)
-        return ("pending", f"missing registrations: {detail}") if detail else ("deployed", "")
+        desired = plain_keys(public_keys("github-pub-keys"))
+        registered = github_registered_keys()
+        missing = ", ".join(f"{len(desired - keys.keys())} {role}" for role, keys in registered.items()
+                            if desired - keys.keys())
+        extras = sum(len(keys.keys() - desired) for keys in registered.values())
+        detail = [f"missing registrations: {missing}"] if missing else []
+        if extras:
+            detail.append(f"{extras} extra registration(s) available for review")
+        return ("pending", "; ".join(detail)) if detail else ("deployed", "")
     if name in KEY_JOBS:
-        missing = plain_keys(public_keys()) - plain_keys(live_authorized_keys(name))
-        return ("pending", f"{len(missing)} main key(s) missing") if missing else ("deployed", "")
+        desired = plain_keys(public_keys())
+        entries = list(authorized_key_entries(live_authorized_keys(name)))
+        missing = desired - {entry.key for entry in entries if not entry.options}
+        extras = sum(entry.key not in desired for entry in entries)
+        detail = [f"{len(missing)} main key(s) missing"] if missing else []
+        if extras:
+            detail.append(f"{extras} extra key(s) available for review")
+        return ("pending", "; ".join(detail)) if detail else ("deployed", "")
     if name == "tailscale":
         # Keep the controlling terminal for sudo when the age key is root-only.
         result = probe(*terraform_command("status"), timeout=180, ok=(0, 2),
@@ -825,16 +1000,43 @@ def apply_job(job, revision, path, cache):
             raise DeployError("Inputs changed during deployment; success was not recorded.")
         record(path, cache, current, revision, detail)
         print(f"{job.name}: deployment recorded.")
+    return detail
 
 
 def deploy(selection, path, cache, *, yes=False):
+    summary = []
+    try:
+        return deploy_targets(selection, path, cache, yes, summary)
+    except COMMAND_ERRORS as error:
+        summary.append(("deployment", "failed", str(error)))
+        raise
+    except KeyboardInterrupt:
+        summary.append(("deployment", "interrupted", "see output above for any partial changes"))
+        raise
+    finally:
+        print("\nDeployment summary:", flush=True)
+        for name, state, detail in summary:
+            lines = str(detail).splitlines() if detail else []
+            print(f"  {name:24} {state}" + (f" — {lines[0]}" if lines else ""), flush=True)
+            for line in lines[1:]:
+                print(f"  {'':24}   {line}", flush=True)
+        if not summary:
+            print("  Nothing deployed.", flush=True)
+
+
+def deploy_targets(selection, path, cache, yes, summary):
     revision = clean_revision()
     if selection in (None, "hosts"):
         names = HOSTS if selection == "hosts" else (*HOSTS, *EXTRAS)
         candidates = deployment_plan(names, revision, path, cache)
         if candidates and not (yes or sys.stdin.isatty()):
             raise DeployError("No changes applied. Use a terminal to approve the plan, or hosts --yes.")
-        jobs = [job for job in candidates if yes or confirm(f"Deploy {job.name}?")]
+        jobs = []
+        for job in candidates:
+            if yes or confirm(f"Deploy {job.name}?"):
+                jobs.append(job)
+            else:
+                summary.append((job.name, "skipped", "not approved"))
         if not jobs:
             print("Nothing selected; nothing was pushed or deployed.")
             return 0
@@ -851,11 +1053,15 @@ def deploy(selection, path, cache, *, yes=False):
         if job.name in HOSTS and not published:
             revision = publish(revision)
             published = True
+            summary.append(("origin/main", "published", revision[:12]))
         try:
-            apply_job(job, revision, path, cache)
+            detail = apply_job(job, revision, path, cache)
         except COMMAND_ERRORS as error:
             print(f"{job.name}: {error}", file=sys.stderr)
+            summary.append((job.name, "failed", str(error)))
             failed = True
+        else:
+            summary.append((job.name, "completed", detail))
     return int(failed)
 
 
@@ -864,7 +1070,8 @@ def main():
     parser.add_argument("target", nargs="?", choices=("status", "hosts", "keys", *EXTRAS),
                         help="omit to check all targets, then approve pending deployments")
     parser.add_argument("--refresh", action="store_true", help="probe live targets and update the status cache")
-    parser.add_argument("--yes", action="store_true", help="approve the host-only plan without prompting")
+    parser.add_argument("--yes", action="store_true",
+                        help="approve the host-only plan; extra keys always require individual approval")
     revision = parser.add_mutually_exclusive_group()
     revision.add_argument("--revision", metavar="REVSET",
                           help="run in a temporary workspace at the selected Jujutsu revision")
@@ -874,8 +1081,8 @@ def main():
     selection = args.target
     if args.refresh and selection != "status":
         parser.error("--refresh requires status")
-    if args.yes and selection != "hosts":
-        parser.error("--yes requires hosts")
+    if args.yes and selection not in ("hosts", "keys", *KEY_JOBS):
+        parser.error("--yes requires hosts or a key deployment")
     path = cache_file()
     checkout = revision_workspace(args.revision) if args.revision is not None else nullcontext()
     try:

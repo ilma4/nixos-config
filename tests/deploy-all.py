@@ -23,6 +23,12 @@ spec.loader.exec_module(deploy)
 REVISION = "a" * 40
 
 
+def device_key(byte):
+    kind = b"ssh-ed25519"
+    blob = len(kind).to_bytes(4, "big") + kind + (32).to_bytes(4, "big") + byte * 32
+    return f"{kind.decode()} {deploy.base64.b64encode(blob).decode()}"
+
+
 class DeploymentTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -294,7 +300,7 @@ class DeploymentTest(unittest.TestCase):
     def test_github_key_job_uses_dedicated_keys_and_only_adds_missing_registrations(self):
         first, second = "ssh-ed25519 Zmlyc3Q=", "ssh-ed25519 c2Vjb25k"
         keys = f"{first}\n{second}\n"
-        unrelated = {"key": "ssh-ed25519 unrelated"}
+        unrelated = {"key": device_key(b"u"), "id": 418}
         auth, signing = "/user/keys", "/user/ssh_signing_keys"
         registrations = {
             auth: [[unrelated], [{"key": f"{first} an existing comment"}]],
@@ -360,23 +366,29 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy.shutil, "which", return_value="/bin/gh"),
             patch.object(deploy, "clean_revision", return_value=REVISION),
             patch.object(deploy, "publish") as publish,
+            patch.object(deploy, "confirm", return_value=False) as confirm,
             patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
         ):
             job = deploy.target_job("github-keys", REVISION)
             self.assertEqual(job.desired["destination"], "ilma4@github.com")
             self.assertEqual(deploy.live_status(job, {}), (
-                "pending", "missing registrations: 1 authentication, 1 signing"
+                "pending", "missing registrations: 1 authentication, 1 signing; "
+                "1 extra registration(s) available for review"
             ))
             cache = {}
             self.assertIn("github-keys", deploy.KEY_JOBS)
             self.assertEqual(deploy.deploy("github-keys", self.cache_file, cache), 0)
             with patch.object(deploy.shutil, "which", side_effect=AssertionError("gh not needed")):
                 self.assertEqual(deploy.deploy("github-keys", self.cache_file, cache), 0)
-            self.assertEqual(deploy.live_status(job, {}), ("deployed", ""))
+            self.assertEqual(deploy.live_status(job, {}), (
+                "pending", "1 extra registration(s) available for review"
+            ))
+            self.assertIn("extra           -", stdout.getvalue())
             self.assertIn("All configured keys are registered; no GitHub login needed.", stdout.getvalue())
             self.assertEqual(os.environ["GH_TOKEN"], "normal-token")
             self.assertEqual(os.environ["GH_CONFIG_DIR"], "/normal")
         publish.assert_not_called()
+        self.assertEqual(confirm.call_count, 2)
         self.assertEqual(events, ["login", "revoke"])
         self.assertFalse(directory.exists())
         self.assertEqual(added, [(auth, second), (signing, first)])
@@ -398,6 +410,48 @@ class DeploymentTest(unittest.TestCase):
             deploy.upload_github_keys("ssh-ed25519 first\n", api)
         self.assertEqual(len(api.call_args_list), 3)
         self.assertEqual(api.call_args.args, ("/user/ssh_signing_keys", "--paginate", "--slurp"))
+
+    def test_github_removes_only_the_approved_registration_with_unchanged_id(self):
+        desired = device_key(b"d")
+        extra = device_key(b"e")
+        api = Mock(side_effect=(
+            "ilma4\n", json.dumps([[{"key": desired}, {"key": extra, "id": 7}]]),
+            json.dumps([[{"key": desired}, {"key": extra, "id": 8}]]), ""
+        ))
+        result = deploy.upload_github_keys(
+            desired, api, approved=[("authentication", extra, 5), ("signing", extra, 8)],
+        )
+        self.assertEqual(len(api.call_args_list), 4)
+        api.assert_called_with("/user/ssh_signing_keys/8", "--method", "DELETE", "--silent")
+        self.assertIn("removed 1, kept 1 extra", result)
+
+    def test_github_extra_only_prompts_individually_before_one_time_login(self):
+        desired, extra = device_key(b"d"), device_key(b"e")
+        directory = self.home / "github-auth"
+        def login(*args, **kwargs):
+            self.assertEqual(confirm.call_count, 2)
+            (directory / "hosts.yml").write_text("temporary credential")
+
+        with (
+            patch.object(deploy, "github_registered_keys", return_value={
+                "authentication": {desired: 1, extra: 7},
+                "signing": {desired: 2, extra: 8},
+            }),
+            patch.object(deploy, "cache_file", return_value=self.cache_file),
+            patch.object(deploy.sys.stdin, "isatty", return_value=True),
+            patch.object(deploy.shutil, "which", return_value="/bin/gh"),
+            patch.object(deploy, "confirm", side_effect=(False, True)) as confirm,
+            patch.object(deploy, "run", side_effect=login),
+            patch.object(deploy, "upload_github_keys") as upload,
+            patch.object(deploy, "probe", side_effect=(
+                SimpleNamespace(stdout="--no-revoke"),
+                SimpleNamespace(stderr="Revoked GitHub CLI OAuth token"),
+            )),
+        ):
+            deploy.deploy_github_keys(desired)
+        self.assertIn("authentication", confirm.call_args_list[0].args[0])
+        self.assertIn("signing", confirm.call_args_list[1].args[0])
+        self.assertEqual(upload.call_args.args[2:], ([("signing", extra, 8)], 1))
 
     def test_github_temporary_credentials_are_revoked_if_upload_fails_or_is_interrupted(self):
         directory = self.home / "github-auth"
@@ -546,11 +600,12 @@ class DeploymentTest(unittest.TestCase):
 
     def test_live_keys_does_not_count_commented_or_restricted_keys(self):
         job = deploy.Job("bazzite-keys", {}, lambda: None)
+        first, second = device_key(b"a"), device_key(b"b")
         with (
-            patch.object(deploy, "public_keys", return_value="ssh-ed25519 first\nssh-ed25519 second\n"),
+            patch.object(deploy, "public_keys", return_value=f"{first}\n{second}\n"),
             patch.object(deploy, "live_authorized_keys", return_value=(
-                "# ssh-ed25519 second\n" 'from="192.0.2.0/24" ssh-ed25519 second\n'
-                "ssh-ed25519 first some comment\n"
+                f"# {second}\n" f'from="192.0.2.0/24" {second}\n'
+                f"{first} some comment\n"
             )),
         ):
             self.assertEqual(deploy.live_status(job, None), ("pending", "1 main key(s) missing"))
@@ -558,7 +613,7 @@ class DeploymentTest(unittest.TestCase):
     def test_keenetic_uses_verified_endpoint_for_install_and_refresh(self):
         with (
             patch.dict(os.environ, {}, clear=True),
-            patch.object(deploy, "public_keys", return_value="ssh-ed25519 first\n"),
+            patch.object(deploy, "public_keys", return_value=device_key(b"a") + "\n"),
             patch.object(deploy, "run") as run,
             patch.object(deploy, "probe", return_value=SimpleNamespace(stdout="")) as probe,
         ):
@@ -569,6 +624,45 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(job.desired["destination"], "admin@192.168.1.1:2222")
         self.assertEqual(run.call_args.args[-5:-1], endpoint)
         self.assertEqual(probe.call_args.args[-5:-1], endpoint)
+
+    def test_device_removal_is_per_entry_and_shows_ssh_options_even_with_yes(self):
+        desired, extra, restricted = (device_key(byte) for byte in (b"d", b"e", b"r"))
+        with_options = f'command="wrapper \\"arg with spaces\\"",no-pty {restricted} cron backup\n'
+        before = f"# keep comment\n{desired}\n{extra} keep this\n{with_options}"
+        for name in ("bazzite-keys", "keenetic-keys", "hetzner-keys"):
+            with (
+                self.subTest(name=name),
+                patch.object(deploy, "public_keys", return_value=f"{desired}\n"),
+                patch.object(deploy, "live_authorized_keys", return_value=before),
+                patch.object(deploy, "clean_revision", return_value=REVISION),
+                patch.object(deploy, "confirm", side_effect=(False, True)) as confirm,
+                patch.object(deploy, "replace_authorized_keys") as replace,
+                patch.object(deploy, "run") as run,
+                patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+            ):
+                self.assertEqual(deploy.deploy(name, self.cache_file, {}, yes=True), 0)
+                self.assertEqual(confirm.call_count, 2)
+                self.assertIn("options:", confirm.call_args.args[0])
+                self.assertIn("arg with spaces", confirm.call_args.args[0])
+                self.assertIn("arg with spaces", stdout.getvalue())
+                self.assertIn("Deployment summary:", stdout.getvalue())
+                self.assertIn("added 0, removed 1, kept 1 extra", stdout.getvalue())
+                replace.assert_called_once()
+                self.assertEqual(replace.call_args.args[-2:], (
+                    before, f"# keep comment\n{desired}\n{extra} keep this\n"
+                ))
+                run.assert_not_called()
+
+    def test_hetzner_removal_does_not_replace_if_file_changed_after_staging(self):
+        with (
+            patch.object(deploy, "storage_sftp") as sftp,
+            patch.object(deploy, "live_authorized_keys", return_value="changed"),
+        ):
+            with self.assertRaisesRegex(deploy.DeployError, "changed since review"):
+                deploy.replace_authorized_keys("hetzner-keys", deploy.HETZNER, "23", "before", "after")
+        self.assertEqual(sftp.call_count, 2)
+        self.assertTrue(sftp.call_args_list[0].args[2].startswith("put "))
+        self.assertTrue(sftp.call_args_list[1].args[2].startswith("-rm "))
 
     def test_live_local_requires_matching_active_generation_if_revision_is_null(self):
         job = deploy.Job(deploy.LOCAL, {"revision": REVISION}, lambda: None)
@@ -670,6 +764,21 @@ class DeploymentTest(unittest.TestCase):
         result = self.run_receiver(deploy.ADD_KEYS, data=b"ssh-ed25519 new\nssh-ed25519 limited\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(file.read_text(), previous)
+
+    def test_remote_key_replacement_checks_original_hash_and_preserves_mode(self):
+        file = self.home / ".ssh" / "authorized_keys"
+        file.parent.mkdir()
+        previous = b"original keys\n"
+        file.write_bytes(previous)
+        receiver = deploy.REPLACE_AUTHORIZED_KEYS
+        result = self.run_receiver(receiver, "stale", ".stage", data=b"changed\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(file.read_bytes(), previous)
+        result = self.run_receiver(receiver, deploy.sha256(previous), ".stage", data=b"approved\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(file.read_bytes(), b"approved\n")
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        self.assertFalse((file.parent / ".stage").exists())
 
     def test_recovery_upload_passes_size_checksum_and_raw_iso_to_receiver(self):
         data = b"example ISO data\x00\xff"
