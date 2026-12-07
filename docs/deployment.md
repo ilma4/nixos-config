@@ -15,12 +15,11 @@ SSH access used for the previous Bash script:
 
 By default, deployments require a clean, empty working change on top of the
 revision to roll out. Use `--revision REVSET` (which must select one commit),
-or `--parent` as shorthand for `--revision '@-'`, to use an isolated
-`jj run --ignore-changes --clean` checkout without cleaning your current
-checkout. These flags work for both status and deployment; approval prompts
-still use your terminal. Commands run against the selected files only.
-Nix reads the exact commit from the original workspace's Git backend, since
-the temporary checkout has no Git repository of its own.
+or `--parent` as shorthand for `--revision '@-'`, to use a temporary Jujutsu
+workspace without cleaning your current checkout. These flags work for both
+status and deployment. The workspace is colocated with a Git worktree and
+removed after use. Nix reads the worktree's committed `HEAD` via
+`git+file:…?ref=HEAD`, without including uncommitted changes.
 Tailscale uses the existing Terraform state from the original checkout (for
 revision snapshots with a wrapper that supports it).
 
@@ -39,7 +38,7 @@ pushes `@-` before deploying them. If a rebase is needed and approved, rerun
 the command to review the plan for the new revision. A revision selected via
 `--revision` or `--parent` is never automatically rebased onto `origin/main`.
 For approved hosts it runs `nixos-rebuild` or `darwin-rebuild` directly on the
-caller with the pinned Git flake. It uses the signed updater on NAS (LAN first)
+caller with the Git flake at `HEAD`. It uses the signed updater on NAS (LAN first)
 and Quicksilver (Tailscale SSH). If Jujutsu signs on push, deploy uses the new commit ID
 after verifying that the change and its contents are unchanged and match
 what was pushed. Host jobs run sequentially, retry failures, and are all
@@ -181,7 +180,7 @@ entry under `/boot`. It needs non-interactive sudo on that machine.
 ```
 
 The recovery command builds the [troubleshooting ISO](troubleshooting-iso.md)
-from the pinned Git flake. On macOS it evaluates the derivation locally and
+from the Git flake at `HEAD`. On macOS it evaluates the derivation locally and
 copies it to `msi-modern.local` for the x86_64 Linux build. It verifies the
 uploaded ISO's SHA-256 before writing and compares the written bytes to the
 image. It then replaces the **NixOS emergency recovery** systemd-boot entry

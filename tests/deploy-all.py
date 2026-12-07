@@ -5,7 +5,6 @@ import io
 import json
 import os
 from pathlib import Path
-import pty
 import shlex
 import subprocess
 import sys
@@ -39,82 +38,73 @@ class DeploymentTest(unittest.TestCase):
         self.cache_file = self.home / "status.json"
 
     @unittest.skipUnless(deploy.shutil.which("jj"), "requires Jujutsu")
-    def test_jj_run_uses_selected_files_and_forwards_stdin_without_amending_commits(self):
-        source = self.home / "source checkout"
-        source.mkdir()
-        config = source / "config"
-        (source / "flake.nix").write_text(
-            '{ outputs = { self }: { selected = self.rev + ":" + builtins.readFile ./config; }; }'
-        )
-        worker = self.home / "worker.py"
-        worker.write_text(f"""
-import runpy
-import sys
-from pathlib import Path
+    def test_revision_workspace_uses_committed_files_and_leaves_dirty_checkout_alone(self):
+        def verify_flake(flake, revision, content):
+            self.assertTrue(flake.startswith("git+file://"))
+            self.assertTrue(flake.endswith("?ref=HEAD"))
+            if deploy.shutil.which("nix"):
+                self.assertEqual(deploy.output(
+                    "nix", "--extra-experimental-features", "nix-command flakes", "eval",
+                    "--offline", "--no-update-lock-file", "--raw", f"{flake}#selected",
+                ), f"{revision}:{content}")
 
-run_selected = runpy.run_path({str(deploy.SCRIPT)!r})["run_selected"]
-ns = run_selected.__globals__
-
-def check(selection, path, *, refresh, yes):
-    assert selection == "status" and refresh and not yes
-    assert path.is_absolute()
-    assert ns["ROOT"] == Path.cwd() != ns["WORKSPACE_SOURCE"]
-    assert ns["parent_revision"]() == ns["revision_at"]("@-")
-    revision = ns["parent_revision"]()
-    flake = ns["flake_ref"](revision)
-    assert flake == "git+" + (ns["WORKSPACE_SOURCE"] / ".jj/repo/store/git").as_uri() + "?rev=" + revision
-    if ns["shutil"].which("nix"):
-        assert ns["output"](
-            "nix", "--extra-experimental-features", "nix-command flakes", "eval",
-            "--offline", "--no-update-lock-file", "--raw", flake + "#selected"
-        ) == revision + ":selected revision"
-    assert ns["terraform_environment"]()["I4_TAILSCALE_STATE_FILE"] == str(
-        ns["WORKSPACE_SOURCE"] / "infra" / "tailscale" / "terraform.tfstate"
-    )
-    assert Path("config").read_text() == "selected revision\\n"
-    assert sys.stdin.isatty()
-    assert input() == "from caller's stdin"
-    Path("config").write_text("do not amend the revision")
-    return 0
-
-ns["execute"] = check
-""")
-        with patch.object(deploy, "ROOT", source), patch.object(deploy, "SCRIPT", worker):
-            deploy.run("jj", "git", "init", "--no-colocate", stdout=subprocess.DEVNULL)
-            config.write_text("selected revision\n")
-            deploy.run("jj", "commit", "-m", "workspace test", stdout=subprocess.DEVNULL)
-            expected = deploy.parent_revision()
-            config.write_text("uncommitted edit\n")
-            original_stdin = os.dup(0)
-            terminal, stdin = pty.openpty()
-            try:
-                os.write(terminal, b"from caller's stdin\n")
-                os.dup2(stdin, 0)
-                result = deploy.run_at_revision("@-", "status", self.cache_file, refresh=True, yes=False)
-            finally:
-                os.dup2(original_stdin, 0)
-                os.close(original_stdin)
-                os.close(stdin)
-                os.close(terminal)
-            self.assertEqual(result, 0)
-            self.assertEqual(deploy.parent_revision(), expected)
-            self.assertEqual(config.read_text(), "uncommitted edit\n")
+        for mode in ("colocate", "no-colocate"):
+            source = self.home / f"source checkout {mode}"
+            source.mkdir()
+            config = source / "config"
+            (source / "flake.nix").write_text(
+                '{ outputs = { self }: { selected = self.rev + ":" + builtins.readFile ./config; }; }'
+            )
+            with self.subTest(mode=mode), patch.object(deploy, "ROOT", source):
+                deploy.run("jj", "git", "init", f"--{mode}", stdout=subprocess.DEVNULL)
+                config.write_text("selected revision\n")
+                deploy.run("jj", "commit", "-m", "workspace test", stdout=subprocess.DEVNULL)
+                expected = deploy.parent_revision()
+                config.write_text("newer revision\n")
+                deploy.run("jj", "commit", "-m", "newer revision", stdout=subprocess.DEVNULL)
+                current = deploy.parent_revision()
+                repository = Path(deploy.jj("git", "root")).resolve()
+                config.write_text("uncommitted edit\n")
+                with deploy.flake_ref(current) as flake:
+                    verify_flake(flake, current, "newer revision")
+                with self.assertRaisesRegex(deploy.DeployError, "test failure"):
+                    with deploy.revision_workspace("@--"):
+                        workspace = deploy.ROOT
+                        self.assertNotEqual(workspace, source)
+                        self.assertTrue((workspace / ".jj").exists())
+                        self.assertTrue((workspace / ".git").is_file())
+                        self.assertEqual(deploy.clean_revision(), expected)
+                        self.assertEqual((workspace / "config").read_text(), "selected revision\n")
+                        self.assertEqual(deploy.terraform_environment()["I4_TAILSCALE_STATE_FILE"],
+                                         str(source / "infra" / "tailscale" / "terraform.tfstate"))
+                        with deploy.flake_ref(expected) as flake:
+                            self.assertEqual(flake, f"git+{workspace.as_uri()}?ref=HEAD")
+                            verify_flake(flake, expected, "selected revision")
+                        raise deploy.DeployError("test failure")
+                self.assertEqual(deploy.ROOT, source)
+                self.assertFalse(workspace.exists())
+                self.assertNotIn(workspace.parent.name, deploy.jj("workspace", "list"))
+                self.assertFalse(list((repository / "worktrees").glob("*")))
+                self.assertEqual(deploy.parent_revision(), current)
+                self.assertEqual(config.read_text(), "uncommitted edit\n")
 
     def test_parent_flag_forwards_parent_revision_and_status_options(self):
         with (
             patch.object(sys, "argv", ["deploy-all.py", "--parent", "status", "--refresh"]),
             patch.object(deploy, "cache_file", return_value=self.cache_file),
-            patch.object(deploy, "run_at_revision", return_value=0) as run,
+            patch.object(deploy, "revision_workspace", return_value=deploy.nullcontext()) as workspace,
+            patch.object(deploy, "show_status", return_value=0) as status,
         ):
             self.assertEqual(deploy.main(), 0)
-        run.assert_called_once_with("@-", "status", self.cache_file, refresh=True, yes=False)
+        workspace.assert_called_once_with("@-")
+        status.assert_called_once_with(self.cache_file, {}, refresh=True)
 
-    def test_local_deployment_uses_pinned_git_flake_and_reports_running_revision(self):
-        repository = self.home / ".git"
-        flake = f"git+{repository.as_uri()}?rev={REVISION}"
+    def test_local_deployment_uses_git_worktree_head_and_reports_running_revision(self):
+        (self.home / ".git").mkdir()
+        flake = f"git+{self.home.as_uri()}?ref=HEAD"
         running = "b" * 40
         with (
-            patch.object(deploy, "jj", return_value=str(repository)),
+            patch.object(deploy, "ROOT", self.home),
             patch.object(deploy, "check_revision"),
             patch.object(deploy.socket, "gethostname", return_value="msi-modern"),
             patch.object(deploy, "run") as run,
@@ -148,23 +138,6 @@ ns["execute"] = check
         ):
             with self.assertRaisesRegex(deploy.DeployError, "contents changed while pushing"):
                 deploy.publish()
-
-    def test_jj_run_publish_uses_pinned_revision_and_accepts_verified_signing_rewrite(self):
-        signed = "b" * 40
-        with (
-            patch.object(deploy, "WORKSPACE_SOURCE", self.home),
-            patch.object(deploy, "WORKSPACE_REVISION", REVISION),
-            patch.object(deploy, "jj", side_effect=("", "same-change", "same-change", "")) as jj,
-            patch.object(deploy, "revision_at", return_value=signed),
-            patch.object(deploy, "run") as run,
-        ):
-            self.assertEqual(deploy.publish(REVISION), signed)
-            deploy.check_revision(signed)
-        self.assertIn(f"{REVISION}..main@origin", jj.call_args_list[0].args)
-        self.assertIn(REVISION, run.call_args_list[1].args)
-        for call in run.call_args_list:
-            self.assertEqual(call.args[:2], ("jj", "--ignore-working-copy"))
-            self.assertEqual(call.kwargs["cwd"], self.home)
 
     def test_publish_rejects_mismatched_remote_revision(self):
         with (
@@ -860,14 +833,14 @@ ns["execute"] = check
         call.assert_called_once()
         self.assertIn("/dev/nvme0n1p3", result)
 
-    def test_macos_recovery_build_sends_the_pinned_git_flakes_derivation(self):
-        flake = f"git+{(self.home / '.git').as_uri()}?rev={REVISION}"
+    def test_macos_recovery_build_sends_the_git_flakes_derivation(self):
+        flake = f"git+{self.home.as_uri()}?ref=HEAD"
         drv = "/nix/store/example-recovery.iso.drv"
         tmp = "/tmp/i4-recovery.ABC123"
         image = self.home / "recovery.iso"
         image.touch()
         with (
-            patch.object(deploy, "flake_ref", return_value=flake) as flake_ref,
+            patch.object(deploy, "flake_ref", return_value=deploy.nullcontext(flake)) as flake_ref,
             patch.object(deploy.platform, "system", return_value="Darwin"),
             patch.object(deploy, "output", side_effect=(drv, tmp)) as output,
             patch.object(deploy, "run") as run,
