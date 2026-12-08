@@ -3,15 +3,15 @@ set -euo pipefail
 set +x
 
 usage() {
-    echo "Usage: $0 validate|plan|status|deploy"
+    echo "Usage: $0 validate|plan|status|deploy or $0 save-plan|apply-plan /absolute/plan"
 }
 
 case "${1-}" in
     -h|--help) usage; exit 0 ;;
-    validate|plan|status|deploy) action=$1 ;;
+    validate|plan|status|deploy) [[ $# -eq 1 ]] || { usage >&2; exit 2; }; action=$1 ;;
+    save-plan|apply-plan) [[ $# -eq 2 && $2 = /* ]] || { usage >&2; exit 2; }; action=$1 ;;
     *) usage >&2; exit 2 ;;
 esac
-[[ $# -eq 1 ]] || { usage >&2; exit 2; }
 
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_dir="$(cd -- "$project_dir/../.." && pwd -P)"
@@ -63,5 +63,7 @@ export TAILSCALE_OAUTH_CLIENT_ID="$client_id" TAILSCALE_OAUTH_CLIENT_SECRET="$cl
 case "$action" in
     plan) exec terraform plan -input=false -state="$state_file" ;;
     status) exec terraform plan -input=false -no-color -detailed-exitcode -state="$state_file" ;;
+    save-plan) exec terraform plan -input=false -state="$state_file" -out="$2" ;;
+    apply-plan) exec terraform apply -input=false -state="$state_file" "$2" ;;
     deploy) exec terraform apply -input=true -auto-approve=false -state="$state_file" ;;
 esac

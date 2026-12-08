@@ -37,6 +37,23 @@ class DeploymentTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
         self.cache_file = self.home / "status.json"
+        # Run worker entry points in this interpreter so deployment commands
+        # remain mocked. The dashboard integration tests use real subprocesses.
+        def inline_workers(commands, deps, history):
+            states = {}
+            while len(states) != len(commands):
+                for name, cmd in commands.items():
+                    if name in states or not all(p in states for p in deps[name]):
+                        continue
+                    if any(states[p] != "completed" for p in deps[name]):
+                        states[name] = "blocked"
+                        continue
+                    rc = deploy.worker(Path(cmd[-2]), name)
+                    states[name] = "failed" if rc else "completed"
+            return states
+
+        self.enterContext(patch.object(deploy, "multiplex", side_effect=inline_workers))
+        self.enterContext(patch.object(deploy, "nas_uses_laptop", return_value=False))
 
     @unittest.skipUnless(deploy.shutil.which("jj"), "requires Jujutsu")
     def test_revision_workspace_uses_committed_files_and_leaves_dirty_checkout_alone(self):
@@ -123,22 +140,22 @@ class DeploymentTest(unittest.TestCase):
         signed = "b" * 40
         # No upstream changes; signing rewrote the ID but not the change or its tree.
         with (
-            patch.object(deploy, "clean_revision", side_effect=(REVISION, REVISION, signed)),
+            patch.object(deploy, "clean_revision", side_effect=(REVISION, signed)),
             patch.object(deploy, "jj", side_effect=("", "same-change", "same-change", "")),
             patch.object(deploy, "revision_at", return_value=signed) as revision_at,
             patch.object(deploy, "run"),
         ):
-            self.assertEqual(deploy.publish(), signed)
+            self.assertEqual(deploy.publish(REVISION), signed)
         revision_at.assert_called_once_with("main@origin")
 
     def test_publish_rejects_rewritten_contents(self):
         with (
-            patch.object(deploy, "clean_revision", side_effect=(REVISION, REVISION, "b" * 40)),
+            patch.object(deploy, "clean_revision", side_effect=(REVISION, "b" * 40)),
             patch.object(deploy, "jj", side_effect=("", "same-change", "same-change", "M file")),
             patch.object(deploy, "run"),
         ):
             with self.assertRaisesRegex(deploy.DeployError, "contents changed while pushing"):
-                deploy.publish()
+                deploy.publish(REVISION)
 
     def test_publish_rejects_mismatched_remote_revision(self):
         with (
@@ -148,7 +165,7 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy, "run"),
         ):
             with self.assertRaisesRegex(deploy.DeployError, "does not match origin/main"):
-                deploy.publish()
+                deploy.publish(REVISION)
 
     def test_rebase_requires_new_plan_before_pushing(self):
         with (
@@ -159,7 +176,7 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy, "run") as run,
         ):
             with self.assertRaisesRegex(deploy.DeployError, "review the new deployment plan"):
-                deploy.publish(REVISION)
+                deploy.prepare_publish(REVISION)
         self.assertEqual([call.args[1] for call in run.call_args_list], ["git", "rebase"])
 
     def test_recovery_only_offered_for_known_release_or_key_changes(self):
@@ -173,6 +190,7 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(deploy.offer_reason(recovery, {"inputs": dict(inputs, keys="old")}), "keys")
 
     def test_hosts_yes_deploys_only_pending_hosts(self):
+        self.enterContext(patch.object(deploy, "prepare_publish"))
         cache = {}
         def live(job, _entry):
             return ("deployed", "") if job.name == "quicksilver" else ("pending", "old")
@@ -199,6 +217,36 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(entry["inputs"], {"revision": REVISION})
             self.assertRegex(entry["deployed_at"], r"^\d{4}-\d{2}-\d{2}T.*\+00:00$")
 
+    def test_nas_waits_only_for_a_reachable_selected_builder(self):
+        laptop = "local:msi-modern"
+        jobs = [deploy.Job(name, {}, lambda: None) for name in (laptop, "nas")]
+        for reachable in (True, False):
+            with (
+                self.subTest(reachable=reachable),
+                patch.object(deploy, "LOCAL", laptop),
+                patch.object(deploy, "NIX_HOSTS", (laptop, "nas")),
+                patch.object(deploy, "prepare_publish"),
+                patch.object(deploy, "nas_uses_laptop", return_value=reachable),
+                patch.object(deploy, "multiplex", return_value={}) as mux,
+            ):
+                deploy.execute_plan(jobs, REVISION, self.cache_file, {}, [], self.home)
+                deps = mux.call_args.args[1]
+                self.assertEqual(deps["nas"], [deploy.PUSH, laptop] if reachable else [deploy.PUSH])
+
+    def test_device_file_changed_after_review_is_not_modified(self):
+        old, new = device_key(b"a"), device_key(b"b")
+        with (
+            patch.object(deploy, "live_authorized_keys", side_effect=[old, new]),
+            patch.object(deploy, "confirm", return_value=True),
+            patch.object(deploy, "run") as run,
+            patch.object(deploy, "replace_authorized_keys") as replace,
+        ):
+            review = deploy.review_keys("bc250-keys", "bc250", {new: ""})
+            with self.assertRaisesRegex(deploy.DeployError, "changed since review"):
+                deploy.deploy_keys("bc250-keys", "bc250", None, {new: ""}, review)
+        run.assert_not_called()
+        replace.assert_not_called()
+
     def test_default_checks_everything_then_asks_then_executes_approved_jobs(self):
         events = []
 
@@ -209,7 +257,8 @@ class DeploymentTest(unittest.TestCase):
             events.append(("check", job.name))
             return ("unknown", "unreachable") if job.name == "quicksilver" else ("pending", "old")
 
-        def approve(question):
+        def approve(question, *, default):
+            self.assertEqual(default, not question.startswith("Deploy recovery"))
             name = question.removeprefix("Deploy ").removesuffix("?")
             events.append(("ask", name))
             return name in ("nas", "keenetic-keys")
@@ -224,6 +273,7 @@ class DeploymentTest(unittest.TestCase):
             return REVISION
 
         with (
+            patch.object(deploy, "prepare_publish"),
             patch.object(deploy, "clean_revision", return_value=REVISION),
             patch.object(deploy, "publish", side_effect=publish),
             patch.object(deploy.sys.stdin, "isatty", return_value=True),
@@ -322,14 +372,16 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy.sys.stdin, "isatty", return_value=True),
             patch.object(deploy, "confirm", return_value=True),
             patch.object(deploy, "publish") as publish,
-            patch.object(deploy, "apply_job") as apply,
+            patch.object(deploy, "apply_job", return_value="updated") as apply,
         ):
             cache = {}
             self.assertEqual(deploy.deploy(None, self.cache_file, cache), 0)
         publish.assert_not_called()
-        apply.assert_called_once_with(extra, REVISION, self.cache_file, cache)
+        apply.assert_called_once()
+        self.assertEqual(apply.call_args.args, (extra.name, extra.desired, REVISION, self.cache_file, cache, None))
 
     def test_selected_github_keys_are_deployed_before_publishing_hosts(self):
+        self.enterContext(patch.object(deploy, "prepare_publish"))
         events = []
         jobs = [
             deploy.Job("nas", {}, lambda: None),
@@ -348,12 +400,13 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy, "confirm", return_value=True),
             patch.object(deploy, "publish", side_effect=push),
             patch.object(deploy, "apply_job",
-                         side_effect=lambda job, revision, *_: events.append((job.name, revision))),
+                         side_effect=lambda name, desired, revision, *_: events.append((name, revision))),
         ):
             self.assertEqual(deploy.deploy(None, self.cache_file, {}), 0)
         self.assertEqual(events, [("github-keys", REVISION), ("push", REVISION), ("nas", published)])
 
     def test_actual_remote_revision_recorded_and_other_hosts_still_attempted(self):
+        self.enterContext(patch.object(deploy, "prepare_publish"))
         with (
             patch.object(deploy, "clean_revision", return_value=REVISION),
             patch.object(deploy, "publish", return_value=REVISION),

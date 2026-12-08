@@ -35,8 +35,10 @@ revision snapshots with a wrapper that supports it).
 
 The default command checks all targets live and
 saves the results. It then asks about pending targets individually, with
-**No** as the default. It collects all choices before pushing or deploying
-anything. Up-to-date targets and unreachable remote targets are skipped. A
+**Yes** as the default for hosts, key deployments and Tailscale. Recovery
+and individual key removals default to **No**. Target selection, per-key
+removal review, and approval of the exact saved Terraform plan all happen
+before pushing or deploying anything. Up-to-date targets and unreachable remote targets are skipped. A
 local host whose running revision is unknown can still be selected to
 establish a deployment baseline. Without a terminal, use `hosts --yes` for
 an unattended host rollout.
@@ -51,15 +53,31 @@ For approved Nix hosts it runs `nixos-rebuild` or `darwin-rebuild` directly on t
 caller with the Git flake at `HEAD`. It uses the signed updater on NAS (LAN first)
 and Quicksilver (Tailscale SSH). If Jujutsu signs on push, deploy uses the new commit ID
 after verifying that the change and its contents are unchanged and match
-what was pushed. Nix host jobs run sequentially, retry failures, and are all
-attempted even if one fails. Nix hosts report their active revision via
+what was pushed. After this revision barrier, independent targets run in
+parallel. If both laptop and NAS are selected, the script probes the laptop's
+configured SSH Nix store **from the NAS**. When reachable, NAS waits for a
+successful laptop deployment; otherwise both can build at once. A selected
+Tailscale apply also precedes NAS route advertisement. Failed prerequisites
+block dependents, not unrelated jobs. Nix hosts retry failures and report their active revision via
 `i4-revision`, which is checked against the requested revision. The standalone
 `nix-rebuild` command still uses a temporary snapshot.
 
 Explicit extra commands below don't run the full preflight or push or switch
-hosts. Terraform still shows its own plan and asks for approval before applying.
+hosts. Terraform plans are held in a private temporary directory until the run ends.
 All deployments end with a summary of completed, declined, or failed actions,
 including how many keys were added, removed, or kept.
+
+### Watching a rollout
+
+The dashboard opens on **Overview** with a timeline and a status tab on the
+right for each job. Use arrow keys to select a job, Page Up/Down to scroll
+its recent output, and type directly into its terminal to answer a prompt.
+`INPUT?` flags common password, login and confirmation prompts, including
+terminals that turn echo off. This is a hint, not a guarantee: any running
+tab can accept input, and focus never jumps while you type. Ctrl-C interrupts
+the rollout; it does not undo changes already made. After completion, press
+Enter to return to the shell. Without an interactive terminal, workers run
+in parallel with combined output and no terminal input.
 
 ## What the status means
 
@@ -174,9 +192,8 @@ from a terminal so sudo can prompt. For unattended checks, point
 `SOPS_AGE_KEY_FILE` at a readable identity authorized to decrypt these
 credentials. Deployment asks for approval after showing
 Terraform's plan. To see the details behind a pending live status, run the
-wrapper's `plan` command. For a coordinated change that
-requires applying Terraform **before** switching NAS, use the explicit
-`tailscale` command first and follow the ordering in the Terraform runbook.
+wrapper's `plan` command. For a coordinated rollout, select both Tailscale
+and NAS to apply Terraform **before** switching NAS.
 
 ## CachyOS configuration on BC250
 

@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Exercise the process dashboard with local, disposable workers only."""
+
+import errno
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+
+UTILS = Path(__file__).resolve().parents[1] / "utils"
+DRIVER = """
+import json, sys
+from deploy_mux import multiplex
+commands, deps = json.loads(sys.argv[1])
+print(json.dumps(multiplex(commands, deps, [])))
+"""
+
+
+def driver(commands, deps):
+    return [sys.executable, "-c", DRIVER, json.dumps([commands, deps])]
+
+
+class DashboardTest(unittest.TestCase):
+    def test_parallel_prerequisites_and_failure_isolation(self):
+        # A sequential scheduler deadlocks at the rendezvous.
+        rendezvous = """
+import sys, time
+from pathlib import Path
+ours, theirs = map(Path, sys.argv[1:])
+ours.touch()
+for _ in range(150):
+    if theirs.exists(): break
+    time.sleep(.02)
+else: sys.exit(1)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = [str(Path(tmp) / name) for name in "ab"]
+            python = [sys.executable, "-c"]
+            commands = {
+                "first": [*python, rendezvous, a, b], "second": [*python, rendezvous, b, a],
+                "fail": [*python, "raise SystemExit(1)"], "dependent": [*python, "pass"],
+                "last": [*python, "pass"],
+            }
+            deps = dict(first=[], second=[], fail=["first"], dependent=["fail"], last=["second"])
+            result = subprocess.run(driver(commands, deps), cwd=UTILS, capture_output=True,
+                                    check=True, text=True, timeout=10)
+            self.assertEqual(json.loads(result.stdout.splitlines()[-1]),
+                             dict(first="completed", second="completed", fail="failed",
+                                  dependent="blocked", last="completed"))
+
+    def test_arrow_selects_password_prompt_and_secret_is_not_echoed(self):
+        commands = {"login": [sys.executable, "-c",
+                              "import getpass; assert getpass.getpass() == 'demo-secret'"]}
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        try:
+            termios.tcsetwinsize(slave, (24, 100))
+            proc = subprocess.Popen(driver(commands, {"login": []}), cwd=UTILS,
+                                    env=dict(os.environ, TERM="xterm-256color"), stdin=slave,
+                                    stdout=slave, stderr=slave)
+        finally:
+            os.close(slave)
+        transcript = bytearray()
+
+        def wait_for(needle):
+            deadline = time.monotonic() + 5
+            while needle not in transcript and time.monotonic() < deadline:
+                if select.select([master], [], [], 0.1)[0]:
+                    try:
+                        chunk = os.read(master, 8192)
+                    except OSError as error:
+                        if error.errno == errno.EIO:
+                            break
+                        raise
+                    transcript.extend(chunk)
+            self.assertIn(needle, transcript)
+
+        try:
+            wait_for(b"INPUT?")
+            os.write(master, b"\x1bOB")  # xterm application-mode Down
+            wait_for(b"Password:")
+            os.write(master, b"demo-secret\r")
+            wait_for(b"Finished")
+            os.write(master, b"\r")
+            wait_for(b'{"login": "completed"}')
+            self.assertEqual(proc.wait(timeout=5), 0)
+            self.assertNotIn(b"demo-secret", transcript)
+        finally:
+            proc.kill()
+            proc.wait()
+
+
+if __name__ == "__main__":
+    unittest.main()

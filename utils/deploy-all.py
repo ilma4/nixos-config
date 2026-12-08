@@ -150,11 +150,8 @@ def confirm(message, *, default=False):
     return reply in ("y", "yes") or (not reply and default)
 
 
-def publish(expected=None):
-    if expected is None:
-        clean_revision()
-    else:
-        check_revision(expected)
+def prepare_publish(expected):
+    check_revision(expected)
     run("jj", "git", "fetch", "--remote", "origin", "--branch", "main")
     remote_only = "@-..main@origin"
     if changes := jj("log", "--no-graph", "--color", "never", "-r", remote_only,
@@ -170,9 +167,14 @@ def publish(expected=None):
             raise DeployError("Rebase left conflicts. Resolve them before deploying.")
         if jj("log", "--no-graph", "-r", remote_only, "-T", "commit_id"):
             raise DeployError("Deployment target still does not contain origin/main.")
-    revision = clean_revision()
-    if expected is not None and revision != expected:
+    if clean_revision() != expected:
         raise DeployError("Rebased onto origin/main. Rerun to review the new deployment plan; nothing was pushed.")
+
+
+def publish(revision):
+    check_revision(revision)
+    if jj("log", "--no-graph", "-r", "@-..main@origin", "-T", "commit_id"):
+        raise DeployError("origin/main advanced since review. Rerun before pushing.")
     run("jj", "bookmark", "move", "main", "--to", revision)
     run("jj", "git", "push", "--remote", "origin", "--bookmark", "main")
     # Jujutsu can sign on push, rewriting the commit's Git ID and @-.
@@ -387,7 +389,7 @@ def replace_authorized_keys(name, target, port, before, after):
             raise
 
 
-def deploy_keys(name, target, port, keys):
+def review_keys(name, target, keys):
     desired = keys.keys()
     before = live_authorized_keys(name)
     entries = list(authorized_key_entries(before))
@@ -408,6 +410,22 @@ def deploy_keys(name, target, port, keys):
     if missing & restricted:
         raise DeployError("Refusing to add an unrestricted copy of a key with SSH options.")
     approved = [entry for entry in extra if confirm(f"Remove extra key from {target}: {entry.label()}?")]
+    return {"before": sha256(before.encode()), "remove": [entry.line for entry in approved],
+            "kept": len(extra) - len(approved)}
+
+
+def deploy_keys(name, target, port, keys, review=None):
+    review = review or review_keys(name, target, keys)
+    desired = keys.keys()
+    before = live_authorized_keys(name)
+    if sha256(before.encode()) != review["before"]:
+        raise DeployError("authorized_keys changed since review; review a new plan.")
+    entries = list(authorized_key_entries(before))
+    missing = desired - {entry.key for entry in entries if not entry.options}
+    approved = [entry for entry in entries if entry.key not in desired]
+    # Keep duplicate lines separately: each removal requires its own approval.
+    by_line = {entry.line: entry for entry in approved}
+    approved = [by_line[line] for line in review["remove"]]
     endpoint = ssh_target(target, port)
     if name == "hetzner-keys":
         for key in sorted(missing):
@@ -436,7 +454,7 @@ def deploy_keys(name, target, port, keys):
             lines.pop(index)
         replace_authorized_keys(name, target, port, current, "".join(lines))
         print(f"{name}: removed {len(approved)} key(s).", flush=True)
-    return f"added {len(missing)}, removed {len(approved)}, kept {len(extra) - len(approved)} extra"
+    return f"added {len(missing)}, removed {len(approved)}, kept {review['kept']} extra"
 
 
 def github_public_key_pages(endpoint):
@@ -558,7 +576,7 @@ def upload_github_keys(keys, api, approved=(), kept=0):
     return f"added {counts}; removed {removed}, kept {kept} extra"
 
 
-def deploy_github_keys(keys):
+def review_github_keys(keys):
     directory = (cache_file().parent / "github-auth").resolve()
     if directory.exists():
         raise DeployError(github_session_recovery(directory))
@@ -577,7 +595,15 @@ def deploy_github_keys(keys):
             elif confirm(f"Remove extra GitHub {role} key {label}?"):
                 approved.append((role, key, key_id))
     kept = extras - len(approved)
-    if not approved and all(desired <= installed.keys() for installed in registered.values()):
+    return {"approved": approved, "kept": kept,
+            "complete": not approved and all(desired <= installed.keys() for installed in registered.values())}
+
+
+def deploy_github_keys(keys, review=None):
+    review = review or review_github_keys(keys)
+    approved, kept = review["approved"], review["kept"]
+    directory = (cache_file().parent / "github-auth").resolve()
+    if review["complete"]:
         print("All configured keys are registered; no GitHub login needed.", flush=True)
         return f"all configured keys registered; kept {kept} extra"
     if not sys.stdin.isatty():
@@ -643,8 +669,9 @@ def terraform_command(action):
     return ("./infra/tailscale/terraform.sh", action)
 
 
-def deploy_tailscale():
-    run(*terraform_command("deploy"), env=terraform_environment())
+def deploy_tailscale(review=None):
+    command = (*terraform_command("apply-plan"), review["plan"]) if review else terraform_command("deploy")
+    run(*command, env=terraform_environment())
 
 
 def terraform_environment():
@@ -789,7 +816,8 @@ def live_bc250():
 class Job:
     name: str
     desired: dict[str, str]
-    deploy: Callable[[], str | None]
+    deploy: Callable[..., str | None]
+    review: Callable[[], dict] | None = None
 
 
 def key_target(name):
@@ -814,7 +842,8 @@ def extra_job(name, revision):
     if name == GITHUB_KEY_JOB:
         keys = public_keys("github-pub-keys")
         desired = {"keys": key_fingerprint(keys), "destination": f"{GITHUB_LOGIN}@{GITHUB_HOST}"}
-        return Job(name, desired, lambda: deploy_github_keys(keys))
+        return Job(name, desired, lambda review=None: deploy_github_keys(keys, review),
+                   lambda: review_github_keys(keys))
     keys = public_keys()
     desired = {"keys": key_fingerprint(keys)}
     if name == "recovery":
@@ -827,7 +856,8 @@ def extra_job(name, revision):
         return Job(name, desired, lambda: deploy_recovery(revision))
     target, port = key_target(name)
     desired["destination"] = f"{target}:{port}" if name == "keenetic-keys" and port else target
-    return Job(name, desired, lambda: deploy_keys(name, target, port, keys))
+    return Job(name, desired, lambda review=None: deploy_keys(name, target, port, keys, review),
+               lambda: review_keys(name, target, keys))
 
 
 def cache_file():
@@ -870,7 +900,16 @@ def valid_cache_entry(entry):
 
 
 def save_entry(path, cache, name, entry):
-    updated = {**cache, name: entry}
+    # The coordinator holds the outer deployment lock. Between its workers,
+    # serialize read/merge/replace, not the deployments themselves.
+    with (path.parent / "cache.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        updated = {**load_cache(path), name: entry}
+        write_cache(path, updated)
+    cache.update(updated)
+
+
+def write_cache(path, updated):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
         temp = Path(out.name)
         try:
@@ -880,7 +919,6 @@ def save_entry(path, cache, name, entry):
             temp.replace(path)
         finally:
             temp.unlink(missing_ok=True)
-    cache.update(updated)
 
 
 def timestamp():
@@ -1111,24 +1149,24 @@ def deployment_plan(names, revision, path, cache):
     return candidates
 
 
-def apply_job(job, revision, path, cache):
+def apply_job(name, desired, revision, path, cache, review):
     check_revision(revision)
-    current = target_job(job.name, revision)
-    if current.desired != job.desired and job.name not in NIX_HOSTS:
+    current = target_job(name, revision)
+    if current.desired != desired and name not in NIX_HOSTS:
         raise DeployError("Inputs changed since the plan. Review a new plan before deploying.")
-    detail = current.deploy()
-    if job.name in NIX_HOSTS:
-        generation = current_generation() if job.name == LOCAL else None
-        actual = Job(job.name, {"revision": detail}, current.deploy)
+    detail = current.deploy() if review is None else current.deploy(review)
+    if name in NIX_HOSTS:
+        generation = current_generation() if name == LOCAL else None
+        actual = Job(name, {"revision": detail}, current.deploy)
         record(path, cache, actual, detail, detail, generation=generation)
         if detail != revision:
             raise DeployError(f"switched to {detail}, not requested revision {revision}")
     else:
         check_revision(revision)
-        if current.desired != extra_job(job.name, revision).desired:
+        if current.desired != extra_job(name, revision).desired:
             raise DeployError("Inputs changed during deployment; success was not recorded.")
         record(path, cache, current, revision, detail)
-        print(f"{job.name}: deployment recorded.")
+        print(f"{name}: deployment recorded.")
     return detail
 
 
@@ -1157,12 +1195,15 @@ def deploy_targets(selection, path, cache, yes, summary):
     revision = clean_revision()
     if selection in (None, "hosts"):
         names = HOSTS if selection == "hosts" else (*HOSTS, *EXTRAS)
+        # Don't start a second switch via SSH when running on that host.
+        local_host = LOCAL.removeprefix("local:").split(".")[0]
+        names = [name for name in names if name not in NIX_HOSTS or name != local_host]
         candidates = deployment_plan(names, revision, path, cache)
         if candidates and not (yes or sys.stdin.isatty()):
             raise DeployError("No changes applied. Use a terminal to approve the plan, or hosts --yes.")
         jobs = []
         for job in candidates:
-            if yes or confirm(f"Deploy {job.name}?"):
+            if yes or confirm(f"Deploy {job.name}?", default=job.name != "recovery"):
                 jobs.append(job)
             else:
                 summary.append((job.name, "skipped", "not approved"))
@@ -1173,25 +1214,97 @@ def deploy_targets(selection, path, cache, yes, summary):
         names = KEY_JOBS if selection == "keys" else (selection,)
         jobs = [extra_job(name, revision) for name in names]
     check_revision(revision)
-    if selection is None:
-        # A newly registered key may be needed to authenticate or sign the push.
-        jobs.sort(key=lambda job: job.name != GITHUB_KEY_JOB)
-    published = False
-    failed = False
+    with tempfile.TemporaryDirectory(prefix="i4-deploy-plan-") as tmp:
+        return execute_plan(jobs, revision, path, cache, summary, Path(tmp))
+
+
+PUSH = "origin/main"
+
+
+def nas_uses_laptop():
+    store = "ssh-ng://nix-builder@msi-modern.local?ssh-key=/run/secrets/nas-msi-modern-builder-ssh-key"
+    try:
+        probe(*PROBE_SSH, "ilma4@nas.local",
+              shlex.join(("sudo", "-n", "nix", "store", "info", "--store", store)), timeout=10)
+        return True
+    except DeployError as error:
+        print(f"NAS builder unavailable ({error}); not ordering the two builds.")
+        return False
+
+
+def execute_plan(jobs, revision, path, cache, summary, directory):
+    deps = {}
+    push = any(job.name in NIX_HOSTS for job in jobs)
+    if push:
+        prepare_publish(revision)
+        deps[PUSH] = [GITHUB_KEY_JOB] if any(job.name == GITHUB_KEY_JOB for job in jobs) else []
+    specs = {}
     for job in jobs:
-        if job.name in NIX_HOSTS and not published:
-            revision = publish(revision)
-            published = True
-            summary.append(("origin/main", "published", revision[:12]))
-        try:
-            detail = apply_job(job, revision, path, cache)
-        except COMMAND_ERRORS as error:
-            print(f"{job.name}: {error}", file=sys.stderr)
-            summary.append((job.name, "failed", str(error)))
-            failed = True
+        review = job.review() if job.review else None
+        if job.name == "tailscale":
+            saved = directory / "terraform.plan"
+            run(*terraform_command("save-plan"), str(saved), env=terraform_environment())
+            if not confirm("Apply this Tailscale plan?", default=True):
+                summary.append((job.name, "skipped", "plan not approved"))
+                continue
+            review = {"plan": str(saved)}
+        # A signed push can rewrite @-. Keep revision-sensitive work on one side
+        # of this barrier, including extras that check the revision after apply.
+        deps[job.name] = [PUSH] if push and job.name != GITHUB_KEY_JOB else []
+        specs[job.name] = [job.desired, review]
+    if not deps:
+        return 0
+    if LOCAL.split(".")[0] == "local:msi-modern" and LOCAL in deps and "nas" in deps and nas_uses_laptop():
+        deps["nas"].append(LOCAL)
+    nas = LOCAL if LOCAL.split(".")[0] == "local:nas" else "nas"
+    if nas in deps and "tailscale" in deps:
+        # Route/ACL changes must precede NAS advertisement (infra/tailscale/README.md).
+        deps[nas].append("tailscale")
+    plan = directory / "plan.json"
+    plan.write_text(json.dumps(dict(root=str(ROOT), source=str(WORKSPACE_SOURCE or ""),
+                                    revision=revision, cache=str(path), specs=specs)))
+    commands = {name: [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(plan), name]
+                for name in deps}
+    states = multiplex(commands, deps, summary)
+    cache.update(load_cache(path))
+    for name, state in states.items():
+        detail = result_file(plan, name)
+        summary.append((name, state, detail.read_text() if detail.exists() else
+                        "prerequisite failed" if state == "blocked" else ""))
+    return int(any(state != "completed" for state in states.values()))
+
+
+def result_file(plan, name):
+    return plan.parent / (name.replace("/", "-") + ".result")
+
+
+def worker(plan, name):
+    global ROOT, WORKSPACE_SOURCE
+    data = json.loads(plan.read_text())
+    ROOT = Path(data["root"])
+    WORKSPACE_SOURCE = Path(data["source"]) if data["source"] else None
+    revision = data["revision"]
+    path = Path(data["cache"])
+    try:
+        if name == PUSH:
+            detail = publish(revision)
         else:
-            summary.append((job.name, "completed", detail))
-    return int(failed)
+            published = result_file(plan, PUSH)
+            if published.exists():
+                revision = published.read_text()
+            desired, review = data["specs"][name]
+            detail = apply_job(name, desired, revision, path, load_cache(path), review) or ""
+    except COMMAND_ERRORS as error:
+        result_file(plan, name).write_text(str(error))
+        print(error, file=sys.stderr)
+        return 1
+    result_file(plan, name).write_text(detail)
+    return 0
+
+
+def multiplex(commands, deps, history):
+    from deploy_mux import multiplex as run_dashboard
+    return run_dashboard(commands, deps, history)
 
 
 def main():
@@ -1236,4 +1349,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--worker":
+        sys.exit(worker(Path(sys.argv[2]), sys.argv[3]))
     sys.exit(main())
