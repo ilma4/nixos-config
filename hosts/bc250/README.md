@@ -1,0 +1,73 @@
+# BC250 — CachyOS gaming PC
+
+This is the live CachyOS setup for `ilma4@bc250`, not a flake output. Deploy
+from the repository with:
+
+```sh
+./utils/deploy-all.py bc250
+```
+
+The usual clean Jujutsu revision requirement applies (or use
+`bc250 --revision REVSET`). BC250 is also in the default and `hosts` plans.
+`status --refresh` compares the installed files, modes, links, and built
+helpers with the selected checkout. The explicit BC250 command doesn't need
+Nix on either end, doesn't push, and doesn't install a deployment daemon.
+
+## What is managed
+
+- [`system/`](system/) maps to `/`. This includes the live
+  [pacman.conf](system/etc/pacman.conf) with `bc250-cachyos` ahead of the stock
+  repositories, its three hooks and their helpers, and the package-review
+  policy. Mirrorlists, keyrings and `.pacnew` files stay with pacman. The
+  existing custom repo uses `SigLevel = Optional TrustAll`; packages from
+  that repo are not required to have a trusted signature.
+- The low-RAM and hardware setup is in the kernel command line, boot/initramfs
+  inputs, swap and zram settings, sysctl, module settings, udev rules and
+  thinkfan configuration. There was no `/etc/sysfs.conf` on this machine;
+  runtime files under `/sys` are not copied. The snapshot retains
+  `cgroup_disable=memory`, `psi=0`, zswap and `mitigations=off` as found;
+  the last setting disables CPU vulnerability mitigations.
+- [`system/etc/systemd/system/`](system/etc/systemd/system/) includes local
+  units, overrides, and their existing enablement links and masks. Units
+  that were disabled (including CPU unlock and the memory audit timer) were
+  saved without enabling them. The old governor TT drop-in is present on the
+  host, but the vendor unit it was written for is gone, so its stale
+  enablement link is not managed.
+- [`home/`](home/) maps to `/home/ilma4`: Sway, Steam autostart, the bar and
+  monitor profile, Fish login, foot, audio settings, user units and yay
+  review integration. The monitor profile is unpacked from the
+  [shared XZ archive](../msi-modern/Dell_U2725QE_DisplayP3_v2.icm.xz) by the
+  deployment script, not duplicated in `home/`. SSH keys and Codex
+  credentials are not included.
+- [`sources/`](sources/) includes the two local Rust helpers. Deploy builds
+  them with `/usr/bin/rustc` when their source or installed artifact differs,
+  including on the first deploy to establish a build stamp. The snapshot of
+  `bc250-sleep` is from [superkeka/bc250-sleep at
+  `9f1b0d2`](https://github.com/superkeka/bc250-sleep/tree/9f1b0d2d48b0498d4e3406b0ec409189f09ac78c)
+  with this machine's configuration. Kernel modules and other build outputs
+  aren't checked in.
+
+## Applying and restoring
+
+BC250 needs working SSH, noninteractive sudo, its existing CachyOS packages
+and mirrorlists, and native Rust and a linker when a helper needs rebuilding.
+This is not a bare-metal installer: the mount UUIDs, NIC, swapfile, and
+monitor settings are for this machine. The boot-guard units assume the
+existing guarded boot entry and initrd. The Codex review hook still expects
+the machine's existing Codex login when a review is needed.
+
+Don't deploy while running pacman. The receiver checks the OS, backs up
+changed destinations before replacing them, and refreshes the system and
+running user systemd managers without starting or restarting services.
+Backups are reported under `/var/lib/i4-deploy/bc250/` and
+`~/.local/state/bc250-deploy/`. Each contains previous files or symlinks
+plus `paths.json`; a path without a saved copy was newly installed. Restore
+selected paths with the appropriate owner (for example `sudo cp -a` for
+system files), and reload systemd if restoring units.
+
+Unlisted paths are never pruned. If retiring a managed service, remove its
+files and disable it on the machine as appropriate; deleting files from this
+repo alone doesn't remove them remotely. Deploy doesn't run pacman, rebuild
+the initramfs, change files under `/boot`, touch the recovery partition, or
+reboot. Review boot-related changes before updating the initramfs/boot entries
+using the host's normal maintenance workflow. Reload Sway separately if desired.

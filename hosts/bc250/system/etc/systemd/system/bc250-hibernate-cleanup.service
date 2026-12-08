@@ -1,0 +1,11 @@
+[Unit]
+Description=Remove the preserved BC-250 hibernation kernel after a fresh boot
+ConditionPathIsMountPoint=/boot
+After=local-fs.target bc250-boot-rearm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/bc250-hibernate cleanup
+
+[Install]
+WantedBy=multi-user.target

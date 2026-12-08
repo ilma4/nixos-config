@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID -eq 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
+exec 9>/run/lock/bc250-8core-unlock.lock
+flock -x 9
+restart_governors=()
+cleanup() {
+    if (( ${#restart_governors[@]} )); then
+        systemctl start --no-block "${restart_governors[@]}"
+    fi
+}
+trap cleanup EXIT
+for governor in cyan-skillfish-governor-smu.service cyan-skillfish-governor-tt.service; do
+    if systemctl is-active --quiet "$governor"; then
+        restart_governors+=("$governor")
+        systemctl stop "$governor"
+    fi
+done
+/usr/bin/python3 /usr/local/lib/bc250-smu-unlock/patch-metrics.py "$@"

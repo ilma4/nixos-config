@@ -1,0 +1,83 @@
+{
+  "format_version": 1,
+  "created_at": "2026-10-08T18:35:43.673133+00:00",
+  "authorized_by": "User request: document current installed-package review findings as exceptions and make hooks skip them.",
+  "exceptions": [
+    {
+      "id": "2026-10-08-cyan-skillfish-governor-smu",
+      "kind": "aur",
+      "package": "cyan-skillfish-governor-smu",
+      "version": "0.4.14-1",
+      "pkgbuild_sha256": "434799f68a84925898e786dc844065ce674e2ea54635e76a5a031ff9aa6051ca",
+      "archive_sha256": "b8a5f32d6b215d3da6a698a3a4ea56161ed14dab34f592ca3649ca4b05e117bc",
+      "accepted_findings": [
+        {
+          "package": "cyan-skillfish-governor-smu",
+          "file": "usr/share/dbus-1/system.d/com.cyanskillfish.Governor.conf",
+          "severity": "medium",
+          "detail": "Line 15 grants every system-bus user permission to send org.freedesktop.DBus.Properties messages without restricting destination, object path, or member. This includes Properties.Set traffic to unrelated services, broadening bus-level access beyond the governor; service-side authorization and other applicable policies still apply. Separate allow elements do not combine with line 13's governor destination restriction. The matching upstream configuration contains the same rule, and PKGBUILD installs it globally. Restrict the interface allowance to the governor destination in the same rule."
+        }
+      ],
+      "rationale": "User explicitly requested documented exceptions for findings confirmed by manual review of currently installed packages. Risks remain accepted, not repaired or downgraded; approval applies only to this exact reviewed baseline.",
+      "review_report": "/home/ilma4/.local/state/bc250-codex-review/1791484120569211002.json",
+      "review_evidence": "/home/ilma4/.local/state/manual-package-review/2026-10-08-202650-exceptions/aur-evidence.json",
+      "source_digest": "65cbfa46d96e2dc3721b80ac8bc1a23ecb9686d3852958c9570aabe9674560a4"
+    },
+    {
+      "id": "2026-10-08-proton-cachyos-native-bc250",
+      "kind": "bc250",
+      "package": "proton-cachyos-native-bc250",
+      "version": "1:11.0.20261005-1.262",
+      "pkgbuild_sha256": "52f83d38d4bae936e34a9b2129bd6990510c2d38812d319fed7b5a0ef21eb7ba",
+      "archive_sha256": "65754181f97b475700277cd1a9627bb9e54003a8261fa024937c96e02ce7c346",
+      "accepted_findings": [
+        {
+          "package": "proton-cachyos-native-bc250",
+          "file": "usr/share/steam/compatibilitytools.d/proton-cachyos-native-bc250/files/share/xalia/",
+          "severity": "high",
+          "detail": "Archive inventory records root-owned xalia.exe, supporting DLLs, and xalia.exe.config with mode 0666. Any local user can modify this shared executable code or configuration, compromising another user who subsequently runs Xalia. PKGBUILD package() preserves these permissions through rsync without correcting them. The wrapper disables Xalia for game launches, reducing exposure but leaving the writable shared code."
+        },
+        {
+          "package": "proton-cachyos-native-bc250",
+          "file": "usr/share/steam/compatibilitytools.d/proton-cachyos-native-bc250/protonfixes/gamefixes-steam/379720.py",
+          "severity": "high",
+          "detail": "Lines 17\u201328 download CChromaEditorLibrary.zip from a GitHub issue attachment at game launch, back up the existing game DLL, and extract its replacement into the game directory without checking a checksum or signature. This introduces remotely supplied executable code outside the package\u2019s verified payload."
+        },
+        {
+          "package": "proton-cachyos-native-bc250",
+          "file": "usr/share/steam/compatibilitytools.d/proton-cachyos-native-bc250/protonfixes/gamefixes-steam/409090.py",
+          "severity": "medium",
+          "detail": "Lines 15\u201321 interpolate the Wine prefix path unquoted into a sed command executed with shell=True. Shell metacharacters or command substitutions in the prefix pathname are interpreted as commands, allowing unintended execution with the launching user\u2019s privileges."
+        }
+      ],
+      "rationale": "User explicitly requested documented exceptions for findings confirmed by manual review of currently installed packages. Risks remain accepted, not repaired or downgraded; approval applies only to this exact reviewed baseline.",
+      "review_report": "/home/ilma4/.local/state/bc250-codex-review/1791484122713696845.json",
+      "review_evidence": "/home/ilma4/.local/state/manual-package-review/2026-10-08-202650-exceptions/bc250-proton-evidence.json"
+    },
+    {
+      "id": "2026-10-08-protonge-latest-bc250",
+      "kind": "bc250",
+      "package": "protonge-latest-bc250",
+      "version": "11.7-262",
+      "pkgbuild_sha256": "62b201860cd68e918900e9de3a6d07815e3c0ed683e5721fc7c7ff549196b636",
+      "archive_sha256": "cc513ea79d1d3c69dc21e7cd575080384c85d903fd5223b839c619015cc83d3f",
+      "accepted_findings": [
+        {
+          "package": "protonge-latest-bc250",
+          "file": "usr/share/steam/compatibilitytools.d/protonge-latest-bc250/ge/protonfixes/gamefixes-steam/379720.py",
+          "severity": "high",
+          "detail": "Lines 17\u201328 download CChromaEditorLibrary.zip from a GitHub issue attachment at game launch, back up the existing game DLL, and extract its replacement into the game directory without checking a checksum or signature. The pinned upscaler patch does not protect this separate runtime download."
+        },
+        {
+          "package": "protonge-latest-bc250",
+          "file": "usr/share/steam/compatibilitytools.d/protonge-latest-bc250/ge/protonfixes/gamefixes-steam/409090.py",
+          "severity": "medium",
+          "detail": "Lines 15\u201321 interpolate the Wine prefix path unquoted into a sed command executed with shell=True. Shell metacharacters or command substitutions in the prefix pathname are interpreted as commands, allowing unintended execution with the launching user\u2019s privileges."
+        }
+      ],
+      "rationale": "User explicitly requested documented exceptions for findings confirmed by manual review of currently installed packages. Risks remain accepted, not repaired or downgraded; approval applies only to this exact reviewed baseline.",
+      "review_report": "/home/ilma4/.local/state/bc250-codex-review/1791484122713696845.json",
+      "review_evidence": "/home/ilma4/.local/state/manual-package-review/2026-10-08-202650-exceptions/bc250-proton-evidence.json"
+    }
+  ]
+}

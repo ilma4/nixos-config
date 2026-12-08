@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $(uname -r) == *-cachyos-bc250 ]] || exit 0
+esp=/boot
+[[ $(findmnt -nro PARTUUID -M "$esp") == 00dd4a68-ef08-42e0-849e-036c2c708ad1 ]]
+systemctl is-active --quiet sshd.service
+shopt -s nullglob
+stem=$esp/loader/entries/cachyos-bc250-guarded
+entries=("$stem"+*.conf)
+if (( ${#entries[@]} != 1 )); then
+  echo "Expected exactly one guarded entry, found ${#entries[@]}" >&2
+  exit 1
+fi
+current=${entries[0]}
+if [[ $current != "$stem+1.conf" ]]; then
+  [[ $(basename "$current") =~ ^cachyos-bc250-guarded\+0-[1-9][0-9]*\.conf$ ]]
+  mv -T -- "$current" "$stem+1.conf"
+  sync -f "$esp"
+fi
+touch /run/bc250-boot-healthy
+echo 'Guarded CachyOS boot armed (one attempt).'

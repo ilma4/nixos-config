@@ -1,0 +1,7 @@
+#!/bin/bash
+# Preserve pacman's interface while recording exact repository selection.
+if [[ "${NO_PACKAGE_REVIEW:-}" == "true" ]]; then
+    exec /usr/bin/pacman "$@"
+fi
+export LD_PRELOAD=/usr/local/lib/bc250-codex/transaction.so
+exec /usr/bin/pacman "$@"

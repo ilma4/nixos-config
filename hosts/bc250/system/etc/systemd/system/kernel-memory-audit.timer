@@ -1,0 +1,12 @@
+[Unit]
+Description=Capture RAM at the baseline boot uptime
+ConditionPathExists=!/var/lib/kernel-memory-audit/after-reboot.json
+
+[Timer]
+OnBootSec=599s
+AccuracySec=1s
+RemainAfterElapse=no
+Unit=kernel-memory-audit.service
+
+[Install]
+WantedBy=timers.target

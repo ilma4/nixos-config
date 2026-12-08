@@ -1,0 +1,3 @@
+# Load the BC-250 fan controller before thinkfan starts.
+BUS_MODULES=""
+HWMON_MODULES="nct6687"

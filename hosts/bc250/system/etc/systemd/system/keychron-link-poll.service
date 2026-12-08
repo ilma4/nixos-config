@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the Keychron Link joystick interface polled
+BindsTo=dev-input-by\x2did-usb\x2dKeychron_Keychron_Link\x2dif01\x2devent\x2djoystick.device
+After=dev-input-by\x2did-usb\x2dKeychron_Keychron_Link\x2dif01\x2devent\x2djoystick.device
+
+[Service]
+ExecStart=/usr/bin/cat /dev/input/by-id/usb-Keychron_Keychron_Link-if01-event-joystick
+StandardOutput=null
+Restart=on-failure
+RestartSec=2s

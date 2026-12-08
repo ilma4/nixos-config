@@ -1,0 +1,8 @@
+[Match]
+PermanentMACAddress=a8:a1:59:b2:56:a4
+
+[Link]
+NamePolicy=keep kernel database onboard slot path
+AlternativeNamesPolicy=database onboard slot path mac
+MACAddressPolicy=persistent
+WakeOnLan=magic

@@ -1,0 +1,12 @@
+[Unit]
+Description=Sony WH-1000XM5 parametric equalizer
+After=pipewire.service
+Requires=pipewire.service
+
+[Service]
+ExecStart=/usr/bin/pipewire -c filter-chain.conf
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

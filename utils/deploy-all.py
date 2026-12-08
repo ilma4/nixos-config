@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
+import lzma
 import os
 from pathlib import Path
 import platform
@@ -17,6 +18,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -38,7 +40,9 @@ GITHUB_KEY_ENDPOINTS = {
     "signing": "/user/ssh_signing_keys",
 }
 LOCAL = "local:" + socket.gethostname()
-HOSTS = (LOCAL, "nas", "quicksilver")
+BC250_JOB = "bc250"
+NIX_HOSTS = (LOCAL, "nas", "quicksilver")
+HOSTS = (*NIX_HOSTS, BC250_JOB)
 BC250 = "ilma4@bc250"
 KEENETIC = "admin@192.168.1.1"
 RECOVERY_PARTITION = "/dev/nvme0n1p3"
@@ -706,6 +710,74 @@ def deploy_recovery(revision):
         return f"{BC250}:{RECOVERY_PARTITION} (SHA-256 {digest})"
 
 
+def bc250_tree(tree):
+    files = {}
+    for path in sorted(tree.rglob("*")):
+        mode = path.lstat().st_mode
+        name = path.relative_to(tree).as_posix()
+        if stat.S_ISLNK(mode):
+            files[name] = {"link": os.readlink(path)}
+        elif stat.S_ISREG(mode):
+            files[name] = {"mode": 0o755 if mode & stat.S_IXUSR else 0o644,
+                           "data": base64.b64encode(path.read_bytes()).decode("ascii")}
+        elif not stat.S_ISDIR(mode):
+            raise DeployError(f"Unsupported BC250 configuration file: {path}")
+    if not files:
+        raise DeployError(f"No BC250 configuration files in {tree}")
+    return files
+
+
+def bc250_bundle():
+    host = ROOT / "hosts" / "bc250"
+    payloads = {scope: {"files": bc250_tree(host / scope)} for scope in ("system", "home")}
+    profile = "Dell_U2725QE_DisplayP3_v2.icm"
+    archive = ROOT / "hosts" / "msi-modern" / f"{profile}.xz"
+    try:
+        profile_data = lzma.decompress(archive.read_bytes())
+    except lzma.LZMAError as error:
+        raise DeployError(f"Could not decompress {archive}: {error}") from error
+    payloads["home"]["files"][f".local/share/color/icc/{profile}"] = {
+        "mode": 0o600, "data": base64.b64encode(profile_data).decode("ascii")
+    }
+    payloads["system"]["sources"] = {
+        path.name: base64.b64encode(path.read_bytes()).decode("ascii")
+        for path in (host / "sources/hibernate/keep.rs", host / "sources/codex/transaction.rs")
+    }
+    return (host / "receive.py").read_text(), {
+        scope: json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        for scope, payload in payloads.items()
+    }
+
+
+def bc250_request(action, scope, receiver, payload):
+    python = ("/usr/bin/python", "-I", "-c", receiver, action, scope)
+    command = shlex.join(("sudo", "-n", *python) if scope == "system" else python)
+    result = probe(*PROBE_SSH, "--", BC250, command, input=payload,
+                   timeout=180 if action == "apply" else 20)
+    return json.loads(result.stdout)
+
+
+def deploy_bc250(receiver, payloads):
+    total = 0
+    for scope, payload in payloads.items():
+        result = bc250_request("apply", scope, receiver, payload)
+        total += result["updated"]
+        if result["backup"]:
+            print(f"{BC250}: {scope} backup: {result['backup']}", flush=True)
+    return f"{BC250}: {total} file(s) updated"
+
+
+def live_bc250():
+    receiver, payloads = bc250_bundle()
+    drift = [path for scope, payload in payloads.items()
+             for path in bc250_request("check", scope, receiver, payload)["drift"]]
+    if drift:
+        preview = ", ".join(drift[:4])
+        more = f", and {len(drift) - 4} more" if len(drift) > 4 else ""
+        return "pending", f"{len(drift)} file(s) differ: {preview}{more}"
+    return "deployed", "managed files match"
+
+
 @dataclass(frozen=True)
 class Job:
     name: str
@@ -725,6 +797,11 @@ def key_target(name):
 
 
 def extra_job(name, revision):
+    if name == BC250_JOB:
+        receiver, payloads = bc250_bundle()
+        desired = {"receiver": sha256(receiver.encode()), "destination": BC250}
+        desired.update({scope: sha256(payload.encode()) for scope, payload in payloads.items()})
+        return Job(name, desired, lambda: deploy_bc250(receiver, payloads))
     if name == "tailscale":
         return Job(name, {"config": tailscale_fingerprint()}, deploy_tailscale)
     if name == GITHUB_KEY_JOB:
@@ -906,7 +983,9 @@ def storage_sftp(target, port, commands):
 
 def live_status(job, entry):
     name = job.name
-    if name in HOSTS:
+    if name == BC250_JOB:
+        return live_bc250()
+    if name in NIX_HOSTS:
         return live_host(job, entry)
     if name == GITHUB_KEY_JOB:
         desired = public_keys("github-pub-keys").keys()
@@ -951,7 +1030,7 @@ def live_status(job, entry):
 
 
 def target_job(name, revision):
-    if name in HOSTS:
+    if name in NIX_HOSTS:
         return Job(name, {"revision": revision}, lambda: deploy_host(name, revision))
     return extra_job(name, revision)
 
@@ -969,7 +1048,7 @@ def show_status(path, cache, *, refresh=False):
     print(f"Live status (last success dates from {path})" if refresh
           else f"Cached status (not a live check): {path}", flush=True)
     if jj("diff", "--summary", "--color", "never"):
-        print("Working copy is dirty: hosts and the recovery release use @-; other inputs use this checkout.")
+        print("Working copy is dirty: Nix hosts and the recovery release use @-; other inputs use this checkout.")
     failed = False
     for name in (*HOSTS, *EXTRAS):
         entry = cache.get(name, {})
@@ -1028,10 +1107,10 @@ def deployment_plan(names, revision, path, cache):
 def apply_job(job, revision, path, cache):
     check_revision(revision)
     current = target_job(job.name, revision)
-    if current.desired != job.desired and job.name not in HOSTS:
+    if current.desired != job.desired and job.name not in NIX_HOSTS:
         raise DeployError("Inputs changed since the plan. Review a new plan before deploying.")
     detail = current.deploy()
-    if job.name in HOSTS:
+    if job.name in NIX_HOSTS:
         generation = current_generation() if job.name == LOCAL else None
         actual = Job(job.name, {"revision": detail}, current.deploy)
         record(path, cache, actual, detail, detail, generation=generation)
@@ -1093,7 +1172,7 @@ def deploy_targets(selection, path, cache, yes, summary):
     published = False
     failed = False
     for job in jobs:
-        if job.name in HOSTS and not published:
+        if job.name in NIX_HOSTS and not published:
             revision = publish(revision)
             published = True
             summary.append(("origin/main", "published", revision[:12]))
@@ -1110,7 +1189,7 @@ def deploy_targets(selection, path, cache, yes, summary):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", nargs="?", choices=("status", "hosts", "keys", *EXTRAS),
+    parser.add_argument("target", nargs="?", choices=("status", "hosts", BC250_JOB, "keys", *EXTRAS),
                         help="omit to check all targets, then approve pending deployments")
     parser.add_argument("--refresh", action="store_true", help="probe live targets and update the status cache")
     parser.add_argument("--yes", action="store_true",

@@ -1,0 +1,4 @@
+#!/bin/bash
+# Explicit launcher selected by yay when the caller opted out of review.
+export NO_PACKAGE_REVIEW=true
+exec /usr/bin/pacman "$@"

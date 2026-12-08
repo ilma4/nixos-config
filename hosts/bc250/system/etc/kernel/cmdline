@@ -1,0 +1,1 @@
+quiet nowatchdog splash rw root=UUID=d8fa2f2d-551b-4411-bfc3-93ce85dc3895 systemd.zram=0 zswap.enabled=1 zswap.max_pool_percent=25 zswap.compressor=zstd ttm.pages_limit=3014656 mitigations=off cgroup_disable=memory psi=0 nvme.poll_queues=1

@@ -1,0 +1,11 @@
+[Unit]
+Description=Deadline for guarded CachyOS startup
+DefaultDependencies=no
+ConditionKernelCommandLine=bc250.boot-assessment=1
+Conflicts=initrd-switch-root.target shutdown.target
+Before=initrd-switch-root.target shutdown.target
+
+[Timer]
+OnActiveSec=5min
+AccuracySec=1s
+Unit=bc250-boot-failed.service

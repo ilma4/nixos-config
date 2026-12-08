@@ -1,0 +1,14 @@
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = linux-cachyos-bc250
+Target = linux-cachyos-lts
+Target = mkinitcpio
+Target = mkinitcpio-git
+
+[Action]
+Description = Checking preserved BC-250 kernel and updating the reboot indicator
+When = PostTransaction
+Exec = /usr/local/libexec/bc250-hibernate after

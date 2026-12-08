@@ -1,0 +1,13 @@
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = *
+
+[Action]
+Description = Protecting the running BC-250 kernel for hibernation
+When = PreTransaction
+Exec = /usr/local/libexec/bc250-hibernate before
+NeedsTargets
+AbortOnFail

@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+if [[ "${NO_PACKAGE_REVIEW:-}" == "true" ]]; then
+    exec /usr/bin/makepkg "$@"
+fi
+# yay invokes makepkg from each package's build directory. Verify immediately
+# before makepkg can source PKGBUILD, including metadata/source-check calls.
+/home/ilma4/.local/bin/yay-codex-review "$PWD"
+exec /usr/bin/makepkg "$@"

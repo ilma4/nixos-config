@@ -9,6 +9,7 @@ SSH access used for the previous Bash script:
 ./utils/deploy-all.py          # check targets, ask what to deploy, then apply
 ./utils/deploy-all.py hosts    # check and approve host updates only
 ./utils/deploy-all.py hosts --yes  # deploy pending hosts without asking
+./utils/deploy-all.py bc250    # deploy CachyOS files without a Nix rebuild
 ./utils/deploy-all.py status --refresh --revision main@origin
 ./utils/deploy-all.py github-keys --parent
 ```
@@ -42,16 +43,16 @@ an unattended host rollout.
 
 If GitHub key deployment was selected, the script attempts it before pushing
 so the new keys can be used for authentication and signature verification.
-If any hosts were selected, the script reconciles with `origin/main` and
+If any Nix hosts were selected, the script reconciles with `origin/main` and
 pushes `@-` before deploying them. If a rebase is needed and approved, rerun
 the command to review the plan for the new revision. A revision selected via
 `--revision` or `--parent` is never automatically rebased onto `origin/main`.
-For approved hosts it runs `nixos-rebuild` or `darwin-rebuild` directly on the
+For approved Nix hosts it runs `nixos-rebuild` or `darwin-rebuild` directly on the
 caller with the Git flake at `HEAD`. It uses the signed updater on NAS (LAN first)
 and Quicksilver (Tailscale SSH). If Jujutsu signs on push, deploy uses the new commit ID
 after verifying that the change and its contents are unchanged and match
-what was pushed. Host jobs run sequentially, retry failures, and are all
-attempted even if one fails. All hosts report their active revision via
+what was pushed. Nix host jobs run sequentially, retry failures, and are all
+attempted even if one fails. Nix hosts report their active revision via
 `i4-revision`, which is checked against the requested revision. The standalone
 `nix-rebuild` command still uses a temporary snapshot.
 
@@ -67,13 +68,14 @@ the last successful deployment per target, with its UTC date and deployment
 inputs. A failure or a declined offer does not clear a previous success.
 `status` uses the last observation if it was checked against the current
 inputs. Otherwise it compares the recorded deployment, if any, with the
-desired inputs. Status compares hosts and the recovery release with `@-`
+desired inputs. Status compares Nix hosts and the recovery release with `@-`
 by default, and uses the working copy for other inputs.
 It may need locally missing Nix inputs to evaluate the desired recovery release.
 
 The cache does not detect drift on its own. Use `status --refresh` to check
-the running host revisions, read installed SSH keys (port 23 on Hetzner and
-both key types on GitHub), run a Terraform plan without applying, and inspect the
+the running Nix host revisions and BC250's managed files, read installed SSH
+keys (port 23 on Hetzner and both key types on GitHub), run a Terraform plan
+without applying, and inspect the
 live recovery partition's release, embedded keys, and systemd-boot files.
 The recovery check uses read-only mounts in a private namespace; it does not
 reboot or test booting the image.
@@ -175,6 +177,14 @@ Terraform's plan. To see the details behind a pending live status, run the
 wrapper's `plan` command. For a coordinated change that
 requires applying Terraform **before** switching NAS, use the explicit
 `tailscale` command first and follow the ordering in the Terraform runbook.
+
+## CachyOS configuration on BC250
+
+`./utils/deploy-all.py bc250` copies the managed files in
+[`hosts/bc250/`](../hosts/bc250/README.md) to `ilma4@bc250` over SSH, with
+noninteractive sudo for system files. It doesn't require Nix, run package
+transactions, or touch the recovery partition. This target is also part of
+the default and `hosts` plans; unlike the Nix hosts, it doesn't need a push.
 
 ## Recovery ISO on BC250
 

@@ -1,0 +1,221 @@
+"""One-shot SSH receiver for the BC250 file trees. No checkout needed on BC250."""
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+BUILDS = {
+    "keep.rs": ("usr/local/libexec/bc250-hibernate", ("--edition=2024", "-O")),
+    "transaction.rs": ("usr/local/lib/bc250-codex/transaction.so",
+                       ("--edition=2021", "--crate-type=cdylib", "-C", "opt-level=2")),
+}
+SYSTEM_STATE = "var/lib/i4-deploy/bc250"
+HOME_STATE = ".local/state/bc250-deploy"
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def metadata(path):
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def destination(root, name):
+    parts = name.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"unsafe path: {name!r}")
+    path = root
+    for part in parts[:-1]:
+        path /= part
+        if (info := metadata(path)) is not None:
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError(f"not a real directory: {path}")
+            if root == Path("/") and (info.st_uid != 0 or info.st_mode & 0o022):
+                raise ValueError(f"unsafe system directory: {path}")
+    return path / parts[-1]
+
+
+def owned(info):
+    return (info.st_uid, info.st_gid) == (os.geteuid(), os.getegid())
+
+
+def read_current(path, mode):
+    info = metadata(path)
+    if (info is not None and stat.S_ISREG(info.st_mode)
+            and owned(info) and stat.S_IMODE(info.st_mode) == mode):
+        return path.read_bytes()
+    return None
+
+
+def changed(path, value):
+    info = metadata(path)
+    if info is not None and not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+        raise ValueError(f"refusing to replace non-file: {path}")
+    if isinstance(value, str):
+        return not (info and stat.S_ISLNK(info.st_mode) and owned(info) and os.readlink(path) == value)
+    data, mode = value
+    return read_current(path, mode) != data
+
+
+def payload_files(root, scope, files):
+    prefixes = ("etc/", "usr/local/") if scope == "system" else (".config/", ".local/")
+    result = {}
+    generated = {path for path, _ in BUILDS.values()} if scope == "system" else set()
+    for name, spec in files.items():
+        if not name.startswith(prefixes) or name in generated or name.startswith(HOME_STATE + "/"):
+            raise ValueError(f"path outside the managed {scope} tree: {name!r}")
+        path = destination(root, name)
+        if set(spec) == {"link"} and isinstance(spec["link"], str):
+            if name == "etc/pacman.conf":
+                raise ValueError("pacman.conf must be a regular file")
+            value = spec["link"]
+        else:
+            mode = spec["mode"]
+            if mode not in (0o600, 0o644, 0o755):
+                raise ValueError(f"unsupported mode for {path}")
+            value = (base64.b64decode(spec["data"], validate=True), mode)
+        if changed(path, value):
+            result[path] = value
+    return result
+
+
+def plan_builds(root, sources):
+    if sources.keys() != BUILDS.keys():
+        raise ValueError("expected both BC250 Rust helper sources")
+    pending = []
+    for name, encoded in sources.items():
+        data = base64.b64decode(encoded, validate=True)
+        output, flags = BUILDS[name]
+        binary = destination(root, output)
+        stamp = destination(root, f"{SYSTEM_STATE}/{name}.sha256")
+        key = sha256(repr(flags).encode() + b"\0" + data)
+        current = read_current(binary, 0o755)
+        if current is None or read_current(stamp, 0o644) != build_stamp(key, current):
+            pending.append((name, data, flags, binary, stamp, key))
+    return pending
+
+
+def build_stamp(key, binary):
+    return f"{key} {sha256(binary)}\n".encode()
+
+
+def compile_helpers(stage, builds):
+    result = {}
+    for name, source, flags, binary, stamp, key in builds:
+        (stage / name).write_bytes(source)
+        subprocess.run(["/usr/bin/rustc", *flags, "-D", "warnings", "-o", binary.name, name],
+                       cwd=stage, check=True, stdout=sys.stderr)
+        data = (stage / binary.name).read_bytes()
+        for path, value in ((binary, (data, 0o755)), (stamp, (build_stamp(key, data), 0o644))):
+            if changed(path, value):
+                result[path] = value
+    return result
+
+
+def replace(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".bc250-", dir=path.parent) as tmp:
+        staged = Path(tmp) / "new"
+        if isinstance(value, str):
+            staged.symlink_to(value)
+        else:
+            data, mode = value
+            staged.write_bytes(data)
+            staged.chmod(mode)
+        staged.replace(path)
+
+
+def save_backup(state, root, changes):
+    state.mkdir(parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix="backup-", dir=state))
+    for path in changes:
+        info = metadata(path)
+        if info is not None:
+            saved = backup / path.relative_to(root)
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, saved, follow_symlinks=False)
+            if root == Path("/"):
+                os.chown(saved, info.st_uid, info.st_gid, follow_symlinks=False)
+    # This includes new destinations, which have no previous file in the backup.
+    (backup / "paths.json").write_text(json.dumps([str(p) for p in changes], indent=2) + "\n")
+    return backup
+
+
+def install_order(path):
+    # Put helper programs in place before their hooks; enablement links follow units.
+    name = str(path)
+    if name.startswith("/etc/pacman"):
+        return 2
+    if ".wants/" in name:
+        return 1
+    return 0
+
+
+def apply(root, scope, changes, builds):
+    system = scope == "system"
+    state = destination(root, (SYSTEM_STATE if system else HOME_STATE) + "/backup").parent
+    if system and Path("/var/lib/pacman/db.lck").exists():
+        raise ValueError("pacman is busy; retry after the package transaction finishes")
+    with tempfile.TemporaryDirectory(prefix="bc250-stage-") as tmp:
+        stage = Path(tmp)
+        if system and (conf := changes.get(Path("/etc/pacman.conf"))) is not None:
+            (stage / "pacman.conf").write_bytes(conf[0])
+            subprocess.run(["/usr/bin/pacman-conf", "--config", str(stage / "pacman.conf"),
+                            "--repo-list"], check=True, stdout=subprocess.DEVNULL)
+        changes.update(compile_helpers(stage, builds))
+    backup = save_backup(state, root, changes) if changes else None
+    try:
+        for path in sorted(changes, key=install_order):
+            replace(path, changes[path])
+        runtime = Path(f"/run/user/{os.getuid()}")
+        if system or (runtime / "bus").exists():
+            command = ["/usr/bin/systemctl"]
+            if not system:
+                os.environ.setdefault("XDG_RUNTIME_DIR", str(runtime))
+                command.append("--user")
+            subprocess.run([*command, "daemon-reload"], check=True, stdout=sys.stderr)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"{error}; backup: {backup}") from error
+    return {"updated": len(changes), "backup": str(backup) if backup else None}
+
+
+def main():
+    action, scope = sys.argv[1:]
+    system = scope == "system"
+    if action not in ("check", "apply") or scope not in ("system", "home"):
+        raise ValueError("expected check/apply and system/home")
+    if (os.geteuid() == 0) != system:
+        raise ValueError("system files require root; home files require a non-root session")
+    if "ID=cachyos" not in Path("/etc/os-release").read_text().splitlines():
+        raise ValueError("refusing to manage a host that is not running CachyOS")
+    home = Path.home()
+    if not system and home != Path("/home/ilma4"):
+        raise ValueError(f"unexpected BC250 home: {home}")
+    root = Path("/") if system else home
+    request = json.load(sys.stdin)
+    changes = payload_files(root, scope, request["files"])
+    builds = plan_builds(root, request["sources"]) if system else []
+    if action == "check":
+        result = {"drift": [str(path) for path in changes] + [str(build[3]) for build in builds]}
+    else:
+        result = apply(root, scope, changes, builds)
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
+        sys.exit(f"error: {error}")

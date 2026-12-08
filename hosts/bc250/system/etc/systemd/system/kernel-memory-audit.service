@@ -1,0 +1,10 @@
+[Unit]
+Description=Measure RAM after disabling memory cgroups and PSI
+After=multi-user.target
+ConditionPathExists=!/var/lib/kernel-memory-audit/after-reboot.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/kernel-memory-audit/measure-memory.py after-reboot
+TimeoutStartSec=90
+ExecStartPost=/usr/bin/systemctl disable kernel-memory-audit.timer

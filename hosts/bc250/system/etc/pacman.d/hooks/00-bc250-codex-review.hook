@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = *
+
+[Action]
+Description = Reviewing BC-250 package contents and PKGBUILDs with Codex...
+When = PreTransaction
+Exec = /usr/local/libexec/bc250-codex/hook.py
+AbortOnFail
+NeedsTargets

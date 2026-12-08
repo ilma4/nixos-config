@@ -1,0 +1,14 @@
+[Unit]
+Description=Update Codex CLI on user login
+StartLimitIntervalSec=15min
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/codex update
+TimeoutStartSec=3min
+Restart=on-failure
+RestartSec=30s
+
+[Install]
+WantedBy=default.target

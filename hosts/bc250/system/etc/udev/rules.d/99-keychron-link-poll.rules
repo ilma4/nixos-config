@@ -1,0 +1,1 @@
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_VENDOR_ID}=="3434", ENV{ID_MODEL_ID}=="d030", ENV{ID_USB_INTERFACE_NUM}=="01", ENV{ID_INPUT_JOYSTICK}=="1", TAG+="systemd", ENV{SYSTEMD_ALIAS}+="/dev/input/by-id/usb-Keychron_Keychron_Link-if01-event-joystick", ENV{SYSTEMD_WANTS}+="keychron-link-poll.service"

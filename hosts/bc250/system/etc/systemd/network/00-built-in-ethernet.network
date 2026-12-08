@@ -1,0 +1,15 @@
+[Match]
+Name=enp4s0
+Path=pci-0000:04:00.0
+PermanentMACAddress=a8:a1:59:b2:56:a4
+
+[Link]
+RequiredForOnline=routable
+
+[Network]
+DHCP=yes
+IPv6AcceptRA=yes
+
+[DHCPv4]
+ClientIdentifier=mac
+RouteMetric=100

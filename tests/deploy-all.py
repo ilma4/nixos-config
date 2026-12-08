@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import json
+import lzma
 import os
 from pathlib import Path
 import shlex
@@ -181,17 +182,19 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy, "publish", return_value=REVISION),
             patch.object(deploy.sys.stdin, "isatty", return_value=False),
             patch.object(deploy, "deploy_host", return_value=REVISION) as host,
-            patch.object(deploy, "extra_job") as extra,
+            patch.object(deploy, "extra_job", side_effect=lambda name, _: deploy.Job(
+                name, {"system": "new"}, lambda: "files updated")) as extra,
             patch.object(deploy, "live_status", side_effect=live),
         ):
             self.assertEqual(deploy.deploy("hosts", self.cache_file, cache, yes=True), 0)
-        self.assertEqual([call.args[0] for call in host.call_args_list], list(deploy.HOSTS[:-1]))
-        extra.assert_not_called()
+        self.assertEqual([call.args[0] for call in host.call_args_list], list(deploy.NIX_HOSTS[:-1]))
+        self.assertTrue(all(call.args[0] == deploy.BC250_JOB for call in extra.call_args_list))
         saved = deploy.load_cache(self.cache_file)
         self.assertEqual(set(saved), set(deploy.HOSTS))
         self.assertEqual(saved, cache)
         self.assertNotIn("deployed_at", saved["quicksilver"])
-        for name in deploy.HOSTS[:-1]:
+        self.assertEqual(saved[deploy.BC250_JOB]["inputs"], {"system": "new"})
+        for name in deploy.NIX_HOSTS[:-1]:
             entry = saved[name]
             self.assertEqual(entry["inputs"], {"revision": REVISION})
             self.assertRegex(entry["deployed_at"], r"^\d{4}-\d{2}-\d{2}T.*\+00:00$")
@@ -231,9 +234,52 @@ class DeploymentTest(unittest.TestCase):
         ):
             self.assertEqual(deploy.deploy(None, self.cache_file, {}), 0)
         checks = [("check", name) for name in (*deploy.HOSTS, *deploy.EXTRAS)]
-        prompts = [("ask", name) for name in (*deploy.HOSTS[:-1], *deploy.EXTRAS[:-1])]
+        prompts = [("ask", name) for name in (*deploy.HOSTS, *deploy.EXTRAS[:-1]) if name != "quicksilver"]
         self.assertEqual(events, [*checks, *prompts, ("push", "main"),
                                   ("apply", "nas"), ("apply", "keenetic-keys")])
+
+    def test_explicit_bc250_deploys_without_nix_or_push(self):
+        response = SimpleNamespace(stdout='{"updated": 1, "backup": null}')
+        with (
+            patch.object(deploy, "clean_revision", return_value=REVISION),
+            patch.object(deploy, "publish") as publish,
+            patch.object(deploy, "public_keys") as keys,
+            patch.object(deploy, "probe", return_value=response) as ssh,
+        ):
+            self.assertEqual(deploy.deploy("bc250", self.cache_file, {}), 0)
+        publish.assert_not_called()
+        keys.assert_not_called()
+        system, home = ssh.call_args_list
+        self.assertEqual(system.args[:-1], (*deploy.PROBE_SSH, "--", deploy.BC250))
+        self.assertEqual(home.args[:-1], system.args[:-1])
+        self.assertEqual(shlex.split(system.args[-1])[:5], ["sudo", "-n", "/usr/bin/python", "-I", "-c"])
+        self.assertEqual(shlex.split(home.args[-1])[:3], ["/usr/bin/python", "-I", "-c"])
+        self.assertEqual(shlex.split(system.args[-1])[-2:], ["apply", "system"])
+        self.assertEqual(shlex.split(home.args[-1])[-2:], ["apply", "home"])
+        files = json.loads(system.kwargs["input"])["files"]
+        self.assertEqual(files["etc/systemd/zram-generator.conf"], {"link": "/dev/null"})
+        self.assertIn(b"[bc250-cachyos]", deploy.base64.b64decode(files["etc/pacman.conf"]["data"]))
+        home_files = json.loads(home.kwargs["input"])["files"]
+        self.assertEqual(home_files[".config/sway/status.sh"]["mode"], 0o755)
+        profile = ".local/share/color/icc/Dell_U2725QE_DisplayP3_v2.icm"
+        self.assertEqual(home_files[profile]["mode"], 0o600)
+        archive = deploy.ROOT / "hosts/msi-modern" / f"{Path(profile).name}.xz"
+        self.assertEqual(deploy.base64.b64decode(home_files[profile]["data"]),
+                         lzma.decompress(archive.read_bytes()))
+        entry = deploy.load_cache(self.cache_file)["bc250"]
+        self.assertEqual(entry["source_revision"], REVISION)
+        self.assertEqual(entry["inputs"]["home"], deploy.sha256(home.kwargs["input"].encode()))
+
+    def test_bc250_live_status_checks_both_file_trees(self):
+        job = deploy.target_job(deploy.BC250_JOB, REVISION)
+        with patch.object(deploy, "bc250_request", side_effect=(
+            {"drift": []}, {"drift": ["/home/ilma4/.config/sway/config"]},
+        )) as request:
+            self.assertEqual(deploy.live_status(job, {}), (
+                "pending", "1 file(s) differ: /home/ilma4/.config/sway/config",
+            ))
+        self.assertEqual([call.args[:2] for call in request.call_args_list],
+                         [("check", "system"), ("check", "home")])
 
     def test_all_declined_or_noninteractive_never_pushes(self):
         for interactive in (True, False):
@@ -912,6 +958,68 @@ extract_boot fake.iso "$2" test-digest
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(result.stdout, "")
+
+
+class BC250ReceiverTest(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("bc250_receive", deploy.ROOT / "hosts/bc250/receive.py")
+        self.receiver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.receiver)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_only_changed_paths_are_replaced_and_backed_up(self):
+        old = self.root / ".config/sway/config"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"old")
+        old.chmod(0o600)
+        unmanaged = old.with_name("unmanaged")
+        unmanaged.touch()
+        mask = self.root / ".config/systemd/user/test.service"
+        mask.parent.mkdir(parents=True)
+        mask.symlink_to("old.service")
+        files = {
+            ".config/sway/config": {"mode": 0o644, "data": "bmV3"},
+            ".config/systemd/user/test.service": {"link": "/dev/null"},
+            ".local/bin/helper": {"mode": 0o755, "data": "IyEvYmluL3NoCg=="},
+        }
+        changes = self.receiver.payload_files(self.root, "home", files)
+        with patch.object(self.receiver.subprocess, "run"):
+            result = self.receiver.apply(self.root, "home", changes, [])
+        self.assertEqual(result["updated"], 3)
+        backup = Path(result["backup"])
+        saved = backup / ".config/sway/config"
+        self.assertEqual(saved.read_bytes(), b"old")
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(os.readlink(backup / ".config/systemd/user/test.service"), "old.service")
+        self.assertFalse((backup / ".local/bin/helper").exists())
+        self.assertEqual(json.loads((backup / "paths.json").read_text()), [str(path) for path in changes])
+        self.assertTrue(unmanaged.exists())
+        self.assertEqual(self.receiver.payload_files(self.root, "home", files), {})
+
+    def test_refuses_unsafe_destinations(self):
+        entry = {"mode": 0o644, "data": "eA=="}
+        (self.root / ".config").symlink_to("/tmp")
+        for path in (".config/file", ".local/../../etc/passwd", "etc/passwd"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.receiver.payload_files(self.root, "home", {path: entry})
+        directory = self.root / ".local/dir"
+        directory.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "refusing to replace non-file"):
+            self.receiver.payload_files(self.root, "home", {".local/dir": entry})
+
+    def test_build_stamp_detects_source_and_binary_drift(self):
+        sources = {name: "eA==" for name in self.receiver.BUILDS}
+        for _, _, _, binary, stamp, key in self.receiver.plan_builds(self.root, sources):
+            self.receiver.replace(binary, (b"built", 0o755))
+            self.receiver.replace(stamp, (self.receiver.build_stamp(key, b"built"), 0o644))
+        self.assertEqual(self.receiver.plan_builds(self.root, sources), [])
+        name, other = sources
+        self.receiver.replace(self.root / self.receiver.BUILDS[name][0], (b"other", 0o755))
+        self.assertEqual([build[0] for build in self.receiver.plan_builds(self.root, sources)], [name])
+        sources[other] = "eQ=="
+        self.assertEqual([build[0] for build in self.receiver.plan_builds(self.root, sources)], [name, other])
 
 
 if __name__ == "__main__":

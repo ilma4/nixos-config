@@ -1,0 +1,3 @@
+#!/bin/sh
+export NO_PACKAGE_REVIEW=true
+exec yay "$@"

@@ -1,0 +1,12 @@
+[Unit]
+Description=Reboot a failed guarded CachyOS boot
+DefaultDependencies=no
+ConditionKernelCommandLine=bc250.boot-assessment=1
+ConditionPathExists=!/run/bc250-boot-healthy
+Before=emergency.service shutdown.target
+Conflicts=shutdown.target
+SuccessAction=reboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/true

@@ -1,0 +1,9 @@
+[Unit]
+Description=Re-arm the guarded CachyOS boot after local filesystems and SSH are ready
+ConditionPathIsMountPoint=/boot
+Requires=local-fs.target sshd.service
+After=local-fs.target sshd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/bc250-boot-rearm
