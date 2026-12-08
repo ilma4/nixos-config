@@ -162,7 +162,7 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual([call.args[1] for call in run.call_args_list], ["git", "rebase"])
 
     def test_recovery_only_offered_for_known_release_or_key_changes(self):
-        inputs = {"release": "26.11", "keys": "new", "destination": "bazzite:new"}
+        inputs = {"release": "26.11", "keys": "new", "destination": "bc250:new"}
         recovery = deploy.Job("recovery", inputs, lambda: None)
         self.assertFalse(deploy.offer_reason(recovery, None))
         self.assertFalse(deploy.offer_reason(recovery, {"inputs": inputs}))
@@ -584,7 +584,7 @@ class DeploymentTest(unittest.TestCase):
             self.assertNotEqual(deploy.tailscale_fingerprint(), before)
 
     def test_refresh_persists_live_results_without_rewriting_deployment_history(self):
-        name = "bazzite-keys"
+        name = "bc250-keys"
         job = deploy.Job(name, {"keys": "desired"}, lambda: self.fail("status tried to deploy"))
         cache = {}
         deploy.record(self.cache_file, cache, job, REVISION)
@@ -624,7 +624,7 @@ class DeploymentTest(unittest.TestCase):
         self.assertNotIn("observation", deploy.load_cache(self.cache_file)[job.name])
 
     def test_refresh_caches_unreachable_target_as_unknown(self):
-        name = "bazzite-keys"
+        name = "bc250-keys"
         job = deploy.Job(name, {"keys": "desired"}, lambda: None)
         cache = {}
         deploy.record_observation(self.cache_file, cache, job, "deployed", "")
@@ -641,7 +641,7 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(deploy.load_cache(self.cache_file)[name]["observation"]["state"], "unknown")
 
     def test_live_keys_does_not_count_commented_or_restricted_keys(self):
-        job = deploy.Job("bazzite-keys", {}, lambda: None)
+        job = deploy.Job("bc250-keys", {}, lambda: None)
         first, second = device_key(b"a"), device_key(b"b")
         with (
             patch.object(deploy, "public_keys", return_value={first: "", second: ""}),
@@ -659,7 +659,7 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy, "run") as run,
             patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
         ):
-            deploy.deploy_keys("bazzite-keys", "bazzite", None, {
+            deploy.deploy_keys("bc250-keys", "bc250", None, {
                 first: "missing workstation key", second: "configured comment", third: "another comment",
             })
         self.assertIn(f"missing: {deploy.key_label(first)}  'missing workstation key'", stdout.getvalue())
@@ -686,7 +686,7 @@ class DeploymentTest(unittest.TestCase):
         desired, extra, restricted = (device_key(byte) for byte in (b"d", b"e", b"r"))
         with_options = f'command="wrapper \\"arg with spaces\\"",no-pty {restricted} cron backup\n'
         before = f"# keep comment\n{desired}\n{extra} keep this\n{with_options}"
-        for name in ("bazzite-keys", "keenetic-keys", "hetzner-keys"):
+        for name in ("bc250-keys", "keenetic-keys", "hetzner-keys"):
             with (
                 self.subTest(name=name),
                 patch.object(deploy, "public_keys", return_value={desired: ""}),
@@ -785,7 +785,7 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(deploy.live_status(job, None), ("deployed", "26.11.current"))
 
     def test_explicit_recovery_records_baseline_without_publishing_hosts(self):
-        job = deploy.Job("recovery", {"release": "26.11", "keys": "new"}, lambda: "bazzite:ISO")
+        job = deploy.Job("recovery", {"release": "26.11", "keys": "new"}, lambda: "bc250:ISO")
         with (
             patch.object(deploy, "clean_revision", return_value=REVISION),
             patch.object(deploy, "extra_job", return_value=job),
@@ -794,7 +794,7 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(deploy.deploy("recovery", self.cache_file, {}), 0)
         publish.assert_not_called()
         entry = deploy.load_cache(self.cache_file)["recovery"]
-        self.assertEqual(entry["detail"], "bazzite:ISO")
+        self.assertEqual(entry["detail"], "bc250:ISO")
         self.assertFalse(deploy.offer_reason(job, entry))
 
     def run_receiver(self, script, *args, data):
@@ -843,8 +843,8 @@ class DeploymentTest(unittest.TestCase):
         image.write_bytes(data)
 
         def ssh(*args, stdin):
-            self.assertEqual(args[-2], deploy.BAZZITE)
-            self.assertTrue(args[-1].endswith(f"deploy-recovery-bazzite {deploy.sha256(data)} {len(data)}"))
+            self.assertEqual(args[-2], deploy.BC250)
+            self.assertTrue(args[-1].endswith(f"deploy-recovery-bc250 {deploy.sha256(data)} {len(data)}"))
             self.assertEqual(stdin.read(), data)
 
         with (
@@ -878,7 +878,7 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(shlex.split(run.call_args_list[1].args[-1])[:3], ["nix", "build", f"{drv}^out"])
 
     def test_recovery_receiver_uses_matching_kernel_initrd_and_boot_options(self):
-        receiver = deploy.ROOT / "utils" / "deploy-recovery-bazzite.sh"
+        receiver = deploy.ROOT / "utils" / "deploy-recovery-bc250.sh"
         script = r"""
 source "$1"
 bsdtar() {

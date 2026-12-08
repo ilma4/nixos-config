@@ -9,8 +9,8 @@ configuration, Home Manager and secrets.
 
 ## Build
 
-To build and install on Bazzite's bootable recovery partition, use the
-[recovery deployment workflow](deployment.md#recovery-iso-on-bazzite).
+To build and install on BC250's bootable recovery partition, use the
+[recovery deployment workflow](deployment.md#recovery-iso-on-bc250).
 The commands below are for local builds and testing.
 
 On an x86_64 Linux machine:

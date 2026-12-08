@@ -42,7 +42,7 @@ in {
         HostName = "192.168.1.110";
         User = "root";
       };
-      "bazzite" = {
+      "bc250" = {
         HostName = "192.168.1.101";
         User = "ilma4";
       };

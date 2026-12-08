@@ -92,14 +92,14 @@ verify that the active generation matches the one that was deployed.
 
 ```sh
 ./utils/deploy-all.py keys
-./utils/deploy-all.py bazzite-keys
+./utils/deploy-all.py bc250-keys
 ./utils/deploy-all.py keenetic-keys
 ./utils/deploy-all.py hetzner-keys
 ./utils/deploy-all.py github-keys
 ```
 
-Bazzite, Keenetic, and Hetzner use `constants.nix:main-pub-keys`.
-Bazzite uses `ilma4@bazzite`;
+BC250, Keenetic, and Hetzner use `constants.nix:main-pub-keys`.
+BC250 uses `ilma4@bc250`;
 Keenetic uses `admin@192.168.1.1` on port `2222` and
 `~/.ssh/authorized_keys`. To override the router destination, set
 `DEPLOY_KEENETIC_SSH` to an SSH alias specifying the hostname, user, and port.
@@ -176,9 +176,9 @@ wrapper's `plan` command. For a coordinated change that
 requires applying Terraform **before** switching NAS, use the explicit
 `tailscale` command first and follow the ordering in the Terraform runbook.
 
-## Recovery ISO on Bazzite
+## Recovery ISO on BC250
 
-This workflow targets the machine reachable as `ilma4@bazzite`. It overwrites
+This workflow targets the machine reachable as `ilma4@bc250`. It overwrites
 the **existing 4 GiB NixOS recovery partition** `/dev/nvme0n1p3`, not a
 directory or the whole disk. The script checks the partition UUID, label, size,
 and mount state, and requires the expected EFI partition and existing recovery
@@ -199,7 +199,7 @@ choose **NixOS emergency recovery** in the systemd-boot menu.
 
 Writing the recovery partition is not atomic; keep a separate bootable copy
 in case the write is interrupted. When the partition layout changes, review
-the device checks in `utils/deploy-recovery-bazzite.sh` before using this command.
+the device checks in `utils/deploy-recovery-bc250.sh` before using this command.
 
 Run `recovery` explicitly to establish the first deployment baseline. After
 that, the default rollout only offers another image when the set of main public keys or

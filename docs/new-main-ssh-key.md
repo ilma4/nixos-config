@@ -34,7 +34,7 @@ rebuild (`nix-rebuild` locally, `i4-update-host` for remote hosts):
 
 ## 2. Add the key to non-nix-configurable devices
 
-These devices don't read `constants.nix` directly. Run the `bazzite-keys`,
+These devices don't read `constants.nix` directly. Run the `bc250-keys`,
 `keenetic-keys`, and `hetzner-keys` targets of `./utils/deploy-all.py`. The
 combined `keys` command also deploys the separate GitHub key list. See the
 [deployment guide](deployment.md#public-ssh-keys) for setup and status. For

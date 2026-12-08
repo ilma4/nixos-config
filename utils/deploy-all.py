@@ -28,7 +28,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_SOURCE = None
 GITHUB_KEY_JOB = "github-keys"
-KEY_JOBS = ("bazzite-keys", "keenetic-keys", "hetzner-keys", GITHUB_KEY_JOB)
+KEY_JOBS = ("bc250-keys", "keenetic-keys", "hetzner-keys", GITHUB_KEY_JOB)
 EXTRAS = (*KEY_JOBS, "tailscale", "recovery")
 GITHUB_HOST = "github.com"
 GITHUB_LOGIN = "ilma4"
@@ -39,7 +39,7 @@ GITHUB_KEY_ENDPOINTS = {
 }
 LOCAL = "local:" + socket.gethostname()
 HOSTS = (LOCAL, "nas", "quicksilver")
-BAZZITE = "ilma4@bazzite"
+BC250 = "ilma4@bc250"
 KEENETIC = "admin@192.168.1.1"
 RECOVERY_PARTITION = "/dev/nvme0n1p3"
 HETZNER = "u478838@u478838.your-storagebox.de"
@@ -695,15 +695,15 @@ def deploy_recovery(revision):
     with tempfile.TemporaryDirectory(prefix="i4-recovery-") as tmp:
         iso = build_iso(Path(tmp), revision)
         check_revision(revision)
-        receiver = (ROOT / "utils" / "deploy-recovery-bazzite.sh").read_text()
+        receiver = (ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
         with iso.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
             stream.seek(0)
             size = os.fstat(stream.fileno()).st_size
             command = shlex.join(("sudo", "-n", "bash", "-c", receiver,
-                                  "deploy-recovery-bazzite", digest, str(size)))
-            run(*STRICT_SSH, "--", BAZZITE, command, stdin=stream)
-        return f"{BAZZITE}:{RECOVERY_PARTITION} (SHA-256 {digest})"
+                                  "deploy-recovery-bc250", digest, str(size)))
+            run(*STRICT_SSH, "--", BC250, command, stdin=stream)
+        return f"{BC250}:{RECOVERY_PARTITION} (SHA-256 {digest})"
 
 
 @dataclass(frozen=True)
@@ -719,7 +719,7 @@ def key_target(name):
             return override, None
         return KEENETIC, "2222"
     return {
-        "bazzite-keys": (BAZZITE, None),
+        "bc250-keys": (BC250, None),
         "hetzner-keys": (HETZNER, "23"),
     }[name]
 
@@ -739,7 +739,7 @@ def extra_job(name, revision):
                              f"{flake}#nixosConfigurations.troubleshooting.config.system.nixos.release")
         if not re.fullmatch(r"\d{2}\.\d{2}", release):
             raise DeployError(f"Unexpected NixOS release: {release!r}")
-        desired.update(release=release, destination=f"{BAZZITE}:{RECOVERY_PARTITION}")
+        desired.update(release=release, destination=f"{BC250}:{RECOVERY_PARTITION}")
         return Job(name, desired, lambda: deploy_recovery(revision))
     target, port = key_target(name)
     desired["destination"] = f"{target}:{port}" if name == "keenetic-keys" and port else target
@@ -933,10 +933,10 @@ def live_status(job, entry):
                        detached=not sys.stdin.isatty(), env=terraform_environment())
         return ("pending", "Terraform plan has changes") if result.returncode == 2 else ("deployed", "")
 
-    receiver = (ROOT / "utils" / "deploy-recovery-bazzite.sh").read_text()
+    receiver = (ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
     command = shlex.join(("sudo", "-n", "unshare", "--mount", "--propagation", "private",
-                          "bash", "-c", receiver, "status-recovery-bazzite"))
-    version, boot, keys = probe(*PROBE_SSH, "--", BAZZITE, command, timeout=60).stdout.split("\n", 2)
+                          "bash", "-c", receiver, "status-recovery-bc250"))
+    version, boot, keys = probe(*PROBE_SSH, "--", BC250, command, timeout=60).stdout.split("\n", 2)
     release = re.match(r"\d{2}\.\d{2}(?=\.|$)", version)
     if not release or boot not in ("match", "mismatch"):
         raise DeployError("unexpected recovery partition status")

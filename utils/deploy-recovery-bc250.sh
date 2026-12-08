@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Executed as root on Bazzite; the ISO arrives on stdin.
+# Executed as root on BC250; the ISO arrives on stdin.
 device=/dev/nvme0n1p3
 partuuid=37c76309-0c7b-412c-85d8-40c5010661c3
 esp=/boot
@@ -149,8 +149,8 @@ main() {
     echo "Verified $device and installed the matching $entry."
 }
 
-if [[ $0 == status-recovery-bazzite ]]; then
+if [[ $0 == status-recovery-bc250 ]]; then
     read_status
-elif [[ $0 == deploy-recovery-bazzite || ${BASH_SOURCE[0]:-} == "$0" ]]; then
+elif [[ $0 == deploy-recovery-bc250 || ${BASH_SOURCE[0]:-} == "$0" ]]; then
     main "$@"
 fi

@@ -23,7 +23,7 @@ _deploy-all.py() {
   local -a yes_targets=(
     'hosts:check and deploy pending host updates'
     'keys:deploy SSH keys to all key targets'
-    'bazzite-keys:deploy SSH keys to Bazzite'
+    'bc250-keys:deploy SSH keys to BC250'
     'keenetic-keys:deploy SSH keys to Keenetic'
     'hetzner-keys:deploy SSH keys to Hetzner'
     'github-keys:register SSH authentication and signing keys on GitHub'
@@ -56,7 +56,7 @@ _deploy-all.py() {
     ''|status) specs+=('(--yes)--refresh[probe live targets and update the status cache]') ;;
   esac
   case $target in
-    ''|hosts|keys|bazzite-keys|keenetic-keys|hetzner-keys|github-keys)
+    ''|hosts|keys|bc250-keys|keenetic-keys|hetzner-keys|github-keys)
       specs+=('(--refresh)--yes[skip host plan prompts; key removals still require approval]') ;;
   esac
 
@@ -71,7 +71,7 @@ _deploy-all.py() {
         "${status_target[@]}"
         "${yes_targets[@]}"
         'tailscale:apply the Tailscale Terraform configuration'
-        'recovery:build and deploy the Bazzite recovery ISO'
+        'recovery:build and deploy the BC250 recovery ISO'
       )
     fi
     _describe 'deployment target' targets
