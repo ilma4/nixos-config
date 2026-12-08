@@ -752,8 +752,9 @@ def bc250_bundle():
 def bc250_request(action, scope, receiver, payload):
     python = ("/usr/bin/python", "-I", "-c", receiver, action, scope)
     command = shlex.join(("sudo", "-n", *python) if scope == "system" else python)
-    result = probe(*PROBE_SSH, "--", BC250, command, input=payload,
-                   timeout=180 if action == "apply" else 20)
+    # The system receiver may need to download and unpack the Rust toolchain.
+    timeout = (600 if scope == "system" else 180) if action == "apply" else 20
+    result = probe(*PROBE_SSH, "--", BC250, command, input=payload, timeout=timeout)
     return json.loads(result.stdout)
 
 

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import shutil
 import stat
 import subprocess
@@ -19,6 +20,9 @@ BUILDS = {
 }
 SYSTEM_STATE = "var/lib/i4-deploy/bc250"
 HOME_STATE = ".local/state/bc250-deploy"
+BUILDER = "ilma4"
+RUSTUP = "/usr/bin/rustup"
+RUST_TOOLCHAIN = "1.100.1"
 
 
 def sha256(data):
@@ -100,7 +104,7 @@ def plan_builds(root, sources):
         output, flags = BUILDS[name]
         binary = destination(root, output)
         stamp = destination(root, f"{SYSTEM_STATE}/{name}.sha256")
-        key = sha256(repr(flags).encode() + b"\0" + data)
+        key = sha256(repr((RUST_TOOLCHAIN, flags)).encode() + b"\0" + data)
         current = read_current(binary, 0o755)
         if current is None or read_current(stamp, 0o644) != build_stamp(key, current):
             pending.append((name, data, flags, binary, stamp, key))
@@ -112,12 +116,37 @@ def build_stamp(key, binary):
 
 
 def compile_helpers(stage, builds):
+    if not builds:
+        return {}
+    builder = pwd.getpwnam(BUILDER)
+    home = Path(builder.pw_dir)
+    rustup_home = home / HOME_STATE / "rustup"
+    env = {"HOME": str(home), "USER": BUILDER, "LOGNAME": BUILDER,
+           "RUSTUP_HOME": str(rustup_home), "PATH": "/usr/bin"}
+    stage.chmod(0o755)
+    output = stage / "output"
+    output.mkdir(mode=0o700)
+    os.chown(output, builder.pw_uid, builder.pw_gid)
+    build_user = dict(user=builder.pw_uid, group=builder.pw_gid, extra_groups=[],
+                      env=env, cwd=stage, check=True)
+    try:
+        subprocess.run([RUSTUP, "toolchain", "install", RUST_TOOLCHAIN, "--profile", "minimal",
+                        "--no-update", "--no-self-update"],
+                       **build_user, stdout=sys.stderr)
+    except FileNotFoundError as error:
+        raise ValueError(f"{RUSTUP} is missing; install the CachyOS rustup package") from error
     result = {}
     for name, source, flags, binary, stamp, key in builds:
-        (stage / name).write_bytes(source)
-        subprocess.run(["/usr/bin/rustc", *flags, "-D", "warnings", "-o", binary.name, name],
-                       cwd=stage, check=True, stdout=sys.stderr)
-        data = (stage / binary.name).read_bytes()
+        source_path = stage / name
+        source_path.write_bytes(source)
+        source_path.chmod(0o644)
+        artifact = output / binary.name
+        subprocess.run([RUSTUP, "run", RUST_TOOLCHAIN, "rustc", *flags,
+                        "-D", "warnings", "-o", str(artifact), name],
+                       **build_user, stdout=sys.stderr)
+        # Read under the builder's uid too: the output directory is user-writable.
+        data = subprocess.run(["/usr/bin/cat", "--", str(artifact)],
+                              **build_user, stdout=subprocess.PIPE).stdout
         for path, value in ((binary, (data, 0o755)), (stamp, (build_stamp(key, data), 0o644))):
             if changed(path, value):
                 result[path] = value
@@ -201,7 +230,7 @@ def main():
     if "ID=cachyos" not in Path("/etc/os-release").read_text().splitlines():
         raise ValueError("refusing to manage a host that is not running CachyOS")
     home = Path.home()
-    if not system and home != Path("/home/ilma4"):
+    if not system and home != Path("/home") / BUILDER:
         raise ValueError(f"unexpected BC250 home: {home}")
     root = Path("/") if system else home
     request = json.load(sys.stdin)

@@ -40,17 +40,23 @@ Nix on either end, doesn't push, and doesn't install a deployment daemon.
   deployment script, not duplicated in `home/`. SSH keys and Codex
   credentials are not included.
 - [`sources/`](sources/) includes the two local Rust helpers. Deploy builds
-  them with `/usr/bin/rustc` when their source or installed artifact differs,
-  including on the first deploy to establish a build stamp. The snapshot of
-  `bc250-sleep` is from [superkeka/bc250-sleep at
+  them when the source, build settings, or installed artifact differs,
+  including on the first deploy to establish a build stamp. Before compiling,
+  [the receiver](receive.py) runs `/usr/bin/rustup` as `ilma4` to install
+  the pinned, minimal toolchain into `~/.local/state/bc250-deploy/rustup/`
+  if needed. It compiles as `ilma4` without changing the login user's
+  default toolchain, then installs the built helpers as root.
+  The snapshot of `bc250-sleep` is from [superkeka/bc250-sleep at
   `9f1b0d2`](https://github.com/superkeka/bc250-sleep/tree/9f1b0d2d48b0498d4e3406b0ec409189f09ac78c)
   with this machine's configuration. Kernel modules and other build outputs
   aren't checked in.
 
 ## Applying and restoring
 
-BC250 needs working SSH, noninteractive sudo, its existing CachyOS packages
-and mirrorlists, and native Rust and a linker when a helper needs rebuilding.
+BC250 needs working SSH, noninteractive sudo, and its existing CachyOS packages
+and mirrorlists. Rebuilding the helpers requires the `rustup` package and a
+native linker; downloading a toolchain for the first time requires access to
+`static.rust-lang.org`.
 This is not a bare-metal installer: the mount UUIDs, NIC, swapfile, and
 monitor settings are for this machine. The boot-guard units assume the
 existing guarded boot entry and initrd. The Codex review hook still expects
