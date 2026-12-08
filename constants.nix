@@ -5,9 +5,6 @@ in {
   # private key is stored in the SSH key comment (e.g. "msi-modern GitHub TPM2").
   # How to add a new key: docs/new-main-ssh-key.md
   main-pub-keys = [
-    # quicksilver secretive 'main-key'
-    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBC53cFbtJbKNxzktt68EAli91ithRY2IvgunmYPpe6RXDLLzRs4iFjJKnZqrCBxwC54rrXKto8JqWokFISYvmgU= ilya.malakhov4@gmail.com"
-
     # Bitwarden 'main-key'
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFdYWQA91YiviGcsXEVUf4/dbAU2So1AAa1qU6ZFlx7A"
 
@@ -15,9 +12,6 @@ in {
     "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBL4EoXWJenESigTmlsiCIn61fwYYWhacbGAz90vicEVPMsvNejXHqWyEHiyqI7TF8tArAQBRGSMmg2KBjzaK7rg= ilma4@msi-modern TPM2"
   ];
   github-pub-keys = [
-    # quicksilver secretive 'github-key'
-    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBIpJ1f6e1rMESqF6VyzQa1NYAVFgKXV5Kx8sJbr91T5uVMo0CErJfmuYMYwENxEIXhMlqXLyqGIcN6MUl03qKzk= ilya.malakhov4@gmail.com"
-
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM/LF/1Qn7CPiHRcfdo532DOb22vG66YGhYHF9x1Fph7"
 
     # msi-modern dedicated GitHub TPM2 key (non-exportable private key)
