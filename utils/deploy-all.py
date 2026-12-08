@@ -1088,12 +1088,48 @@ def refresh_job(path, cache, job):
     return record_observation(path, cache, job, state, detail)
 
 
+def status_row(name, last, check):
+    detail = f"checked {check['checked_at']}"
+    if check["detail"]:
+        detail += f" — {check['detail']}"
+    return f"{name:24} {check['state']:30} {last}  {detail}"
+
+
+def refresh_worker(plan, path, revision, name):
+    last = "never recorded"
+    print(f"Checking {name}…", flush=True)
+    try:
+        cache = load_cache(path)
+        last = cache.get(name, {}).get("deployed_at", last)
+        job = target_job(name, revision)
+        check = refresh_job(path, cache, job)
+        row = status_row(name, last, check)
+        failed = check["state"] == "unknown"
+    except COMMAND_ERRORS as error:
+        row = f"{name:24} unknown ({error}); last success: {last}"
+        failed = True
+    print(row, flush=True)
+    result_file(plan, name).write_text(row)
+    return int(failed)
+
+
 def show_status(path, cache, *, refresh=False):
     revision = parent_revision()
     print(f"Live status (last success dates from {path})" if refresh
           else f"Cached status (not a live check): {path}", flush=True)
     if jj("diff", "--summary", "--color", "never"):
         print("Working copy is dirty: Nix hosts and the recovery release use @-; other inputs use this checkout.")
+    if refresh:
+        deps = {name: [] for name in (*HOSTS, *EXTRAS)}
+        with tempfile.TemporaryDirectory(prefix="i4-status-") as tmp:
+            plan = Path(tmp) / "plan.json"
+            states = run_workers(plan, path, revision, deps, [], operation="refresh")
+            cache.update(load_cache(path))
+            print("\nLive status summary:")
+            for name in deps:
+                result = result_file(plan, name)
+                print(result.read_text() if result.exists() else f"{name:24} unknown (worker produced no result)")
+            return int(any(state != "completed" for state in states.values()))
     failed = False
     for name in (*HOSTS, *EXTRAS):
         entry = cache.get(name, {})
@@ -1104,12 +1140,9 @@ def show_status(path, cache, *, refresh=False):
             print(f"{name:24} unknown ({error}); last success: {last}", flush=True)
             failed = True
             continue
-        check = refresh_job(path, cache, job) if refresh else matching_observation(job, entry)
+        check = matching_observation(job, entry)
         if check:
-            detail = f"checked {check['checked_at']}"
-            if check["detail"]:
-                detail += f" — {check['detail']}"
-            print(f"{name:24} {check['state']:30} {last}  {detail}", flush=True)
+            print(status_row(name, last, check), flush=True)
             failed |= check["state"] == "unknown"
             continue
         if "inputs" not in entry:
@@ -1261,11 +1294,7 @@ def execute_plan(jobs, revision, path, cache, summary, directory):
         # Route/ACL changes must precede NAS advertisement (infra/tailscale/README.md).
         deps[nas].append("tailscale")
     plan = directory / "plan.json"
-    plan.write_text(json.dumps(dict(root=str(ROOT), source=str(WORKSPACE_SOURCE or ""),
-                                    revision=revision, cache=str(path), specs=specs)))
-    commands = {name: [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(plan), name]
-                for name in deps}
-    states = multiplex(commands, deps, summary)
+    states = run_workers(plan, path, revision, deps, summary, operation="deploy", specs=specs)
     cache.update(load_cache(path))
     for name, state in states.items():
         detail = result_file(plan, name)
@@ -1278,6 +1307,14 @@ def result_file(plan, name):
     return plan.parent / (name.replace("/", "-") + ".result")
 
 
+def run_workers(plan, path, revision, deps, history, *, operation, specs=None):
+    plan.write_text(json.dumps(dict(root=str(ROOT), source=str(WORKSPACE_SOURCE or ""),
+                                    revision=revision, cache=str(path), operation=operation, specs=specs)))
+    commands = {name: [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(plan), name]
+                for name in deps}
+    return multiplex(commands, deps, history)
+
+
 def worker(plan, name):
     global ROOT, WORKSPACE_SOURCE
     data = json.loads(plan.read_text())
@@ -1285,6 +1322,10 @@ def worker(plan, name):
     WORKSPACE_SOURCE = Path(data["source"]) if data["source"] else None
     revision = data["revision"]
     path = Path(data["cache"])
+    if data["operation"] == "refresh":
+        return refresh_worker(plan, path, revision, name)
+    if data["operation"] != "deploy":
+        raise DeployError("Unknown worker operation")
     try:
         if name == PUSH:
             detail = publish(revision)

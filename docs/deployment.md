@@ -69,6 +69,10 @@ including how many keys were added, removed, or kept.
 
 ### Watching a rollout
 
+Both deployments and `status --refresh` open the dashboard. Refresh checks
+all targets in parallel without deploying, then prints a summary in target
+order. Plain `status` still prints cached results without opening the dashboard.
+
 The dashboard opens on **Overview** with a timeline and a status tab on the
 right for each job. Use arrow keys to select a job, Page Up/Down to scroll
 its recent output, and type directly into its terminal to answer a prompt.
