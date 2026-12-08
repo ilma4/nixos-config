@@ -13,7 +13,7 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-for governor in cyan-skillfish-governor-smu.service cyan-skillfish-governor-tt.service; do
+for governor in cyan-skillfish-governor-smu.service cyan-skillfish-governor.service; do
     if systemctl is-active --quiet "$governor"; then
         restart_governors+=("$governor")
         systemctl stop "$governor"

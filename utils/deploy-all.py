@@ -770,12 +770,18 @@ def deploy_bc250(receiver, payloads):
 
 def live_bc250():
     receiver, payloads = bc250_bundle()
-    drift = [path for scope, payload in payloads.items()
-             for path in bc250_request("check", scope, receiver, payload)["drift"]]
+    checks = [bc250_request("check", scope, receiver, payload) for scope, payload in payloads.items()]
+    drift = [path for check in checks for path in check["drift"]]
+    inactive = [unit for check in checks for unit in check.get("inactive", [])]
+    pending = []
     if drift:
         preview = ", ".join(drift[:4])
         more = f", and {len(drift) - 4} more" if len(drift) > 4 else ""
-        return "pending", f"{len(drift)} file(s) differ: {preview}{more}"
+        pending.append(f"{len(drift)} file(s) differ: {preview}{more}")
+    if inactive:
+        pending.append("inactive: " + ", ".join(inactive))
+    if pending:
+        return "pending", "; ".join(pending)
     return "deployed", "managed files match"
 
 

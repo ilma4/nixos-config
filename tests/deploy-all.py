@@ -258,6 +258,13 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(shlex.split(home.args[-1])[-2:], ["apply", "home"])
         files = json.loads(system.kwargs["input"])["files"]
         self.assertEqual(files["etc/systemd/zram-generator.conf"], {"link": "/dev/null"})
+        units = "etc/systemd/system"
+        governor = "cyan-skillfish-governor.service"
+        self.assertEqual(files[f"{units}/default.target.wants/{governor}"],
+                         {"link": f"/usr/lib/systemd/system/{governor}"})
+        drop_in = files[f"{units}/{governor}.d/local.conf"]
+        self.assertIn(b"Conflicts=cyan-skillfish-governor-smu.service",
+                      deploy.base64.b64decode(drop_in["data"]))
         self.assertIn(b"[bc250-cachyos]", deploy.base64.b64decode(files["etc/pacman.conf"]["data"]))
         home_files = json.loads(home.kwargs["input"])["files"]
         self.assertEqual(home_files[".config/sway/status.sh"]["mode"], 0o755)
@@ -280,6 +287,14 @@ class DeploymentTest(unittest.TestCase):
             ))
         self.assertEqual([call.args[:2] for call in request.call_args_list],
                          [("check", "system"), ("check", "home")])
+
+    def test_bc250_inactive_governor_is_pending_without_file_drift(self):
+        with patch.object(deploy, "bc250_request", side_effect=(
+            {"drift": [], "inactive": ["cyan-skillfish-governor.service"]}, {"drift": []},
+        )):
+            self.assertEqual(deploy.live_bc250(), (
+                "pending", "inactive: cyan-skillfish-governor.service",
+            ))
 
     def test_all_declined_or_noninteractive_never_pushes(self):
         for interactive in (True, False):
@@ -997,6 +1012,42 @@ class BC250ReceiverTest(unittest.TestCase):
         self.assertEqual(json.loads((backup / "paths.json").read_text()), [str(path) for path in changes])
         self.assertTrue(unmanaged.exists())
         self.assertEqual(self.receiver.payload_files(self.root, "home", files), {})
+
+    def test_system_apply_starts_managed_tt_after_reload_even_without_file_changes(self):
+        r = self.receiver
+        files = {r.TT_ENABLEMENT: {"link": r.TT_VENDOR_UNIT}}
+        self.assertFalse(r.manages_tt_governor("home", files))
+        with patch.object(r.subprocess, "run", side_effect=[
+            subprocess.CompletedProcess([], 0),
+            subprocess.CompletedProcess([], 3),
+            subprocess.CompletedProcess([], 0),
+        ]) as run:
+            r.apply(self.root, "system", {}, [], start_tt=r.manages_tt_governor("system", files))
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            [r.SYSTEMCTL, "daemon-reload"],
+            [r.SYSTEMCTL, "is-active", "--quiet", r.TT_GOVERNOR],
+            [r.SYSTEMCTL, "start", r.TT_GOVERNOR],
+        ])
+
+    def test_system_apply_does_not_start_running_tt(self):
+        r = self.receiver
+        with patch.object(r.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            r.apply(self.root, "system", {}, [], start_tt=True)
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            [r.SYSTEMCTL, "daemon-reload"],
+            [r.SYSTEMCTL, "is-active", "--quiet", r.TT_GOVERNOR],
+        ])
+
+    def test_unmanaged_tt_is_neither_checked_nor_started(self):
+        r = self.receiver
+        start_tt = r.manages_tt_governor("system", {})
+        with patch.object(r.subprocess, "run") as run:
+            self.assertEqual(r.inactive_services(start_tt), [])
+            run.assert_not_called()
+            r.apply(self.root, "system", {}, [], start_tt=start_tt)
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            [r.SYSTEMCTL, "daemon-reload"],
+        ])
 
     def test_refuses_unsafe_destinations(self):
         entry = {"mode": 0o644, "data": "eA=="}

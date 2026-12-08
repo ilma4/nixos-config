@@ -23,6 +23,10 @@ HOME_STATE = ".local/state/bc250-deploy"
 BUILDER = "ilma4"
 RUSTUP = "/usr/bin/rustup"
 RUST_TOOLCHAIN = "1.100.1"
+TT_GOVERNOR = "cyan-skillfish-governor.service"
+TT_ENABLEMENT = f"etc/systemd/system/default.target.wants/{TT_GOVERNOR}"
+TT_VENDOR_UNIT = f"/usr/lib/systemd/system/{TT_GOVERNOR}"
+SYSTEMCTL = "/usr/bin/systemctl"
 
 
 def sha256(data):
@@ -192,7 +196,21 @@ def install_order(path):
     return 0
 
 
-def apply(root, scope, changes, builds):
+def manages_tt_governor(scope, files):
+    return scope == "system" and files.get(TT_ENABLEMENT) == {"link": TT_VENDOR_UNIT}
+
+
+def inactive_services(start_tt):
+    if not start_tt:
+        return []
+    result = subprocess.run([SYSTEMCTL, "is-active", "--quiet", TT_GOVERNOR], stdout=sys.stderr)
+    if result.returncode in (3, 4):  # Inactive or unknown unit.
+        return [TT_GOVERNOR]
+    result.check_returncode()
+    return []
+
+
+def apply(root, scope, changes, builds, *, start_tt=False):
     system = scope == "system"
     state = destination(root, (SYSTEM_STATE if system else HOME_STATE) + "/backup").parent
     if system and Path("/var/lib/pacman/db.lck").exists():
@@ -210,11 +228,13 @@ def apply(root, scope, changes, builds):
             replace(path, changes[path])
         runtime = Path(f"/run/user/{os.getuid()}")
         if system or (runtime / "bus").exists():
-            command = ["/usr/bin/systemctl"]
+            command = [SYSTEMCTL]
             if not system:
                 os.environ.setdefault("XDG_RUNTIME_DIR", str(runtime))
                 command.append("--user")
             subprocess.run([*command, "daemon-reload"], check=True, stdout=sys.stderr)
+        if system and inactive_services(start_tt):
+            subprocess.run([SYSTEMCTL, "start", TT_GOVERNOR], check=True, stdout=sys.stderr)
     except (OSError, subprocess.CalledProcessError) as error:
         raise ValueError(f"{error}; backup: {backup}") from error
     return {"updated": len(changes), "backup": str(backup) if backup else None}
@@ -236,10 +256,14 @@ def main():
     request = json.load(sys.stdin)
     changes = payload_files(root, scope, request["files"])
     builds = plan_builds(root, request["sources"]) if system else []
+    start_tt = manages_tt_governor(scope, request["files"])
     if action == "check":
-        result = {"drift": [str(path) for path in changes] + [str(build[3]) for build in builds]}
+        result = {
+            "drift": [str(path) for path in changes] + [str(build[3]) for build in builds],
+            "inactive": inactive_services(start_tt),
+        }
     else:
-        result = apply(root, scope, changes, builds)
+        result = apply(root, scope, changes, builds, start_tt=start_tt)
     print(json.dumps(result))
 
 

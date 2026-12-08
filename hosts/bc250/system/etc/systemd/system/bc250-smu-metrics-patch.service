@@ -3,7 +3,7 @@
 Description=BC-250 volatile SMU eight-core telemetry patch (BIOS P3.00)
 Documentation=https://github.com/rw-r-r-0644/bc250-smu-unlock
 After=local-fs.target bc250-8core-unlock.service
-Before=cyan-skillfish-governor-smu.service cyan-skillfish-governor-tt.service display-manager.service
+Before=cyan-skillfish-governor-smu.service cyan-skillfish-governor.service display-manager.service
 ConditionPathExists=/sys/bus/pci/devices/0000:00:00.0/config
 
 [Service]

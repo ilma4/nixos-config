@@ -13,7 +13,7 @@ BC250_SPARE_CPUS="8 9 10 11"
 
 # Services that talk to the graphics card or to the SMU. They are stopped only when the GPU driver has to
 # come off the card for a sleep (when gfxcsb cannot be used on the running kernel), and started after it.
-BC250_STOP_UNITS="cyan-skillfish-governor-smu.service bc250-cu-live-manager.service bc250-smu-oc.service coolercontrold.service"
+BC250_STOP_UNITS="cyan-skillfish-governor.service cyan-skillfish-governor-smu.service bc250-cu-live-manager.service bc250-smu-oc.service coolercontrold.service"
 BC250_STOP_USER_UNITS=""
 
 # System services restarted after every wake-up, when they are enabled: ones that redo what a sleep undoes

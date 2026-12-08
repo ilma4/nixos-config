@@ -10,7 +10,8 @@ from the repository with:
 The usual clean Jujutsu revision requirement applies (or use
 `bc250 --revision REVSET`). BC250 is also in the default and `hosts` plans.
 `status --refresh` compares the installed files, modes, links, and built
-helpers with the selected checkout. The explicit BC250 command doesn't need
+helpers with the selected checkout and checks whether the TT governor is
+running. The explicit BC250 command doesn't need
 Nix on either end, doesn't push, and doesn't install a deployment daemon.
 
 ## What is managed
@@ -28,11 +29,12 @@ Nix on either end, doesn't push, and doesn't install a deployment daemon.
   `cgroup_disable=memory`, `psi=0`, zswap and `mitigations=off` as found;
   the last setting disables CPU vulnerability mitigations.
 - [`system/etc/systemd/system/`](system/etc/systemd/system/) includes local
-  units, overrides, and their existing enablement links and masks. Units
+  units, overrides, enablement links, and masks. Units
   that were disabled (including CPU unlock and the memory audit timer) were
-  saved without enabling them. The old governor TT drop-in is present on the
-  host, but the vendor unit it was written for is gone, so its stale
-  enablement link is not managed.
+  saved without enabling them. The TT GPU governor is enabled at boot via
+  `default.target.wants/cyan-skillfish-governor.service`, the unit provided by
+  the installed `cyan-skillfish-governor-tt` package. Its local override
+  conflicts with the SMU governor; do not enable both.
 - [`home/`](home/) maps to `/home/ilma4`: Sway, Steam autostart, the bar and
   monitor profile, Fish login, foot, audio settings, user units, local
   game launchers and utility scripts, and yay review integration. The
@@ -66,6 +68,16 @@ the machine's existing Codex login when a review is needed.
 Don't deploy while running pacman. The receiver checks the OS, backs up
 changed destinations before replacing them, and refreshes the system and
 running user systemd managers without starting or restarting services.
+The TT governor is the exception: deploy starts it after reloading systemd
+only if it isn't already running. On an existing
+installation with the obsolete TT unit name, remove its dangling link and old
+drop-in once:
+
+```sh
+ssh ilma4@bc250 sudo rm -f /etc/systemd/system/default.target.wants/cyan-skillfish-governor-tt.service /etc/systemd/system/cyan-skillfish-governor-tt.service.d/local.conf
+ssh ilma4@bc250 sudo systemctl daemon-reload
+```
+
 Backups are reported under `/var/lib/i4-deploy/bc250/` and
 `~/.local/state/bc250-deploy/`. Each contains previous files or symlinks
 plus `paths.json`; a path without a saved copy was newly installed. Restore
