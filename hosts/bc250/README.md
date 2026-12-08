@@ -34,9 +34,10 @@ Nix on either end, doesn't push, and doesn't install a deployment daemon.
   host, but the vendor unit it was written for is gone, so its stale
   enablement link is not managed.
 - [`home/`](home/) maps to `/home/ilma4`: Sway, Steam autostart, the bar and
-  monitor profile, Fish login, foot, audio settings, user units and yay
-  review integration. The monitor profile is unpacked from the
-  [shared XZ archive](../msi-modern/Dell_U2725QE_DisplayP3_v2.icm.xz) by the
+  monitor profile, Fish login, foot, audio settings, user units, local
+  game launchers and utility scripts, and yay review integration. The
+  Codex launcher symlink stays with its installer. The monitor profile is
+  unpacked from the [shared XZ archive](../msi-modern/Dell_U2725QE_DisplayP3_v2.icm.xz) by the
   deployment script, not duplicated in `home/`. SSH keys and Codex
   credentials are not included.
 - [`sources/`](sources/) includes the two local Rust helpers. Deploy builds

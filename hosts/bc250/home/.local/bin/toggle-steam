@@ -1,0 +1,32 @@
+#!/bin/sh
+# Toggle Steam's web helper, not the Steam client itself.
+set -eu
+
+helper="$HOME/.local/share/Steam/steamrt64/steamwebhelper"
+if [ ! -f "$helper" ]; then
+    helper="$HOME/.local/share/Steam/ubuntu12_64/steamwebhelper"
+fi
+if [ ! -f "$helper" ]; then
+    printf '%s\n' 'toggle-steam: Steam web helper not found.' >&2
+    exit 1
+fi
+
+# Check the owner's execute bit, not effective access.
+case $(stat -c '%A' -- "$helper") in
+    ???[xs]*)
+        uid=$(id -u)
+        chmod u-x -- "$helper"
+        pkill -u "$uid" -x steamwebhelper || {
+            status=$?
+            if [ "$status" -ne 1 ]; then
+                printf '%s\n' 'toggle-steam: Launches blocked, but pkill failed.' >&2
+                exit "$status"
+            fi
+        }
+        printf '%s\n' 'Steam web helper disabled.'
+        ;;
+    *)
+        chmod u+x -- "$helper"
+        printf '%s\n' 'Steam web helper enabled. Restart Steam if its UI does not return.'
+        ;;
+esac

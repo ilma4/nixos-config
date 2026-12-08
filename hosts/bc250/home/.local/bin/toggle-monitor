@@ -1,0 +1,12 @@
+#!/bin/sh
+# Usage: toggle-monitor [monitor index or name] [USB-C input]
+# Defaults to the first monitor and USB-C 1; use usbc2 if needed.
+set -eu
+
+if command -v monitor-input >/dev/null 2>&1; then
+    monitor_input=$(command -v monitor-input)
+else
+    monitor_input="$HOME/.cargo/bin/monitor-input"
+fi
+
+exec "$monitor_input" "${1:-0}=${2:-usbc1}"

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+port="$HOME/bloodborne/bbport"
+export BB_GAME_DIR="$HOME/bloodborne/game"
+# Launch the existing build; its libraries are found relative to the executable.
+export BB_PREBUILT=1
+export BB_PROBE="$port/out/bb-probe"
+export BB_NET_MODULE="$port/out/gpu/libbbnet20.so"
+exec bash "$port/run.sh" "$@"
