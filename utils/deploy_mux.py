@@ -311,24 +311,56 @@ def overview_tiles(panes, deps, history, now):
         yield name, state, STATE_STYLE[state][0], detail
 
 
-def draw_tiles(canvas, panes, deps, history, now, offset, y, x, height, width, styles, spinner, targets):
-    tiles = list(overview_tiles(panes, deps, history, now))
+def target_groups(names, groups):
+    """Keep first-seen group and member order; ungrouped targets stay standalone."""
+    grouped = {}
+    for name in names:
+        group, label = groups.get(name, (None, name))
+        grouped.setdefault((group, None if group else name), []).append((name, label))
+    for (group, _), members in grouped.items():
+        yield group, members
+
+
+def draw_tiles(canvas, panes, deps, history, now, offset, y, x, height, width, styles, spinner, targets, groups):
+    details = {name: (state, label, detail) for name, state, label, detail in overview_tiles(panes, deps, history, now)}
+    tiles = []
+    for group, members in target_groups(details, groups):
+        # A small terminal can show up to height - 2 members per group frame.
+        limit = height - 2
+        tiles.extend((group, members[i:i + limit]) for i in range(0, len(members), limit))
+    tile_height = max(4, max((len(members) + 2 for _, members in tiles), default=0))
     inner_width = width - 2
     columns = max(1, min(4, (inner_width + 1) // 23))
-    capacity = (height // 4) * columns
+    capacity = (height // tile_height) * columns
     pages = max(1, (len(tiles) + capacity - 1) // capacity)
     page = min(offset // capacity, pages - 1)
     offset = page * capacity
     title = f"Overview  {page + 1}/{pages}" if pages > 1 else "Overview"
     canvas.frame(y - 1, x - 1, height + 2, width + 2, title, styles["running"])
     tile_width = (inner_width + 1) // columns - 1
-    for index, (name, state, label, detail) in enumerate(tiles[offset:offset + capacity]):
+    for index, (group, members) in enumerate(tiles[offset:offset + capacity]):
         row, col = divmod(index, columns)
-        top, left = y + row * 4, x + 1 + col * (tile_width + 1)
+        top, left = y + row * tile_height, x + 1 + col * (tile_width + 1)
+        if group:
+            canvas.frame(top, left, tile_height, tile_width, abbreviate(group, tile_width - 5), styles["running"])
+            name_width = min(max(len(label) for _, label in members), tile_width // 2)
+            for line, (name, member) in enumerate(members, start=1):
+                state, label, detail = details[name]
+                marker = spinner if state == "running" else STATE_STYLE[state][1]
+                preview = clean_line(detail.split("\n", 1)[0])
+                text = f"{marker} {abbreviate(member, name_width):{name_width}} {label}"
+                if preview:
+                    text += f" — {preview}"
+                canvas.put(top + line, left + 1, abbreviate(text, tile_width - 2), tile_width - 2, styles[state])
+                if name in panes:
+                    targets.append(ClickTarget(top + line, left + 1, 1, tile_width - 2, name))
+            continue
+        name, _ = members[0]
+        state, label, detail = details[name]
         if name in panes:
-            targets.append(ClickTarget(top, left, 4, tile_width, name))
+            targets.append(ClickTarget(top, left, tile_height, tile_width, name))
         marker = spinner if state == "running" else STATE_STYLE[state][1]
-        canvas.frame(top, left, 4, tile_width, abbreviate(name, tile_width - 5), styles[state])
+        canvas.frame(top, left, tile_height, tile_width, abbreviate(name, tile_width - 5), styles[state])
         canvas.put(top + 1, left + 2, f"{marker} {label}", tile_width - 3, styles[state])
         preview = abbreviate(clean_line(detail.split("\n", 1)[0]), tile_width - 3)
         canvas.put(top + 2, left + 2, preview, tile_width - 3)
@@ -379,7 +411,8 @@ def sidebar_width(names, width):
     return min(max(17, max(map(len, names)) + 6), width // 3)
 
 
-def draw(screen, names, panes, deps, history, selected, finished, offset, styles, now):
+def draw(screen, names, panes, deps, history, selected, finished, offset, styles, now, groups=None):
+    groups = groups or {}
     height, width = screen.getmaxyx()
     screen.erase()
     canvas = Canvas(screen)
@@ -406,14 +439,24 @@ def draw(screen, names, panes, deps, history, selected, finished, offset, styles
     canvas.put(0, len(title) + 1 + filled, remainder, width - len(title) - 1 - filled)
 
     canvas.frame(1, 0, height - 2, sidebar, "Jobs", styles["running"])
-    first = max(0, selected - panel_height + 1)
-    for row, name in enumerate(names[first:first + panel_height], start=first):
+    tabs = [("Overview", "Overview", False)]
+    for group, members in target_groups(names[1:], groups):
+        if group:
+            tabs.append((None, group, False))
+        tabs.extend((name, label, bool(group)) for name, label in members)
+    selected_row = next(i for i, (name, _, _) in enumerate(tabs) if name == names[selected])
+    first = max(0, selected_row - panel_height + 1)
+    for row, (name, label, grouped) in enumerate(tabs[first:first + panel_height], start=first):
+        top = 2 + row - first
+        if name is None:
+            canvas.put(top, 2, abbreviate(label, sidebar - 3), sidebar - 3, curses.A_BOLD)
+            continue
         pane = panes.get(name)
         state = pane.label(now)[0] if pane else "running"
         marker = (spinner if state == "running" else STATE_STYLE[state][1]) if pane else "#"
-        nav = f"{'>' if row == selected else ' '} {marker} {abbreviate(name, sidebar - 6)}"
-        attr = styles[state] | (curses.A_REVERSE if row == selected else 0)
-        top = 2 + row - first
+        prefix = f"{'>' if row == selected_row else ' '} {' ' if grouped else ''}{marker} "
+        nav = prefix + abbreviate(label, sidebar - 2 - len(prefix))
+        attr = styles[state] | (curses.A_REVERSE if row == selected_row else 0)
         canvas.put(top, 1, nav.ljust(sidebar - 2), sidebar - 2, attr)
         targets.append(ClickTarget(top, 1, 1, sidebar - 2, name))
 
@@ -421,11 +464,13 @@ def draw(screen, names, panes, deps, history, selected, finished, offset, styles
     if pane := panes.get(name):
         state, label = pane.label(now)
         marker = spinner if state == "running" else STATE_STYLE[state][1]
-        canvas.frame(1, x - 1, height - 2, log_width + 2, f"{marker} {label} | {name}", styles[state])
+        group, member = groups.get(name, (None, name))
+        title = f"{group} / {member}" if group else name
+        canvas.frame(1, x - 1, height - 2, log_width + 2, f"{marker} {label} | {title}", styles[state])
         step, offset = draw_log(canvas, pane, offset, 2, x, panel_height, log_width, targets, styles["auth"])
     else:
         step, offset = draw_tiles(canvas, panes, deps, history, now, offset, 2, x,
-                                  panel_height, log_width, styles, spinner, targets)
+                                  panel_height, log_width, styles, spinner, targets, groups)
     action = ""
     if finished:
         help_text = "Finished — Enter/q exit | ↑/↓ or j/k tabs | PgUp/Dn scroll"
@@ -446,9 +491,9 @@ def draw(screen, names, panes, deps, history, selected, finished, offset, styles
     return (panel_height, log_width), step, offset, targets
 
 
-def dashboard(screen, commands, deps, history):
+def dashboard(screen, commands, deps, history, groups):
     panes = {name: Pane(command) for name, command in commands.items()}
-    names = ["Overview", *panes]
+    names = ["Overview", *(name for _, members in target_groups(panes, groups) for name, _ in members)]
     selected = offset = 0
     size = (24, 80)
     if screen:
@@ -512,7 +557,7 @@ def dashboard(screen, commands, deps, history):
                         break
                     continue
                 new_size, step, offset, targets = draw(screen, names, panes, deps, history, selected, done,
-                                                       offset, styles, time.monotonic())
+                                                       offset, styles, time.monotonic(), groups)
                 if new_size and new_size != size:
                     size = new_size
                     for pane in panes.values():
@@ -573,7 +618,7 @@ def dashboard(screen, commands, deps, history):
     return {name: pane.state for name, pane in panes.items()}
 
 
-def multiplex(commands, deps, history):
+def multiplex(commands, deps, history, *, groups=None):
     def interrupt(signum, frame):
         raise KeyboardInterrupt
 
@@ -583,5 +628,5 @@ def multiplex(commands, deps, history):
         for sig in (signal.SIGHUP, signal.SIGTERM):
             cleanup.callback(signal.signal, sig, signal.signal(sig, interrupt))
         if sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
-            return curses.wrapper(dashboard, commands, deps, history)
-        return dashboard(None, commands, deps, history)
+            return curses.wrapper(dashboard, commands, deps, history, groups or {})
+        return dashboard(None, commands, deps, history, groups or {})

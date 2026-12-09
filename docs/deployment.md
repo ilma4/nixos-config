@@ -77,8 +77,11 @@ deploying. Plain `status` prints cached results without opening the dashboard.
 Both status summaries use the same colors on a terminal. Set `NO_COLOR=1`
 to disable colors.
 
-The dashboard opens on **Overview** with a live tile for each job and tabs
-on the left. The progress bar counts finished jobs; running jobs show a
+The dashboard opens on **Overview** with live tiles and job tabs on the left.
+Related jobs share an Overview tile and a sidebar heading (for example,
+BC250 configuration, keys and recovery). Status and deployment summaries use
+the same groups. Each job still runs and reports its own result.
+The progress bar counts finished jobs; running jobs show a
 spinner and elapsed time. Green means success, red means failed, orange
 means unavailable (for example, an SSH connection failed), cyan means
 running, and yellow means a live check found changes to deploy. Terminals

@@ -42,7 +42,7 @@ class DeploymentTest(unittest.TestCase):
         self.cache_file = self.home / "status.json"
         # Run worker entry points in this interpreter so deployment commands
         # remain mocked. The dashboard integration tests use real subprocesses.
-        def inline_workers(commands, deps, history):
+        def inline_workers(commands, deps, history, *, groups):
             states = {}
             while len(states) != len(commands):
                 for name, cmd in commands.items():
@@ -829,6 +829,7 @@ class DeploymentTest(unittest.TestCase):
         ):
             self.assertEqual(deploy.show_status(self.cache_file, cache, refresh=True), 1)
             rows = stdout.getvalue().split("Live status summary:\n", 1)[1]
+            self.assertRegex(rows, r"bc250:\n  config +[^\n]*\n  recovery +[^\n]*\nquicksilver ")
             for code, state in (("32", "deployed"), ("33", "pending"), ("38;5;208", "unavailable"), ("31", "unknown")):
                 self.assertIn(f"\x1b[{code}m{state}", rows)
             saved = deploy.load_cache(self.cache_file)

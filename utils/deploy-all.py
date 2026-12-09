@@ -27,7 +27,7 @@ import time
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from deploy_mux import TAILSCALE_AUTH, WORKER_PENDING, WORKER_UNAVAILABLE, color_state, multiplex
+from deploy_mux import TAILSCALE_AUTH, WORKER_PENDING, WORKER_UNAVAILABLE, color_state, multiplex, target_groups
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +46,11 @@ LOCAL = "local:" + socket.gethostname()
 BC250_JOB = "bc250"
 NIX_HOSTS = (LOCAL, "nas", "quicksilver")
 HOSTS = (*NIX_HOSTS, BC250_JOB)
+TARGET_GROUPS = {
+    BC250_JOB: ("bc250", "config"),
+    "bc250-keys": ("bc250", "keys"),
+    "recovery": ("bc250", "recovery"),
+}
 BC250 = "ilma4@bc250"
 KEENETIC = "admin@192.168.1.1"
 RECOVERY_PARTITION = "/dev/nvme0n1p3"
@@ -1189,6 +1194,14 @@ def status_row(name, last, state, detail="", *, checked_at=None, reason=""):
     return f"{name:24} {label} {last}" + (f"  {detail}" if detail else "")
 
 
+def summary_targets(names):
+    for group, members in target_groups(names, TARGET_GROUPS):
+        if group:
+            print(f"{group}:", flush=True)
+        for name, label in members:
+            yield name, f"  {label}" if group else label
+
+
 def refresh_worker(plan, path, revision, name):
     last = "never recorded"
     print(f"Checking {name}…", flush=True)
@@ -1234,22 +1247,23 @@ def show_status(path, cache, *, refresh=False):
     if refresh:
         checks = check_targets((*HOSTS, *EXTRAS), revision, path, cache)
         print("\nLive status summary:")
-        for name, check in checks.items():
-            print(status_row(name, check["last"], check["state"], check["detail"], checked_at=check.get("checked_at")))
+        for name, label in summary_targets(checks):
+            check = checks[name]
+            print(status_row(label, check["last"], check["state"], check["detail"], checked_at=check.get("checked_at")))
         return int(any(check["state"] in STATUS_ERRORS for check in checks.values()))
     failed = False
-    for name in (*HOSTS, *EXTRAS):
+    for name, label in summary_targets((*HOSTS, *EXTRAS)):
         entry = cache.get(name, {})
         last = entry.get("deployed_at", "never recorded")
         try:
             job = target_job(name, revision)
         except COMMAND_ERRORS as error:
-            print(status_row(name, last, "unknown", str(error)), flush=True)
+            print(status_row(label, last, "unknown", str(error)), flush=True)
             failed = True
             continue
         check = matching_observation(job, entry)
         if check:
-            print(status_row(name, last, check["state"], check["detail"], checked_at=check["checked_at"]), flush=True)
+            print(status_row(label, last, check["state"], check["detail"], checked_at=check["checked_at"]), flush=True)
             failed |= check["state"] in STATUS_ERRORS
             continue
         reason = ""
@@ -1262,7 +1276,7 @@ def show_status(path, cache, *, refresh=False):
         detail = entry.get("detail", "")
         if "observation" in entry:
             detail = " — ".join(filter(None, (detail, "latest check used different inputs")))
-        print(status_row(name, last, state, detail, reason=reason))
+        print(status_row(label, last, state, detail, reason=reason))
     return int(failed)
 
 
@@ -1327,9 +1341,11 @@ def deploy(selection, path, cache, *, yes=False):
         raise
     finally:
         print("\nDeployment summary:", flush=True)
-        for name, state, detail in summary:
+        results = {name: (state, detail) for name, state, detail in summary}
+        for name, label in summary_targets(results):
+            state, detail = results[name]
             lines = str(detail).splitlines() if detail else []
-            print(f"  {name:24} {color_state(state, state)}" + (f" — {lines[0]}" if lines else ""), flush=True)
+            print(f"{label:24} {color_state(state, state)}" + (f" — {lines[0]}" if lines else ""), flush=True)
             for line in lines[1:]:
                 print(f"  {'':24}   {line}", flush=True)
         if not summary:
@@ -1424,7 +1440,7 @@ def run_workers(plan, path, revision, deps, history, *, operation, specs=None):
                                     revision=revision, cache=str(path), operation=operation, specs=specs)))
     commands = {name: [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(plan), name]
                 for name in deps}
-    return multiplex(commands, deps, history)
+    return multiplex(commands, deps, history, groups=TARGET_GROUPS)
 
 
 def worker(plan, name):
