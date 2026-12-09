@@ -31,6 +31,12 @@ def driver(commands, deps):
     return [sys.executable, "-c", DRIVER, json.dumps([commands, deps])]
 
 
+def click(master, y, x):
+    # xterm SGR reports use one-based coordinates.
+    point = f"{x + 1};{y + 1}"
+    os.write(master, f"\x1b[<0;{point}M\x1b[<0;{point}m".encode())
+
+
 class DashboardTest(unittest.TestCase):
     def test_parallel_prerequisites_and_failure_isolation(self):
         # A sequential scheduler deadlocks at the rendezvous.
@@ -78,8 +84,9 @@ else: sys.exit(1)
 
             panes["local"].state, panes["local"].started = "running", 1
             panes["quicksilver"].state = "unavailable"
-            _, step, offset = draw(0)
+            _, step, offset, targets = draw(0)
             self.assertEqual((step, offset), (2, 0))
+            self.assertEqual([target.tab for target in targets if target.x > 1], ["local", "nas"])
             self.assertTrue(any("1/3 finished" in args[2] for args, _ in view.put.call_args_list))
             # First column is navigation; the tiles are framed further right.
             view.put.assert_any_call(2, 1, "> # Overview   ", 15, styles["running"] | deploy_mux.curses.A_REVERSE)
@@ -97,8 +104,9 @@ else: sys.exit(1)
                                 for args, _ in view.put.call_args_list))
 
             view.reset_mock()
-            _, _, offset = draw(step)
+            _, _, offset, targets = draw(step)
             self.assertEqual(offset, step)
+            self.assertEqual([target.tab for target in targets if target.x > 1], ["quicksilver"])
             self.assertTrue(any("Unavailable" in args[2] and args[-1] == styles["unavailable"]
                                 for args, _ in view.put.call_args_list))
 
@@ -196,7 +204,7 @@ else:
         wait_for(b"Tailscale login")
         self.assertFalse(opened.exists())
         os.write(master, b"\rj")
-        wait_for(b"Enter: open login in browser")
+        wait_for(b"open login")
         self.assertFalse(opened.exists())
         os.write(master, b"\r")
         wait_for(b"Finished")
@@ -215,8 +223,60 @@ assert input() == ''
         master, _, wait_for = self.start_dashboard("github-keys", [sys.executable, "-c", worker], env=env)
         wait_for(b"GitHub login")
         os.write(master, b"j")
-        wait_for(b"Enter: open login in browser")
+        wait_for(b"open login")
         os.write(master, b"\r")
+        wait_for(b"Finished")
+        self.assertFalse(opened.exists())
+        os.write(master, b"\r")
+        wait_for(b'{"github-keys": "completed"}')
+
+    def test_mouse_opens_a_job_tile_then_its_wrapped_login_link(self):
+        worker = """
+import sys, time
+from pathlib import Path
+print('# To authenticate, visit: ' + sys.argv[1], flush=True)
+for _ in range(250):
+    if Path(sys.argv[2]).exists():
+        break
+    time.sleep(.02)
+else:
+    sys.exit(1)
+"""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        opened, env = self.fake_opener(directory)
+        url = "https://login.tailscale.com/a/" + "a" * 75
+        master, transcript, wait_for = self.start_dashboard(
+            "quicksilver", [sys.executable, "-c", worker, url, str(opened)], env=env
+        )
+        wait_for(b"Tailscale login")
+        click(master, 3, 22)  # First Overview tile.
+        wait_for(b"open login")
+        click(master, 2, 2)   # Overview in the sidebar.
+        transcript.clear()
+        wait_for(b"Overview")
+        click(master, 3, 22)
+        wait_for(b"open login")
+        self.assertFalse(opened.exists())
+        # Click the continuation of the URL on the following log row.
+        click(master, 3, 24)
+        wait_for(b"Finished")
+        self.assertEqual(opened.read_text(), url)
+        os.write(master, b"\r")
+        wait_for(b'{"quicksilver": "completed"}')
+
+    def test_mouse_click_github_login_lets_gh_open_browser(self):
+        worker = """
+print('! First copy your one-time code: TEST-CODE')
+print('Press Enter to open https://github.com/login/device in your browser... ', end='', flush=True)
+assert input() == ''
+"""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        opened, env = self.fake_opener(directory)
+        master, _, wait_for = self.start_dashboard("github-keys", [sys.executable, "-c", worker], env=env)
+        wait_for(b"GitHub login")
+        click(master, 3, 5)  # GitHub keys in the sidebar.
+        wait_for(b"open login")
+        click(master, 3, 43)  # The URL in gh's own prompt.
         wait_for(b"Finished")
         self.assertFalse(opened.exists())
         os.write(master, b"\r")

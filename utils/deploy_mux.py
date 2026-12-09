@@ -4,8 +4,10 @@ import codecs
 from collections import deque
 from contextlib import ExitStack, suppress
 import curses
+from dataclasses import dataclass
 import errno
 import fcntl
+from itertools import chain
 import os
 import re
 import selectors
@@ -48,12 +50,32 @@ TAILSCALE_AUTH = re.compile(r"Tailscale SSH requires an additional check|"
 TAILSCALE_LOGIN_URL = re.compile(
     r"\s*#?\s*To authenticate, visit:[ \t]*(https://login\.tailscale\.com/\S+)[ \t]*"
 )
-GITHUB_AUTH = re.compile(r"Press Enter to open https://github\.com/login/\S+ in your browser", re.I)
+GITHUB_AUTH = re.compile(r"Press Enter to open (https://github\.com/login/\S+) in your browser", re.I)
 GITHUB_LOGIN_URL = re.compile(
     r"\s*Open this URL to continue in your web browser:[ \t]*(https://github\.com/login/\S+)[ \t]*"
 )
 ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 ENTER = ("\n", "\r", curses.KEY_ENTER)
+MOUSE_CLICK = curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED
+
+
+@dataclass(frozen=True)
+class ClickTarget:
+    y: int
+    x: int
+    height: int
+    width: int
+    tab: str | None = None  # No tab means activate the selected job's login.
+
+    def contains(self, y, x):
+        return self.y <= y < self.y + self.height and self.x <= x < self.x + self.width
+
+
+def clicked_target(targets):
+    with suppress(curses.error):
+        _, x, y, _, buttons = curses.getmouse()
+        if buttons & MOUSE_CLICK:
+            return next((target for target in targets if target.contains(y, x)), None)
 
 
 def worker_state(returncode):
@@ -204,6 +226,17 @@ class Pane:
         except OSError:
             self.browser_failed = True
 
+    def activate_login(self):
+        if self.fd is None:
+            return
+        if self.auth_url:
+            self.open_auth_url()
+        elif self.browser_auth == "github-auth":
+            # gh is waiting for Enter before it opens its authentication URL.
+            os.write(self.fd, b"\r")
+            self.attention = False
+            self.clear_browser_prompt()
+
     def close(self):
         if self.fd is not None:
             if self.proc.stdout:
@@ -218,12 +251,17 @@ def clean_line(line):
     return "".join(c for c in ESCAPE.sub("", line).expandtabs(4) if c.isprintable())
 
 
+def char_width(char):
+    if unicodedata.combining(char):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+
+
 def clip(line, width):
     if line.isascii():
         return line[:width]
     for i, char in enumerate(line):
-        if not unicodedata.combining(char):
-            width -= 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+        width -= char_width(char)
         if width < 0:
             return line[:i]
     return line
@@ -273,7 +311,7 @@ def overview_tiles(panes, deps, history, now):
         yield name, state, STATE_STYLE[state][0], detail
 
 
-def draw_tiles(canvas, panes, deps, history, now, offset, y, x, height, width, styles, spinner):
+def draw_tiles(canvas, panes, deps, history, now, offset, y, x, height, width, styles, spinner, targets):
     tiles = list(overview_tiles(panes, deps, history, now))
     inner_width = width - 2
     columns = max(1, min(4, (inner_width + 1) // 23))
@@ -287,6 +325,8 @@ def draw_tiles(canvas, panes, deps, history, now, offset, y, x, height, width, s
     for index, (name, state, label, detail) in enumerate(tiles[offset:offset + capacity]):
         row, col = divmod(index, columns)
         top, left = y + row * 4, x + 1 + col * (tile_width + 1)
+        if name in panes:
+            targets.append(ClickTarget(top, left, 4, tile_width, name))
         marker = spinner if state == "running" else STATE_STYLE[state][1]
         canvas.frame(top, left, 4, tile_width, abbreviate(name, tile_width - 5), styles[state])
         canvas.put(top + 1, left + 2, f"{marker} {label}", tile_width - 3, styles[state])
@@ -297,16 +337,41 @@ def draw_tiles(canvas, panes, deps, history, now, offset, y, x, height, width, s
     return capacity, offset
 
 
-def draw_log(canvas, pane, offset, y, x, height, width):
-    # The trailing partial line can be a prompt.
-    wrapped = list(reversed(textwrap.wrap(clean_line(pane.tail), width)))
-    for line in reversed(pane.lines):
+def wrap_log_line(line, width, auth_url, gh_prompt):
+    line = clean_line(line)
+    if not auth_url and gh_prompt and (match := GITHUB_AUTH.search(line)):
+        auth_url = match[1]
+    start = line.find(auth_url) if auth_url else -1
+    end = start + len(auth_url) if start >= 0 else -1
+    cursor = 0
+    for segment in textwrap.wrap(line, width) or [""]:
+        if start < 0:
+            yield segment, 0, 0
+            continue
+        # textwrap drops whitespace at the edges but preserves the text.
+        index = line.find(segment, cursor)
+        cursor = index + len(segment)
+        yield segment, max(0, start - index), max(0, end - index)
+
+
+def draw_log(canvas, pane, offset, y, x, height, width, targets, link_style):
+    auth_url = pane.auth_url if pane.fd is not None else None
+    gh_prompt = pane.fd is not None and pane.browser_auth == "github-auth"
+    wrapped = []
+    # Include the trailing partial line, which can be a live login prompt.
+    for line in chain((pane.tail,) if pane.tail else (), reversed(pane.lines)):
         if len(wrapped) >= offset + height:
             break
-        wrapped.extend(reversed(textwrap.wrap(clean_line(line), width) or [""]))
+        wrapped.extend(reversed(list(wrap_log_line(line, width, auth_url, gh_prompt))))
     offset = min(offset, max(0, len(wrapped) - height))
-    for row, line in enumerate(reversed(wrapped[offset:offset + height])):
+    for row, (line, start, end) in enumerate(reversed(wrapped[offset:offset + height])):
         canvas.put(y + row, x, line, width)
+        link = clip(line, width)[start:end]
+        if link:
+            left = x + sum(map(char_width, line[:start]))
+            cells = sum(map(char_width, link))
+            canvas.put(y + row, left, link, cells, link_style | curses.A_UNDERLINE)
+            targets.append(ClickTarget(y + row, left, 1, cells))
     return height, offset
 
 
@@ -318,11 +383,12 @@ def draw(screen, names, panes, deps, history, selected, finished, offset, styles
     height, width = screen.getmaxyx()
     screen.erase()
     canvas = Canvas(screen)
+    targets = []
     if height < MIN_HEIGHT or width < MIN_WIDTH:
         hint = "Finished — Enter to exit" if finished else "Resize terminal | Ctrl-C cancel"
         canvas.put(0, 0, hint, width, curses.A_BOLD)
         screen.refresh()
-        return None, 1, offset
+        return None, 1, offset, targets
 
     sidebar = sidebar_width(names, width)
     panel_height, log_width = height - 4, width - sidebar - 3
@@ -347,28 +413,37 @@ def draw(screen, names, panes, deps, history, selected, finished, offset, styles
         marker = (spinner if state == "running" else STATE_STYLE[state][1]) if pane else "#"
         nav = f"{'>' if row == selected else ' '} {marker} {abbreviate(name, sidebar - 6)}"
         attr = styles[state] | (curses.A_REVERSE if row == selected else 0)
-        canvas.put(2 + row - first, 1, nav.ljust(sidebar - 2), sidebar - 2, attr)
+        top = 2 + row - first
+        canvas.put(top, 1, nav.ljust(sidebar - 2), sidebar - 2, attr)
+        targets.append(ClickTarget(top, 1, 1, sidebar - 2, name))
 
     name = names[selected]
     if pane := panes.get(name):
         state, label = pane.label(now)
         marker = spinner if state == "running" else STATE_STYLE[state][1]
         canvas.frame(1, x - 1, height - 2, log_width + 2, f"{marker} {label} | {name}", styles[state])
-        step, offset = draw_log(canvas, pane, offset, 2, x, panel_height, log_width)
+        step, offset = draw_log(canvas, pane, offset, 2, x, panel_height, log_width, targets, styles["auth"])
     else:
         step, offset = draw_tiles(canvas, panes, deps, history, now, offset, 2, x,
-                                  panel_height, log_width, styles, spinner)
+                                  panel_height, log_width, styles, spinner, targets)
+    action = ""
     if finished:
         help_text = "Finished — Enter/q exit | ↑/↓ or j/k tabs | PgUp/Dn scroll"
     elif pane and pane.fd is not None and pane.browser_failed and pane.auth_url:
-        help_text = "Couldn't open browser — copy the URL or press Enter to retry"
+        action = "Click or Enter to retry"
+        help_text = f"{action} | Browser didn't open; copy the URL"
     elif pane and pane.fd is not None and (pane.auth_url or pane.browser_auth == "github-auth"):
-        help_text = "Enter: open login in browser | ↑/↓ or j/k tabs | Ctrl-C cancel"
+        action = "Click or Enter: open login"
+        help_text = f"{action} | ↑/↓ or j/k tabs | Ctrl-C cancel"
+    elif pane is None:
+        help_text = "Click a tile or tab | ↑/↓ or j/k tabs | PgUp/Dn scroll | Ctrl-C cancel"
     else:
         help_text = "↑/↓ or j/k tabs | PgUp/Dn scroll | Type to reply | Ctrl-C cancel"
     canvas.put(height - 1, 0, help_text.ljust(width - 1), width - 1, curses.A_REVERSE)
+    if action:
+        targets.append(ClickTarget(height - 1, 0, 1, len(action)))
     screen.refresh()
-    return (panel_height, log_width), step, offset
+    return (panel_height, log_width), step, offset, targets
 
 
 def dashboard(screen, commands, deps, history):
@@ -382,6 +457,8 @@ def dashboard(screen, commands, deps, history):
         screen.keypad(True)
         with suppress(curses.error):
             curses.curs_set(0)
+        with suppress(curses.error):
+            curses.mousemask(MOUSE_CLICK)
         height, width = screen.getmaxyx()
         if height >= MIN_HEIGHT and width >= MIN_WIDTH:
             size = (height - 4, width - sidebar_width(names, width) - 3)
@@ -434,8 +511,8 @@ def dashboard(screen, commands, deps, history):
                     if done:
                         break
                     continue
-                new_size, step, offset = draw(screen, names, panes, deps, history, selected, done,
-                                              offset, styles, time.monotonic())
+                new_size, step, offset, targets = draw(screen, names, panes, deps, history, selected, done,
+                                                       offset, styles, time.monotonic())
                 if new_size and new_size != size:
                     size = new_size
                     for pane in panes.values():
@@ -450,7 +527,14 @@ def dashboard(screen, commands, deps, history):
                 pane = panes.get(names[selected])
                 # Don't steal letters from passwords or other detected text prompts.
                 typing = pane and pane.fd is not None and (not pane.echo or (pane.attention and not pane.browser_auth))
-                if key in (curses.KEY_UP, curses.KEY_LEFT, curses.KEY_DOWN, curses.KEY_RIGHT) or (
+                if key == curses.KEY_MOUSE:
+                    if target := clicked_target(targets):
+                        if target.tab is None and pane:
+                            pane.activate_login()
+                        elif target.tab is not None and target.tab != names[selected]:
+                            selected = names.index(target.tab)
+                            offset = 0
+                elif key in (curses.KEY_UP, curses.KEY_LEFT, curses.KEY_DOWN, curses.KEY_RIGHT) or (
                     key in ("j", "k") and not typing
                 ):
                     direction = -1 if key in (curses.KEY_UP, curses.KEY_LEFT, "k") else 1
@@ -462,8 +546,8 @@ def dashboard(screen, commands, deps, history):
                 elif done and (key in ENTER or key == "q"):
                     break
                 elif pane and pane.fd is not None:
-                    if key in ENTER and (pane.auth_url or pane.browser_auth == "auth"):
-                        pane.open_auth_url()
+                    if key in ENTER and pane.browser_auth:
+                        pane.activate_login()
                         continue
                     chars = {curses.KEY_BACKSPACE: "\x7f", curses.KEY_ENTER: "\r",
                              curses.KEY_DC: "\x1b[3~"}.get(key, key)
@@ -471,8 +555,6 @@ def dashboard(screen, commands, deps, history):
                         os.write(pane.fd, chars.encode())
                         if chars in ("\n", "\r"):
                             pane.attention = False
-                            if pane.browser_auth == "github-auth":
-                                pane.clear_browser_prompt()
         finally:
             active = [p for p in panes.values() if p.proc and p.state not in FINAL]
             for pane in active:

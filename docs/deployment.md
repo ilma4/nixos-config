@@ -83,9 +83,10 @@ spinner and elapsed time. Green means success, red means failed, orange
 means unavailable (for example, an SSH connection failed), cyan means
 running, and yellow means a live check found changes to deploy. Terminals
 with limited colors may show unavailable in yellow too.
-Use arrow keys or `j`/`k` to select a job, Page Up/Down to browse tiles or
-scroll a job's recent output, and type directly into its terminal to answer
-a prompt. When the selected job is waiting for typed input, `j` and `k` go
+Click an Overview job tile or a sidebar tab to view that job's output.
+You can also use arrow keys or `j`/`k` to select a job, and Page Up/Down to
+browse tiles or scroll the log. Type directly into the job to answer a
+prompt. When the selected job is waiting for typed input, `j` and `k` go
 to the job; the arrow keys still navigate.
 `INPUT?` flags common password, login and confirmation prompts, including
 terminals that turn echo off. This is a hint, not a guarantee: any running
@@ -94,9 +95,10 @@ the rollout; it does not undo changes already made. After completion, press
 Enter to leave the dashboard. Without an interactive terminal, workers run
 in parallel with combined output and no terminal input.
 
-If Quicksilver shows **Tailscale login**, select its tab and press Enter to
-open the sign-in page in your default browser. If the browser doesn't open,
-copy the URL from the job log. The check continues after you sign in.
+If Quicksilver shows **Tailscale login**, select its tab and click the
+underlined URL in the job log or press Enter. If the browser doesn't open,
+copy the URL from the log (hold Shift while selecting in most terminals).
+The check continues after you sign in.
 Without a terminal, the check reports that login is required and tells you
 which command to run before retrying.
 
@@ -183,7 +185,7 @@ The command first reads GitHub's public key lists without a token. It only
 asks for a one-time browser login as `ilma4` when a registration is missing
 or you approve removal of an extra registration. When the dashboard shows
 **GitHub login**, select the `github-keys` tab, note the one-time code in the
-log, and press Enter to open the sign-in page.
+log, and click the underlined URL or press Enter to open the sign-in page.
 
 This requires a version of `gh` whose `auth logout` revokes OAuth tokens (its help
 shows `--no-revoke`). The script requests the key-write scopes only for that
