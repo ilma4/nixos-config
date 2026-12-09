@@ -57,6 +57,7 @@ class DeploymentTest(unittest.TestCase):
 
         self.enterContext(patch.object(deploy, "multiplex", side_effect=inline_workers))
         self.enterContext(patch.object(deploy, "nas_uses_laptop", return_value=False))
+        self.enterContext(patch.object(deploy, "audit_targets", return_value=()))
 
     @unittest.skipUnless(deploy.shutil.which("jj"), "requires Jujutsu")
     def test_revision_workspace_uses_committed_files_and_leaves_dirty_checkout_alone(self):
@@ -779,6 +780,36 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(authorized.call_count, 2)
         registered.assert_called_once_with()
         confirm.assert_not_called()
+
+    def test_inventory_runs_read_only_and_is_listed_in_status_and_deploy_results(self):
+        name = f"{deploy.LOCAL}-zed"
+        with (
+            patch.object(deploy, "audit_targets", return_value=(name,)),
+            patch.object(deploy, "HOSTS", ()),
+            patch.object(deploy, "EXTRAS", ()),
+            patch.object(deploy, "parent_revision", return_value=REVISION),
+            patch.object(deploy, "clean_revision", return_value=REVISION),
+            patch.object(deploy, "jj", return_value=""),
+            patch.object(deploy, "audit_settings", return_value={"home": str(self.home)}),
+            patch.object(deploy, "audit_probe", return_value=json.dumps(
+                [str(self.home), {"Extensions": ["extra-extension"]}]
+            )),
+            patch.object(deploy, "confirm") as confirm,
+            patch.object(deploy, "prepare_publish") as publish,
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+        ):
+            self.assertEqual(deploy.show_status(self.cache_file, {}, refresh=True, audit="zed"), 0)
+            self.assertIn("Extensions: extra-extension", stdout.getvalue().split("Live status summary:")[1])
+            self.assertEqual(deploy.deploy("deploy", self.cache_file, {}), 0)
+            self.assertIn("Extensions: extra-extension", stdout.getvalue().split("Deployment summary:")[1])
+        confirm.assert_not_called()
+        publish.assert_not_called()
+        self.assertNotIn("deployed_at", deploy.load_cache(self.cache_file)[name])
+
+    def test_inventory_does_not_connect_to_disabled_profiles(self):
+        with patch.object(deploy, "audit_settings", return_value=None), patch.object(deploy, "audit_probe") as probe:
+            self.assertEqual(deploy.live_audit("nas-zed", REVISION), ("reported", "zed is not enabled for ilma4"))
+        probe.assert_not_called()
 
     def test_refresh_can_cache_a_target_without_a_deployment_record(self):
         job = deploy.Job("hetzner-keys", {"keys": "desired"}, lambda: None)

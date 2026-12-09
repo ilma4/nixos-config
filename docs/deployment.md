@@ -12,6 +12,7 @@ SSH access used for the previous Bash script:
 ./utils/deploy-all.py bc250    # deploy CachyOS files without a Nix rebuild
 ./utils/deploy-all.py status --refresh --revision main@origin
 ./utils/deploy-all.py github-keys --parent
+./utils/deploy-all.py zed             # list unmanaged Zed extensions and downloads
 ```
 
 Zsh completion for targets, flags, and Jujutsu bookmarks is installed when
@@ -115,6 +116,23 @@ inputs. Otherwise it compares the recorded deployment, if any, with the
 desired inputs. Status compares Nix hosts and the recovery release with `@-`
 by default, and uses the working copy for other inputs.
 It may need locally missing Nix inputs to evaluate the desired recovery release.
+
+### Zed inventory
+
+`zed` runs only the read-only inventory. The same checks run in
+`status --refresh` and the default deployment preflight (not `hosts`).
+They evaluate the selected revision's Home Manager profiles on the
+workstations and NAS, and connect only if Zed is enabled for the deployment
+user. Plain `status` displays the cached report for that revision.
+
+The inventory compares installed extension IDs with the effective
+`auto_install_extensions` settings (including host overrides and filters)
+and Home Manager's Zed extension list. It also lists Zed's own downloaded
+language servers, formatters, other tools, Node/npm runtime and direct npm
+packages. A downloaded copy is reported even if Nix provides its own copy of
+the tool. The scan covers Zed's standard per-user data directory, not project
+dependencies, npm caches, or tool installations elsewhere in the user's PATH.
+Findings are informational: the script does not propose or perform changes.
 
 The cache does not detect drift on its own. Use `status --refresh` to check
 the running Nix host revisions and BC250's managed files, read installed SSH

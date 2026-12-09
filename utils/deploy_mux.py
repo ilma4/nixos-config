@@ -33,6 +33,7 @@ STATE_STYLE = {
     "github-auth": ("GitHub login", "?", 36),
     "completed": ("Success", "+", 32),
     "deployed": ("Up to date", "+", 32),
+    "reported": ("Reported", "+", 32),
     "pending": ("Pending", "~", 33),
     "failed": ("Failed", "x", 31),
     "unknown": ("Unknown", "?", 31),

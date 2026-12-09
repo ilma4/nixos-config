@@ -100,6 +100,13 @@
 in {
   options.i4.zed = {
     enable = lib.mkEnableOption "Zed editor configuration";
+    autoInstallExtensions = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      internal = true;
+      readOnly = true;
+      default = lib.attrNames (lib.filterAttrs (_: enabled: enabled == true) settingsJson.auto_install_extensions);
+      description = "Effective extension allowlist for the deployment inventory.";
+    };
     extraSettings = lib.mkOption {
       type = (pkgs.formats.json {}).type;
       default = {};

@@ -27,7 +27,7 @@ import time
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from deploy_mux import TAILSCALE_AUTH, WORKER_PENDING, WORKER_UNAVAILABLE, color_state, multiplex, target_groups
+from deploy_mux import TAILSCALE_AUTH, WORKER_PENDING, WORKER_UNAVAILABLE, clean_line, color_state, multiplex, target_groups
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +46,8 @@ LOCAL = "local:" + socket.gethostname()
 BC250_JOB = "bc250"
 NIX_HOSTS = (LOCAL, "nas", "quicksilver")
 HOSTS = (*NIX_HOSTS, BC250_JOB)
+AUDIT_APPS = ("zed",)
+AUDIT_HOSTS = ("msi-modern", "quicksilver", "nas")
 TARGET_GROUPS = {
     BC250_JOB: ("bc250", "config"),
     "bc250-keys": ("bc250", "keys"),
@@ -857,7 +859,7 @@ def live_bc250():
 class Job:
     name: str
     desired: dict[str, str]
-    deploy: Callable[..., str | None]
+    deploy: Callable[..., str | None] | None = None  # Inventories are read-only.
     review: Callable[[], dict] | None = None
 
 
@@ -935,7 +937,7 @@ def valid_cache_entry(entry):
         isinstance(check, dict)
         and isinstance(check.get("checked_at"), str)
         and isinstance(check.get("inputs"), dict)
-        and check.get("state") in ("deployed", "pending", *STATUS_ERRORS)
+        and check.get("state") in ("deployed", "pending", "reported", *STATUS_ERRORS)
         and isinstance(check.get("detail"), str)
     )
 
@@ -1023,8 +1025,8 @@ def current_generation():
         return None
 
 
-def quicksilver_revision():
-    command = (*QUICKSILVER_SSH, "-o", "ConnectTimeout=5", REVISION)
+def quicksilver_probe(remote_command):
+    command = (*QUICKSILVER_SSH, "-o", "ConnectTimeout=5", remote_command)
     interactive = sys.stdin.isatty()
     auth_help = "Tailscale SSH login required; run `tailscale ssh malakhov@quicksilver true` interactively and retry."
     # SSH writes its browser challenge to stderr and then waits. Keep stdout
@@ -1061,12 +1063,16 @@ def quicksilver_revision():
                 if time.monotonic() >= deadline:
                     if auth:
                         raise TargetUnavailable(auth_help)
-                    raise DeployError("Quicksilver SSH revision check timed out after 20s")
+                    raise DeployError("Quicksilver SSH check timed out after 20s")
         finally:
             if not finished:
                 # The Tailscale wrapper may have started an SSH proxy too.
                 with suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
+
+
+def quicksilver_revision():
+    return quicksilver_probe(REVISION)
 
 
 def live_host(job, entry):
@@ -1112,12 +1118,94 @@ def storage_sftp(target, port, commands):
                  "-o", "ConnectTimeout=5", "--", target, input=commands)
 
 
+def audit_targets(apps):
+    local = local_output()
+    return tuple(f"{LOCAL if config == local else config}-{app}" for app in apps for config in AUDIT_HOSTS)
+
+
+def local_output():
+    return "quicksilver" if platform.system() == "Darwin" else LOCAL.removeprefix("local:").split(".")[0]
+
+
+def is_audit(name):
+    host, _, app = name.rpartition("-")
+    return app in AUDIT_APPS and (host in AUDIT_HOSTS or host == LOCAL)
+
+
+def deployment_groups():
+    return {
+        **TARGET_GROUPS,
+        **{host: (host, "config") for host in NIX_HOSTS},
+        **{name: tuple(name.rsplit("-", 1)) for name in audit_targets(AUDIT_APPS)},
+    }
+
+
+AUDIT_SETTINGS = """usr:
+let zed = usr.programs.zed-editor or {}; in
+if (usr.i4.zed.enable or false) || (zed.enable or false) then {
+  home = usr.home.homeDirectory;
+  dataHome = usr.xdg.dataHome;
+  extensions = (if usr.i4.zed.enable or false then
+    usr.i4.zed.autoInstallExtensions or (throw "This revision does not expose the Zed extension inventory settings")
+    else [])
+    ++ (if zed.enable or false then (zed.extensions or []) ++
+      builtins.filter (id: zed.userSettings.auto_install_extensions.${id} == true)
+        (builtins.attrNames (zed.userSettings.auto_install_extensions or {}))
+    else []);
+} else null
+"""
+
+
+def audit_settings(config, user, revision):
+    outputs = "darwinConfigurations" if config == "quicksilver" else "nixosConfigurations"
+    with flake_ref(revision) as flake:
+        result = probe("nix", "eval", "--no-update-lock-file", "--json",
+                       f"{flake}&rev={revision}#{outputs}.{config}.config.home-manager.users.{user}",
+                       "--apply", AUDIT_SETTINGS, timeout=60)
+    return json.loads(result.stdout)
+
+
+def audit_probe(host, user, home, app, settings):
+    script = Path(__file__).with_name("deploy_inventory.py").read_text()
+    args = ("-c", script, app, json.dumps(settings))
+    if host == LOCAL:
+        if Path(home).resolve() != Path.home().resolve():
+            raise TargetUnavailable(f"Run this audit as {user} (configured home: {home})")
+        return probe(sys.executable, *args).stdout
+    path = f"{home}/.nix-profile/bin:/etc/profiles/per-user/{user}/bin:/run/current-system/sw/bin:/usr/bin:/bin"
+    command = shlex.join(("env", f"PATH={path}", "python3", *args))
+    if host == "quicksilver":
+        return quicksilver_probe(command)
+    try:
+        return probe(*PROBE_SSH, "--", f"{user}@{host}.local", command).stdout
+    except TargetUnavailable:
+        return probe(*PROBE_SSH, "--", f"{user}@{host}", command).stdout
+
+
+def live_audit(name, revision):
+    host, app = name.rsplit("-", 1)
+    config = local_output() if host == LOCAL else host
+    user = "malakhov" if config == "quicksilver" else "ilma4"
+    settings = audit_settings(config, user, revision)
+    if settings is None:
+        return "reported", f"{app} is not enabled for {user}"
+    root, items = json.loads(audit_probe(host, user, settings["home"], app, settings))
+    count = sum(map(len, items.values()))
+    lines = [f"{category}: {clean_line(item)}" for category, values in items.items() for item in values]
+    detail = f"{count} unmanaged item(s) in {clean_line(root)}" if count else "No unmanaged items found"
+    if lines:
+        print("\n".join(lines), flush=True)
+    return "reported", "\n".join([detail, *lines])
+
+
 def live_status(job, entry):
     name = job.name
     if name == BC250_JOB:
         return live_bc250()
     if name in NIX_HOSTS:
         return live_host(job, entry)
+    if is_audit(name):
+        return live_audit(name, job.desired["revision"])
     if name == GITHUB_KEY_JOB:
         keys = public_keys("github-pub-keys")
         desired = keys.keys()
@@ -1175,6 +1263,8 @@ def live_status(job, entry):
 def target_job(name, revision):
     if name in NIX_HOSTS:
         return Job(name, {"revision": revision}, lambda: deploy_host(name, revision))
+    if is_audit(name):
+        return Job(name, {"revision": revision})
     return extra_job(name, revision)
 
 
@@ -1195,15 +1285,24 @@ def status_row(name, last, state, detail="", *, checked_at=None, reason=""):
 
 
 def summary_targets(names):
-    for group, members in target_groups(names, TARGET_GROUPS):
-        if group:
+    for group, members in target_groups(names, deployment_groups()):
+        # A standalone config doesn't need a redundant heading and child row.
+        if group and members != [(group, "config")]:
             print(f"{group}:", flush=True)
-        for name, label in members:
-            yield name, f"  {label}" if group else label
+            yield from ((name, f"  {label}") for name, label in members)
+        else:
+            yield from ((name, name) for name, _ in members)
+
+
+def print_status(name, last, state, detail="", **kwargs):
+    first, *rest = detail.splitlines() or [""]
+    print(status_row(name, last, state, first, **kwargs), flush=True)
+    for line in rest:
+        print(f"    {line}", flush=True)
 
 
 def refresh_worker(plan, path, revision, name):
-    last = "never recorded"
+    last = "read-only" if is_audit(name) else "never recorded"
     print(f"Checking {name}…", flush=True)
     try:
         cache = load_cache(path)
@@ -1214,7 +1313,7 @@ def refresh_worker(plan, path, revision, name):
         check = {"state": "unavailable" if target_unavailable(error) else "unknown", "detail": str(error)}
     state, detail = check["state"], check["detail"]
     result_file(plan, name).write_text(json.dumps(dict(check, last=last)))
-    print(f"{name}: {detail or state}", flush=True)
+    print(f"{name}: {detail.splitlines()[0] if detail else state}", flush=True)
     return {"unknown": 1, "unavailable": WORKER_UNAVAILABLE, "pending": WORKER_PENDING}.get(state, 0)
 
 
@@ -1227,7 +1326,7 @@ def check_targets(names, revision, path, cache):
         cache.update(load_cache(path))
         for name in deps:
             result = result_file(plan, name)
-            last = cache.get(name, {}).get("deployed_at", "never recorded")
+            last = cache.get(name, {}).get("deployed_at", "read-only" if is_audit(name) else "never recorded")
             if result.exists():
                 check = json.loads(result.read_text())
                 if states[name] not in ("completed", "pending") and check["state"] not in STATUS_ERRORS:
@@ -1238,23 +1337,26 @@ def check_targets(names, revision, path, cache):
     return checks
 
 
-def show_status(path, cache, *, refresh=False):
+def show_status(path, cache, *, refresh=False, audit=None):
     revision = parent_revision()
+    names = audit_targets((audit,) if audit else AUDIT_APPS)
+    if not audit:
+        names = (*HOSTS, *EXTRAS, *names)
     print(f"Live status (last success dates from {path})" if refresh
           else f"Cached status (not a live check): {path}", flush=True)
     if jj("diff", "--summary", "--color", "never"):
         print("Working copy is dirty: Nix hosts and the recovery release use @-; other inputs use this checkout.")
     if refresh:
-        checks = check_targets((*HOSTS, *EXTRAS), revision, path, cache)
+        checks = check_targets(names, revision, path, cache)
         print("\nLive status summary:")
         for name, label in summary_targets(checks):
             check = checks[name]
-            print(status_row(label, check["last"], check["state"], check["detail"], checked_at=check.get("checked_at")))
+            print_status(label, check["last"], check["state"], check["detail"], checked_at=check.get("checked_at"))
         return int(any(check["state"] in STATUS_ERRORS for check in checks.values()))
     failed = False
-    for name, label in summary_targets((*HOSTS, *EXTRAS)):
+    for name, label in summary_targets(names):
         entry = cache.get(name, {})
-        last = entry.get("deployed_at", "never recorded")
+        last = entry.get("deployed_at", "read-only" if is_audit(name) else "never recorded")
         try:
             job = target_job(name, revision)
         except COMMAND_ERRORS as error:
@@ -1263,7 +1365,7 @@ def show_status(path, cache, *, refresh=False):
             continue
         check = matching_observation(job, entry)
         if check:
-            print(status_row(label, last, check["state"], check["detail"], checked_at=check["checked_at"]), flush=True)
+            print_status(label, last, check["state"], check["detail"], checked_at=check["checked_at"])
             failed |= check["state"] in STATUS_ERRORS
             continue
         reason = ""
@@ -1286,6 +1388,9 @@ def deployment_plan(names, revision, path, cache, summary):
     checks = check_targets(names, revision, path, cache)
     for name, check in checks.items():
         state, detail = check["state"], check["detail"]
+        if is_audit(name):
+            summary.append((name, state, detail))
+            continue
         if "inputs" in check and (state == "pending" or (state == "unknown" and name == LOCAL)):
             try:
                 job = target_job(name, revision)
@@ -1311,6 +1416,8 @@ def deployment_plan(names, revision, path, cache, summary):
 def apply_job(name, desired, revision, path, cache, review):
     check_revision(revision)
     current = target_job(name, revision)
+    if current.deploy is None:
+        raise DeployError(f"{name} is read-only")
     if current.desired != desired and name not in NIX_HOSTS:
         raise DeployError("Inputs changed since the plan. Review a new plan before deploying.")
     detail = current.deploy() if review is None else current.deploy(review)
@@ -1355,7 +1462,7 @@ def deploy(selection, path, cache, *, yes=False):
 def deploy_targets(selection, path, cache, yes, summary):
     revision = clean_revision()
     if selection in (None, "deploy", "hosts"):
-        names = HOSTS if selection == "hosts" else (*HOSTS, *EXTRAS)
+        names = HOSTS if selection == "hosts" else (*HOSTS, *EXTRAS, *audit_targets(AUDIT_APPS))
         # Don't start a second switch via SSH when running on that host.
         local_host = LOCAL.removeprefix("local:").split(".")[0]
         names = [name for name in names if name not in NIX_HOSTS or name != local_host]
@@ -1440,7 +1547,7 @@ def run_workers(plan, path, revision, deps, history, *, operation, specs=None):
                                     revision=revision, cache=str(path), operation=operation, specs=specs)))
     commands = {name: [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(plan), name]
                 for name in deps}
-    return multiplex(commands, deps, history, groups=TARGET_GROUPS)
+    return multiplex(commands, deps, history, groups=deployment_groups())
 
 
 def worker(plan, name):
@@ -1479,8 +1586,9 @@ def worker(plan, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", nargs="?", choices=("status", "deploy", "hosts", BC250_JOB, "keys", *EXTRAS),
-                        help="use 'deploy' or omit to check all targets, then approve pending deployments")
+    parser.add_argument("target", nargs="?",
+                        choices=("status", "deploy", "hosts", BC250_JOB, "keys", *EXTRAS, *AUDIT_APPS),
+                        help="use 'deploy' or omit to check all targets; audit commands are read-only")
     parser.add_argument("--refresh", action="store_true", help="probe live targets and update the status cache")
     parser.add_argument("--yes", action="store_true",
                         help="approve the host-only plan; extra keys always require individual approval")
@@ -1509,6 +1617,8 @@ def main():
             with checkout:
                 if selection == "status":
                     return show_status(path, load_cache(path), refresh=args.refresh)
+                if selection in AUDIT_APPS:
+                    return show_status(path, load_cache(path), refresh=True, audit=selection)
                 return deploy(selection, path, load_cache(path), yes=args.yes)
     except COMMAND_ERRORS as error:
         print(error, file=sys.stderr)
