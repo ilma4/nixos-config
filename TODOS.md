@@ -1,3 +1,13 @@
+# more stuff into deploy-all.py
+
+- zed extensions (not covered by config)
+- zed language serveres / formanters
+
+
+- pi extensions
+- maybe some configs
+
+
 # Secure boot on msi-modern
 
 - secure boot
