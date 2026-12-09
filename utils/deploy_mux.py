@@ -15,13 +15,66 @@ import sys
 import termios
 import textwrap
 import time
+import unicodedata
 
 
-FINAL = {"completed", "failed", "blocked"}
+WORKER_PENDING = 10
+WORKER_UNAVAILABLE = 11
+FINAL = {"completed", "pending", "failed", "unavailable", "blocked"}
+MIN_HEIGHT, MIN_WIDTH = 9, 42
+STATE_STYLE = {
+    # Label, marker, and ANSI foreground color. Color is never the only cue.
+    "queued": ("Queued", ".", 37),
+    "running": ("Running", ">", 36),
+    "input": ("INPUT?", "?", 36),
+    "completed": ("Success", "+", 32),
+    "deployed": ("Up to date", "+", 32),
+    "pending": ("Pending", "~", 33),
+    "failed": ("Failed", "x", 31),
+    "unknown": ("Unknown", "?", 31),
+    "unavailable": ("Unavailable", "!", 208),
+    "blocked": ("Blocked", "-", 35),
+    "skipped": ("Skipped", "-", 37),
+    "unrecorded": ("Unrecorded", ".", 37),
+    "interrupted": ("Interrupted", "x", 31),
+}
 PROMPT = re.compile(r"(?:password|passphrase)[^\n]*:\s*$|press (?:enter|return)|one-time code|"
                     r"enter (?:a value|PIN)|confirm user presence|touch your security key|"
                     r"\[[Yy]/[Nn]\]|\?\s*$", re.I | re.M)
 ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def worker_state(returncode):
+    return {0: "completed", WORKER_PENDING: "pending",
+            WORKER_UNAVAILABLE: "unavailable"}.get(returncode, "failed")
+
+
+def color_state(state, label):
+    term = os.environ.get("TERM", "dumb")
+    if not sys.stdout.isatty() or term == "dumb" or os.environ.get("NO_COLOR"):
+        return label
+    color = STATE_STYLE[state][2]
+    if color == 208:
+        color = "38;5;208" if "256color" in term or os.environ.get("COLORTERM") else 33
+    return f"\x1b[{color}m{label}\x1b[0m"
+
+
+def dashboard_colors():
+    colors = {}
+    if not os.environ.get("NO_COLOR") and curses.has_colors():
+        background = curses.COLOR_BLACK
+        try:
+            curses.use_default_colors()
+            background = -1
+        except curses.error:
+            pass
+        for pair, color in enumerate(sorted({style[2] for style in STATE_STYLE.values()}), 1):
+            foreground = (208 if curses.COLORS >= 256 else curses.COLOR_YELLOW) if color == 208 else color - 30
+            with suppress(curses.error):
+                curses.init_pair(pair, foreground, background)
+                colors[color] = curses.color_pair(pair)
+    return {state: colors.get(color, 0) | (curses.A_DIM if color == 37 else curses.A_BOLD)
+            for state, (_, _, color) in STATE_STYLE.items()}
 
 
 def controlling_terminal():
@@ -39,6 +92,22 @@ class Pane:
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.attention = False
         self.echo = True
+        self.started = self.ended = None
+
+    def label(self, now):
+        state = "input" if self.state == "running" and self.attention else self.state
+        label = STATE_STYLE[state][0]
+        if self.started is not None:
+            minutes, seconds = divmod(int((self.ended or now) - self.started), 60)
+            label += f"  {minutes}:{seconds:02}"
+        return state, label
+
+    def preview(self):
+        # Bound work per redraw, especially for jobs with quiet/blank output.
+        for line in (self.tail, *(self.lines[-i] for i in range(1, min(5, len(self.lines)) + 1))):
+            if text := clean_line(line).strip():
+                return text
+        return ""
 
     def start(self, interactive, size):
         if interactive:
@@ -84,59 +153,180 @@ class Pane:
             self.fd = None
 
 
-def draw(screen, names, panes, selected, events, finished, offset):
-    height, width = screen.getmaxyx()
-    sidebar = min(max(map(len, names)) + 13, width // 2)
-    left = max(1, width - sidebar - 1)
-    screen.erase()
+def clean_line(line):
+    line = line.rstrip("\r").rsplit("\r", 1)[-1]
+    return "".join(c for c in ESCAPE.sub("", line).expandtabs(4) if c.isprintable())
 
-    def put(y, x, s, limit, style=0):
-        with suppress(curses.error):
-            screen.addnstr(y, x, s, max(0, limit), style)
 
-    first = max(0, selected - max(0, height - 3))
-    for row, name in enumerate(names[first:first + max(1, height - 1)]):
-        pane = panes.get(name)
-        state = ("INPUT?" if pane.attention and pane.state == "running" else pane.state) if pane else ""
-        put(row, left + 1, f"{name} {state}", sidebar,
-            curses.A_REVERSE if first + row == selected else curses.A_NORMAL)
-    pane = panes.get(names[selected])
-    lines = [*pane.lines, pane.tail] if pane else events
-    available = max(1, height - 2)
-    wrapped = []
-    for line in reversed(lines):
-        clean = "".join(c for c in ESCAPE.sub("", line).expandtabs(4) if c.isprintable())
-        wrapped.extend(reversed(textwrap.wrap(clean, left) or [""]))
-        if len(wrapped) >= offset + available:
+def clip(line, width):
+    if line.isascii():
+        return line[:width]
+    for i, char in enumerate(line):
+        if not unicodedata.combining(char):
+            width -= 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+        if width < 0:
+            return line[:i]
+    return line
+
+
+def abbreviate(line, width):
+    head = clip(line, width)
+    return head if head == line else clip(head, width - 1) + "…"
+
+
+class Canvas:
+    def __init__(self, screen):
+        self.screen = screen
+
+    def put(self, y, x, line, width, style=0):
+        if width > 0:
+            with suppress(curses.error):
+                self.screen.addstr(y, x, clip(line, width), style)
+
+    def frame(self, y, x, height, width, title, style):
+        screen = self.screen
+        screen.hline(y, x + 1, curses.ACS_HLINE, width - 2, style)
+        screen.hline(y + height - 1, x + 1, curses.ACS_HLINE, width - 2, style)
+        screen.vline(y + 1, x, curses.ACS_VLINE, height - 2, style)
+        screen.vline(y + 1, x + width - 1, curses.ACS_VLINE, height - 2, style)
+        screen.addch(y, x, curses.ACS_ULCORNER, style)
+        screen.addch(y, x + width - 1, curses.ACS_URCORNER, style)
+        screen.addch(y + height - 1, x, curses.ACS_LLCORNER, style)
+        screen.addch(y + height - 1, x + width - 1, curses.ACS_LRCORNER, style)
+        self.put(y, x + 2, f" {title} ", width - 3, style)
+
+
+def overview_tiles(panes, deps, history, now):
+    for name, pane in panes.items():
+        state, label = pane.label(now)
+        if state == "input":
+            detail = "Select job to respond"
+        elif state in ("queued", "blocked") and deps[name]:
+            waiting = ", ".join(parent for parent in deps[name] if panes[parent].state != "completed")
+            detail = ("Needs " if state == "blocked" else "Waiting for ") + waiting
+        else:
+            detail = pane.preview() or ("Working…" if state == "running" else "")
+        yield name, state, label, detail
+    for name, state, detail in history:
+        yield name, state, STATE_STYLE[state][0], detail
+
+
+def draw_tiles(canvas, panes, deps, history, now, offset, y, x, height, width, styles, spinner):
+    tiles = list(overview_tiles(panes, deps, history, now))
+    inner_width = width - 2
+    columns = max(1, min(4, (inner_width + 1) // 23))
+    capacity = (height // 4) * columns
+    pages = max(1, (len(tiles) + capacity - 1) // capacity)
+    page = min(offset // capacity, pages - 1)
+    offset = page * capacity
+    title = f"Overview  {page + 1}/{pages}" if pages > 1 else "Overview"
+    canvas.frame(y - 1, x - 1, height + 2, width + 2, title, styles["running"])
+    tile_width = (inner_width + 1) // columns - 1
+    for index, (name, state, label, detail) in enumerate(tiles[offset:offset + capacity]):
+        row, col = divmod(index, columns)
+        top, left = y + row * 4, x + 1 + col * (tile_width + 1)
+        marker = spinner if state == "running" else STATE_STYLE[state][1]
+        canvas.frame(top, left, 4, tile_width, abbreviate(name, tile_width - 5), styles[state])
+        canvas.put(top + 1, left + 2, f"{marker} {label}", tile_width - 3, styles[state])
+        preview = abbreviate(clean_line(detail.split("\n", 1)[0]), tile_width - 3)
+        canvas.put(top + 2, left + 2, preview, tile_width - 3)
+    if not tiles:
+        canvas.put(y, x + 1, "No jobs to run.", width - 1)
+    return capacity, offset
+
+
+def draw_log(canvas, pane, offset, y, x, height, width):
+    # The trailing partial line can be a prompt.
+    wrapped = list(reversed(textwrap.wrap(clean_line(pane.tail), width)))
+    for line in reversed(pane.lines):
+        if len(wrapped) >= offset + height:
             break
-    for row, line in enumerate(reversed(wrapped[offset:offset + available])):
-        put(row, 0, line, left)
-    help_text = "Finished — Enter to exit" if finished else "↑/↓ tab | PgUp/Dn log | type into selected job | Ctrl-C cancel"
-    put(height - 1, 0, help_text, width - 1, curses.A_REVERSE)
+        wrapped.extend(reversed(textwrap.wrap(clean_line(line), width) or [""]))
+    offset = min(offset, max(0, len(wrapped) - height))
+    for row, line in enumerate(reversed(wrapped[offset:offset + height])):
+        canvas.put(y + row, x, line, width)
+    return height, offset
+
+
+def sidebar_width(names, width):
+    return min(max(17, max(map(len, names)) + 6), width // 3)
+
+
+def draw(screen, names, panes, deps, history, selected, finished, offset, styles, now):
+    height, width = screen.getmaxyx()
+    screen.erase()
+    canvas = Canvas(screen)
+    if height < MIN_HEIGHT or width < MIN_WIDTH:
+        hint = "Finished — Enter to exit" if finished else "Resize terminal | Ctrl-C cancel"
+        canvas.put(0, 0, hint, width, curses.A_BOLD)
+        screen.refresh()
+        return None, 1, offset
+
+    sidebar = sidebar_width(names, width)
+    panel_height, log_width = height - 4, width - sidebar - 3
+    x = sidebar + 2
+    spinner = "|/-\\"[int(now * 8) % 4]
+    settled = sum(pane.state in FINAL for pane in panes.values())
+    title = " DEPLOY MONITOR "
+    count = f" {settled}/{len(panes)} finished "
+    bar_width = min(28, width - len(title) - len(count) - 2)
+    filled = bar_width * settled // len(panes) if panes else bar_width
+    canvas.put(0, 0, title, len(title), styles["running"] | curses.A_REVERSE)
+    canvas.put(0, len(title), "[", 1)
+    canvas.put(0, len(title) + 1, "━" * filled, bar_width, styles["completed"])
+    remainder = "┄" * (bar_width - filled) + "]" + count
+    canvas.put(0, len(title) + 1 + filled, remainder, width - len(title) - 1 - filled)
+
+    canvas.frame(1, 0, height - 2, sidebar, "Jobs", styles["running"])
+    first = max(0, selected - panel_height + 1)
+    for row, name in enumerate(names[first:first + panel_height], start=first):
+        pane = panes.get(name)
+        state = pane.label(now)[0] if pane else "running"
+        marker = (spinner if state == "running" else STATE_STYLE[state][1]) if pane else "#"
+        nav = f"{'>' if row == selected else ' '} {marker} {abbreviate(name, sidebar - 6)}"
+        attr = styles[state] | (curses.A_REVERSE if row == selected else 0)
+        canvas.put(2 + row - first, 1, nav.ljust(sidebar - 2), sidebar - 2, attr)
+
+    name = names[selected]
+    if pane := panes.get(name):
+        state, label = pane.label(now)
+        marker = spinner if state == "running" else STATE_STYLE[state][1]
+        canvas.frame(1, x - 1, height - 2, log_width + 2, f"{marker} {label} | {name}", styles[state])
+        step, offset = draw_log(canvas, pane, offset, 2, x, panel_height, log_width)
+    else:
+        step, offset = draw_tiles(canvas, panes, deps, history, now, offset, 2, x,
+                                  panel_height, log_width, styles, spinner)
+    help_text = ("Finished — Enter/q exit | ↑/↓ tabs | PgUp/Dn scroll" if finished else
+                 "↑/↓ tabs | PgUp/Dn scroll | Type to reply | Ctrl-C cancel")
+    canvas.put(height - 1, 0, help_text.ljust(width - 1), width - 1, curses.A_REVERSE)
     screen.refresh()
-    return available, left
+    return (panel_height, log_width), step, offset
 
 
 def dashboard(screen, commands, deps, history):
     panes = {name: Pane(command) for name, command in commands.items()}
     names = ["Overview", *panes]
-    events = [f"{name}: {state} {detail}" for name, state, detail in history]
-    for name in panes:
-        events.append(f"{name}: waiting for {', '.join(deps[name])}" if deps[name] else f"{name}: queued")
     selected = offset = 0
     size = (24, 80)
     if screen:
+        styles = dashboard_colors()
         screen.timeout(40)
         screen.keypad(True)
         with suppress(curses.error):
             curses.curs_set(0)
+        height, width = screen.getmaxyx()
+        if height >= MIN_HEIGHT and width >= MIN_WIDTH:
+            size = (height - 4, width - sidebar_width(names, width) - 3)
 
     def transition(name, state):
-        panes[name].state = state
-        message = f"{time.strftime('%H:%M:%S')}  {name}: {state}"
-        events.append(message)
+        pane = panes[name]
+        pane.state = state
+        if state == "running":
+            pane.started = time.monotonic()
+        else:
+            pane.ended = time.monotonic()
         if not screen:
-            print(message, flush=True)
+            print(f"{time.strftime('%H:%M:%S')}  {name}: {state}", flush=True)
 
     with selectors.DefaultSelector() as selector:
         try:
@@ -144,30 +334,26 @@ def dashboard(screen, commands, deps, history):
                 for name, pane in panes.items():
                     if pane.state == "queued":
                         parents = [panes[key].state for key in deps[name]]
-                        if any(state in {"failed", "blocked"} for state in parents):
+                        if any(state in FINAL and state != "completed" for state in parents):
                             transition(name, "blocked")
                         elif all(state == "completed" for state in parents):
                             pane.start(bool(screen), size)
                             selector.register(pane.fd, selectors.EVENT_READ, name)
                             transition(name, "running")
                     if pane.state == "running" and pane.fd is None and pane.proc.poll() is not None:
-                        transition(name, "completed" if pane.proc.returncode == 0 else "failed")
+                        transition(name, worker_state(pane.proc.returncode))
                     elif screen and pane.fd is not None:
                         # Catch prompts that disable echo but print nothing (or
                         # write to /dev/tty instead of the usual output streams).
                         with suppress(termios.error):
                             echo = bool(termios.tcgetattr(pane.fd)[3] & termios.ECHO)
-                            if pane.echo and not echo and not pane.attention:
+                            if pane.echo and not echo:
                                 pane.attention = True
-                                events.append(f"{name}: terminal echo off; may need input")
                             pane.echo = echo
                 for key, _ in selector.select(0 if screen else 0.05):
                     name = key.data
                     pane = panes[name]
-                    attention = pane.attention
                     data = pane.drain()
-                    if pane.attention and not attention:
-                        events.append(f"{name}: may need input; select its tab")
                     if not data:
                         selector.unregister(key.fd)
                         pane.close()
@@ -179,22 +365,26 @@ def dashboard(screen, commands, deps, history):
                     if done:
                         break
                     continue
-                new_size = draw(screen, names, panes, selected, events, done, offset)
-                if new_size != size:
+                new_size, step, offset = draw(screen, names, panes, deps, history, selected, done,
+                                              offset, styles, time.monotonic())
+                if new_size and new_size != size:
                     size = new_size
                     for pane in panes.values():
                         if pane.fd is not None:
                             termios.tcsetwinsize(pane.fd, size)
+                if done:
+                    screen.timeout(-1)
                 try:
                     key = screen.get_wch()
                 except curses.error:
                     continue
                 if key in (curses.KEY_UP, curses.KEY_LEFT, curses.KEY_DOWN, curses.KEY_RIGHT):
-                    step = -1 if key in (curses.KEY_UP, curses.KEY_LEFT) else 1
-                    selected = (selected + step) % len(names)
+                    direction = -1 if key in (curses.KEY_UP, curses.KEY_LEFT) else 1
+                    selected = (selected + direction) % len(names)
                     offset = 0
                 elif key in (curses.KEY_PPAGE, curses.KEY_NPAGE):
-                    offset = max(0, offset + size[0] * (1 if key == curses.KEY_PPAGE else -1))
+                    direction = 1 if key == curses.KEY_PPAGE else -1
+                    offset = max(0, offset + step * direction * (1 if selected else -1))
                 elif done and key in ("\n", "\r", "q", curses.KEY_ENTER):
                     break
                 elif (pane := panes.get(names[selected])) and pane.fd is not None:

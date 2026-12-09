@@ -12,9 +12,13 @@ import tempfile
 import termios
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 
 UTILS = Path(__file__).resolve().parents[1] / "utils"
+sys.path.insert(0, str(UTILS))
+import deploy_mux
+
 DRIVER = """
 import json, sys
 from deploy_mux import multiplex
@@ -46,14 +50,57 @@ else: sys.exit(1)
             commands = {
                 "first": [*python, rendezvous, a, b], "second": [*python, rendezvous, b, a],
                 "fail": [*python, "raise SystemExit(1)"], "dependent": [*python, "pass"],
-                "last": [*python, "pass"],
+                "last": [*python, "pass"], "offline": [*python, f"raise SystemExit({deploy_mux.WORKER_UNAVAILABLE})"],
+                "after-offline": [*python, "raise SystemExit('should not be started')"],
+                "drift": [*python, f"raise SystemExit({deploy_mux.WORKER_PENDING})"],
             }
-            deps = dict(first=[], second=[], fail=["first"], dependent=["fail"], last=["second"])
+            deps = {"first": [], "second": [], "fail": ["first"], "dependent": ["fail"], "last": ["second"],
+                    "offline": [], "after-offline": ["offline"], "drift": []}
             result = subprocess.run(driver(commands, deps), cwd=UTILS, capture_output=True,
                                     check=True, text=True, timeout=10)
             self.assertEqual(json.loads(result.stdout.splitlines()[-1]),
-                             dict(first="completed", second="completed", fail="failed",
-                                  dependent="blocked", last="completed"))
+                             {"first": "completed", "second": "completed", "fail": "failed",
+                              "dependent": "blocked", "last": "completed", "offline": "unavailable",
+                              "after-offline": "blocked", "drift": "pending"})
+
+    def test_overview_tiles_update_and_paginate_beside_left_tabs(self):
+        panes = {name: deploy_mux.Pane([]) for name in ("local", "nas", "quicksilver")}
+        deps = {"local": [], "nas": ["local"], "quicksilver": []}
+        names = ["Overview", *panes]
+        styles = {state: attr for attr, state in enumerate(deploy_mux.STATE_STYLE, start=1)}
+        screen = Mock()
+        screen.getmaxyx.return_value = (12, 60)  # Two tiles fit per page.
+        with patch.object(deploy_mux, "Canvas") as canvas:
+            view = canvas.return_value
+
+            def draw(offset):
+                return deploy_mux.draw(screen, names, panes, deps, [], 0, False, offset, styles, 6)
+
+            panes["local"].state, panes["local"].started = "running", 1
+            panes["quicksilver"].state = "unavailable"
+            _, step, offset = draw(0)
+            self.assertEqual((step, offset), (2, 0))
+            self.assertTrue(any("1/3 finished" in args[2] for args, _ in view.put.call_args_list))
+            # First column is navigation; the tiles are framed further right.
+            view.put.assert_any_call(2, 1, "> # Overview   ", 15, styles["running"] | deploy_mux.curses.A_REVERSE)
+            frames = [(args[1], args[-2], args[-1]) for args, _ in view.frame.call_args_list]
+            self.assertIn((0, "Jobs", styles["running"]), frames)
+            self.assertTrue(any(x > 0 and title == "local" and style == styles["running"] for x, title, style in frames))
+            self.assertNotIn("quicksilver", [title for _, title, _ in frames])
+            self.assertTrue(any("Waiting for local" in args[2] for args, _ in view.put.call_args_list))
+
+            view.reset_mock()
+            panes["local"].state, panes["local"].ended = "completed", 5
+            draw(0)
+            self.assertTrue(any("2/3 finished" in args[2] for args, _ in view.put.call_args_list))
+            self.assertTrue(any("Success  0:04" in args[2] and args[-1] == styles["completed"]
+                                for args, _ in view.put.call_args_list))
+
+            view.reset_mock()
+            _, _, offset = draw(step)
+            self.assertEqual(offset, step)
+            self.assertTrue(any("Unavailable" in args[2] and args[-1] == styles["unavailable"]
+                                for args, _ in view.put.call_args_list))
 
     def test_arrow_selects_password_prompt_and_secret_is_not_echoed(self):
         commands = {"login": [sys.executable, "-c",

@@ -72,10 +72,17 @@ including how many keys were added, removed, or kept.
 Both deployments and `status --refresh` open the dashboard. Refresh checks
 all targets in parallel without deploying, then prints a summary in target
 order. Plain `status` still prints cached results without opening the dashboard.
+Both status summaries use the same colors on a terminal. Set `NO_COLOR=1`
+to disable colors.
 
-The dashboard opens on **Overview** with a timeline and a status tab on the
-right for each job. Use arrow keys to select a job, Page Up/Down to scroll
-its recent output, and type directly into its terminal to answer a prompt.
+The dashboard opens on **Overview** with a live tile for each job and tabs
+on the left. The progress bar counts finished jobs; running jobs show a
+spinner and elapsed time. Green means success, red means failed, orange
+means unavailable (for example, an SSH connection failed), cyan means
+running, and yellow means a live check found changes to deploy. Terminals
+with limited colors may show unavailable in yellow too.
+Use arrow keys to select a job, Page Up/Down to browse tiles or scroll a
+job's recent output, and type directly into its terminal to answer a prompt.
 `INPUT?` flags common password, login and confirmation prompts, including
 terminals that turn echo off. This is a hint, not a guarantee: any running
 tab can accept input, and focus never jumps while you type. Ctrl-C interrupts
@@ -102,11 +109,12 @@ live recovery partition's release, embedded keys, and systemd-boot files.
 The recovery check uses read-only mounts in a private namespace; it does not
 reboot or test booting the image.
 
-Refresh saves the result and its UTC check time, including `unknown` if a
-target cannot be checked. It exits with status 1 if any target is unknown,
-but still checks and saves the other targets. It does not change the last deployment date
-or invent one for an unrecorded target. A successful deployment supersedes
-the previous observation.
+Refresh saves the result and its UTC check time. `unavailable` means the
+SSH connection could not be established or was lost (including access
+failures); `unknown` means the check failed for another reason. Refresh exits
+with status 1 in either case, but still checks and saves the other targets.
+It does not change the last deployment date or invent one for an unrecorded
+target. A successful deployment supersedes the previous observation.
 
 The local system may not report a Git revision if it was built from a
 temporary snapshot. After a successful recorded rollout, refresh can still

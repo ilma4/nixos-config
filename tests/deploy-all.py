@@ -14,6 +14,9 @@ import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "utils"))
+from deploy_mux import worker_state
+
 
 spec = importlib.util.spec_from_file_location(
     "deploy_all", Path(__file__).resolve().parents[1] / "utils" / "deploy-all.py"
@@ -49,7 +52,7 @@ class DeploymentTest(unittest.TestCase):
                         states[name] = "blocked"
                         continue
                     rc = deploy.worker(Path(cmd[-2]), name)
-                    states[name] = "failed" if rc else "completed"
+                    states[name] = worker_state(rc)
             return states
 
         self.enterContext(patch.object(deploy, "multiplex", side_effect=inline_workers))
@@ -743,7 +746,7 @@ class DeploymentTest(unittest.TestCase):
         deploy.record(self.cache_file, cache, changed, REVISION)
         self.assertNotIn("observation", deploy.load_cache(self.cache_file)[job.name])
 
-    def test_refresh_caches_unreachable_target_as_unknown(self):
+    def test_refresh_caches_unclassified_probe_error_as_unknown(self):
         name = "bc250-keys"
         job = deploy.Job(name, {"keys": "desired"}, lambda: None)
         cache = {}
@@ -754,11 +757,68 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy, "parent_revision", return_value=REVISION),
             patch.object(deploy, "jj", return_value=""),
             patch.object(deploy, "extra_job", return_value=job),
-            patch.object(deploy, "live_status", side_effect=deploy.DeployError("unreachable")),
+            patch.object(deploy, "live_status", side_effect=deploy.DeployError("invalid response")),
             patch.object(sys, "stdout", new_callable=io.StringIO),
         ):
             self.assertEqual(deploy.show_status(self.cache_file, cache, refresh=True), 1)
         self.assertEqual(deploy.load_cache(self.cache_file)[name]["observation"]["state"], "unknown")
+
+    def test_cached_and_live_summaries_share_colors(self):
+        names = ("nas", "bc250", "quicksilver", "recovery")
+        cache = {}
+        with (
+            patch.object(deploy, "HOSTS", names),
+            patch.object(deploy, "EXTRAS", ()),
+            patch.object(deploy, "parent_revision", return_value=REVISION),
+            patch.object(deploy, "jj", return_value=""),
+            patch.object(deploy, "target_job", side_effect=lambda name, rev: deploy.Job(name, {}, lambda: None)),
+            patch.object(deploy, "live_status", side_effect=[
+                ("deployed", "up to date"), ("pending", "files differ"),
+                deploy.TargetUnavailable("Connection refused"), deploy.DeployError("invalid response"),
+            ]) as live,
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+            patch.object(stdout, "isatty", return_value=True) as tty,
+            patch.dict(os.environ, {"TERM": "xterm-256color", "NO_COLOR": ""}),
+        ):
+            self.assertEqual(deploy.show_status(self.cache_file, cache, refresh=True), 1)
+            rows = stdout.getvalue().split("Live status summary:\n", 1)[1]
+            for code, state in (("32", "deployed"), ("33", "pending"), ("38;5;208", "unavailable"), ("31", "unknown")):
+                self.assertIn(f"\x1b[{code}m{state}", rows)
+            saved = deploy.load_cache(self.cache_file)
+            self.assertEqual(saved["quicksilver"]["observation"]["state"], "unavailable")
+            for use_tty, no_color in [(True, ""), (True, "1"), (False, "")]:
+                with self.subTest(use_tty=use_tty, no_color=no_color), patch.dict(os.environ, NO_COLOR=no_color):
+                    tty.return_value = use_tty
+                    stdout.seek(0)
+                    stdout.truncate()
+                    self.assertEqual(deploy.show_status(self.cache_file, saved), 1)
+                    cached_rows = stdout.getvalue().split("\n", 1)[1]
+                    if use_tty and not no_color:
+                        self.assertEqual(cached_rows, rows)
+                    else:
+                        self.assertNotIn("\x1b", cached_rows)
+        self.assertEqual(live.call_count, len(names))
+
+    def test_ssh_transport_errors_are_distinct_from_failed_remote_commands(self):
+        for args, code, stderr, expected in (
+            (("ssh", "test"), 255, "ssh: connect to host test port 22: Connection refused", deploy.TargetUnavailable),
+            (("sftp", "test"), 1, "ssh: Could not resolve hostname test\nConnection closed", deploy.TargetUnavailable),
+            (("ssh", "test"), 1, "build failed: Connection refused", deploy.DeployError),
+            (("terraform", "plan"), 255, "Connection refused", deploy.DeployError),
+        ):
+            with self.subTest(args=args, code=code), patch.object(
+                deploy.subprocess, "run", return_value=SimpleNamespace(returncode=code, stderr=stderr)
+            ):
+                with self.assertRaises(expected) as ctx:
+                    deploy.probe(*args)
+                self.assertIs(type(ctx.exception), expected)
+
+    def test_deploy_worker_reports_unavailable_ssh(self):
+        deps = {"nas": []}
+        with patch.object(deploy, "apply_job", side_effect=subprocess.CalledProcessError(255, ("ssh", "nas"))):
+            states = deploy.run_workers(self.home / "plan.json", self.cache_file, REVISION, deps, [],
+                                        operation="deploy", specs={"nas": [{}, None]})
+        self.assertEqual(states, {"nas": "unavailable"})
 
     def test_live_keys_does_not_count_commented_or_restricted_keys(self):
         job = deploy.Job("bc250-keys", {}, lambda: None)

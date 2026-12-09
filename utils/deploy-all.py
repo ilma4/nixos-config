@@ -26,6 +26,8 @@ import time
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+from deploy_mux import WORKER_PENDING, WORKER_UNAVAILABLE, color_state, multiplex
+
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_SOURCE = None
@@ -54,10 +56,35 @@ REVISION = "/run/current-system/sw/bin/i4-revision"
 STRICT_SSH = ("ssh", "-T", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8")
 PROBE_SSH = (*STRICT_SSH, "-o", "BatchMode=yes")
 REV_RE = re.compile(r"[0-9a-f]{40}")
+SSH_UNREACHABLE = re.compile(
+    r"Could not resolve hostname|Connection (?:refused|timed out|reset|closed)|"
+    r"Operation timed out|No route to host|Network is unreachable", re.I
+)
+STATUS_ERRORS = ("unknown", "unavailable")
 
 
 class DeployError(Exception):
     pass
+
+
+class TargetUnavailable(DeployError):
+    pass
+
+
+def ssh_unavailable(args, returncode, stderr=""):
+    # OpenSSH uses 255 for transport/authentication errors. SFTP can report
+    # connection problems with exit 1 instead, so also use captured diagnostics.
+    tailscale_ssh = tuple(args[:2]) == ("tailscale", "ssh")
+    if returncode == 255 and (args[0] in ("ssh", "sftp", "scp") or tailscale_ssh):
+        return True
+    return (args[0] in ("sftp", "scp") or tailscale_ssh) and bool(SSH_UNREACHABLE.search(stderr))
+
+
+def target_unavailable(error):
+    return isinstance(error, TargetUnavailable) or (
+        isinstance(error, subprocess.CalledProcessError) and isinstance(error.cmd, (tuple, list))
+        and ssh_unavailable(error.cmd, error.returncode)
+    )
 
 
 def run(*args, cwd=None, **kwargs):
@@ -80,6 +107,8 @@ def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=None, env=
         lines = result.stderr.strip().splitlines()
         message = next((line.strip() for line in lines if line.lstrip().lower().startswith("error:")),
                        lines[-1].strip() if lines else f"{args[0]} exited with code {result.returncode}")
+        if ssh_unavailable(args, result.returncode, result.stderr):
+            raise TargetUnavailable(next((line for line in lines if SSH_UNREACHABLE.search(line)), message))
         raise DeployError(message)
     return result
 
@@ -894,7 +923,7 @@ def valid_cache_entry(entry):
         isinstance(check, dict)
         and isinstance(check.get("checked_at"), str)
         and isinstance(check.get("inputs"), dict)
-        and check.get("state") in ("deployed", "pending", "unknown")
+        and check.get("state") in ("deployed", "pending", *STATUS_ERRORS)
         and isinstance(check.get("detail"), str)
     )
 
@@ -1084,15 +1113,16 @@ def refresh_job(path, cache, job):
     try:
         state, detail = live_status(job, cache.get(job.name, {}))
     except COMMAND_ERRORS as error:
-        state, detail = "unknown", str(error)
+        state, detail = ("unavailable" if target_unavailable(error) else "unknown"), str(error)
     return record_observation(path, cache, job, state, detail)
 
 
-def status_row(name, last, check):
-    detail = f"checked {check['checked_at']}"
-    if check["detail"]:
-        detail += f" — {check['detail']}"
-    return f"{name:24} {check['state']:30} {last}  {detail}"
+def status_row(name, last, state, detail="", *, checked_at=None, reason=""):
+    label = f"{state} ({reason})" if reason else state
+    label = color_state(state, f"{label:30}")
+    if checked_at:
+        detail = f"checked {checked_at}" + (f" — {detail}" if detail else "")
+    return f"{name:24} {label} {last}" + (f"  {detail}" if detail else "")
 
 
 def refresh_worker(plan, path, revision, name):
@@ -1103,14 +1133,14 @@ def refresh_worker(plan, path, revision, name):
         last = cache.get(name, {}).get("deployed_at", last)
         job = target_job(name, revision)
         check = refresh_job(path, cache, job)
-        row = status_row(name, last, check)
-        failed = check["state"] == "unknown"
     except COMMAND_ERRORS as error:
-        row = f"{name:24} unknown ({error}); last success: {last}"
-        failed = True
-    print(row, flush=True)
-    result_file(plan, name).write_text(row)
-    return int(failed)
+        check = {"state": "unavailable" if target_unavailable(error) else "unknown", "detail": str(error)}
+    state, detail = check["state"], check["detail"]
+    result_file(plan, name).write_text(json.dumps(
+        dict(last=last, state=state, detail=detail, checked_at=check.get("checked_at"))
+    ))
+    print(f"{name}: {detail or state}", flush=True)
+    return {"unknown": 1, "unavailable": WORKER_UNAVAILABLE, "pending": WORKER_PENDING}.get(state, 0)
 
 
 def show_status(path, cache, *, refresh=False):
@@ -1128,8 +1158,12 @@ def show_status(path, cache, *, refresh=False):
             print("\nLive status summary:")
             for name in deps:
                 result = result_file(plan, name)
-                print(result.read_text() if result.exists() else f"{name:24} unknown (worker produced no result)")
-            return int(any(state != "completed" for state in states.values()))
+                if result.exists():
+                    print(status_row(name, **json.loads(result.read_text())))
+                else:
+                    last = cache.get(name, {}).get("deployed_at", "never recorded")
+                    print(status_row(name, last, "unknown", "worker produced no result"))
+            return int(any(state not in ("completed", "pending") for state in states.values()))
     failed = False
     for name in (*HOSTS, *EXTRAS):
         entry = cache.get(name, {})
@@ -1137,28 +1171,29 @@ def show_status(path, cache, *, refresh=False):
         try:
             job = target_job(name, revision)
         except COMMAND_ERRORS as error:
-            print(f"{name:24} unknown ({error}); last success: {last}", flush=True)
+            print(status_row(name, last, "unknown", str(error)), flush=True)
             failed = True
             continue
         check = matching_observation(job, entry)
         if check:
-            print(status_row(name, last, check), flush=True)
-            failed |= check["state"] == "unknown"
+            print(status_row(name, last, check["state"], check["detail"], checked_at=check["checked_at"]), flush=True)
+            failed |= check["state"] in STATUS_ERRORS
             continue
+        reason = ""
         if "inputs" not in entry:
             state = "unrecorded"
         elif changed := changes(job, entry):
-            state = "pending (" + ", ".join(changed) + ")"
+            state, reason = "pending", ", ".join(changed)
         else:
             state = "deployed"
-        detail = f" — {entry['detail']}" if entry and entry.get("detail") else ""
+        detail = entry.get("detail", "")
         if "observation" in entry:
-            detail += " — latest check used different inputs"
-        print(f"{name:24} {state:30} {last}{detail}")
+            detail = " — ".join(filter(None, (detail, "latest check used different inputs")))
+        print(status_row(name, last, state, detail, reason=reason))
     return int(failed)
 
 
-def deployment_plan(names, revision, path, cache):
+def deployment_plan(names, revision, path, cache, summary):
     candidates = []
     print(f"Checking deployment targets for {revision[:12]}:", flush=True)
     for name in names:
@@ -1178,7 +1213,9 @@ def deployment_plan(names, revision, path, cache):
             # Offer a local rebuild even if the current system revision is unknown.
             candidates.append(job)
             detail += "; can rebuild to establish a baseline"
-        print(f"  {name}: {state}" + (f" — {detail}" if detail else ""), flush=True)
+        elif state == "unavailable":
+            summary.append((name, state, detail))
+        print(f"  {name}: {color_state(state, state)}" + (f" — {detail}" if detail else ""), flush=True)
     return candidates
 
 
@@ -1208,7 +1245,7 @@ def deploy(selection, path, cache, *, yes=False):
     try:
         return deploy_targets(selection, path, cache, yes, summary)
     except COMMAND_ERRORS as error:
-        summary.append(("deployment", "failed", str(error)))
+        summary.append(("deployment", "unavailable" if target_unavailable(error) else "failed", str(error)))
         raise
     except KeyboardInterrupt:
         summary.append(("deployment", "interrupted", "see output above for any partial changes"))
@@ -1217,7 +1254,7 @@ def deploy(selection, path, cache, *, yes=False):
         print("\nDeployment summary:", flush=True)
         for name, state, detail in summary:
             lines = str(detail).splitlines() if detail else []
-            print(f"  {name:24} {state}" + (f" — {lines[0]}" if lines else ""), flush=True)
+            print(f"  {name:24} {color_state(state, state)}" + (f" — {lines[0]}" if lines else ""), flush=True)
             for line in lines[1:]:
                 print(f"  {'':24}   {line}", flush=True)
         if not summary:
@@ -1231,7 +1268,7 @@ def deploy_targets(selection, path, cache, yes, summary):
         # Don't start a second switch via SSH when running on that host.
         local_host = LOCAL.removeprefix("local:").split(".")[0]
         names = [name for name in names if name not in NIX_HOSTS or name != local_host]
-        candidates = deployment_plan(names, revision, path, cache)
+        candidates = deployment_plan(names, revision, path, cache, summary)
         if candidates and not (yes or sys.stdin.isatty()):
             raise DeployError("No changes applied. Use a terminal to approve the plan, or hosts --yes.")
         jobs = []
@@ -1336,16 +1373,17 @@ def worker(plan, name):
             desired, review = data["specs"][name]
             detail = apply_job(name, desired, revision, path, load_cache(path), review) or ""
     except COMMAND_ERRORS as error:
-        result_file(plan, name).write_text(str(error))
-        print(error, file=sys.stderr)
-        return 1
+        unavailable = target_unavailable(error)
+        detail = "SSH connection or access failed; see job output." if unavailable and (
+            isinstance(error, subprocess.CalledProcessError)
+        ) else str(error)
+        result_file(plan, name).write_text(detail)
+        print(detail, file=sys.stderr)
+        return WORKER_UNAVAILABLE if unavailable else 1
     result_file(plan, name).write_text(detail)
+    if detail:
+        print(detail, flush=True)
     return 0
-
-
-def multiplex(commands, deps, history):
-    from deploy_mux import multiplex as run_dashboard
-    return run_dashboard(commands, deps, history)
 
 
 def main():
