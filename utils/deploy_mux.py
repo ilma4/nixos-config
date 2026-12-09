@@ -27,6 +27,7 @@ STATE_STYLE = {
     "queued": ("Queued", ".", 37),
     "running": ("Running", ">", 36),
     "input": ("INPUT?", "?", 36),
+    "auth": ("Tailscale login", "?", 36),
     "completed": ("Success", "+", 32),
     "deployed": ("Up to date", "+", 32),
     "pending": ("Pending", "~", 33),
@@ -41,6 +42,8 @@ STATE_STYLE = {
 PROMPT = re.compile(r"(?:password|passphrase)[^\n]*:\s*$|press (?:enter|return)|one-time code|"
                     r"enter (?:a value|PIN)|confirm user presence|touch your security key|"
                     r"\[[Yy]/[Nn]\]|\?\s*$", re.I | re.M)
+TAILSCALE_AUTH = re.compile(r"Tailscale SSH requires an additional check|"
+                            r"To authenticate, visit:\s*https://login\.tailscale\.com/", re.I)
 ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
@@ -91,11 +94,14 @@ class Pane:
         self.tail = ""
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.attention = False
+        self.browser_auth = False
         self.echo = True
         self.started = self.ended = None
 
     def label(self, now):
-        state = "input" if self.state == "running" and self.attention else self.state
+        state = self.state
+        if state == "running":
+            state = "input" if self.attention else "auth" if self.browser_auth else state
         label = STATE_STYLE[state][0]
         if self.started is not None:
             minutes, seconds = divmod(int((self.ended or now) - self.started), 60)
@@ -140,7 +146,12 @@ class Pane:
         rows = (self.tail + chunk).split("\n")
         self.lines.extend(row.rstrip("\r").rsplit("\r", 1)[-1][-4096:] for row in rows[:-1])
         self.tail = rows[-1][-4096:]
-        if PROMPT.search("\n".join(rows)[-1024:]):
+        recent = "\n".join(rows)[-1024:]
+        if TAILSCALE_AUTH.search(recent):
+            self.browser_auth = True
+        elif any(row.strip() for row in rows):
+            self.browser_auth = False
+        if PROMPT.search(recent):
             self.attention = True
         return data
 
@@ -201,6 +212,8 @@ def overview_tiles(panes, deps, history, now):
         state, label = pane.label(now)
         if state == "input":
             detail = "Select job to respond"
+        elif state == "auth":
+            detail = "Open URL in job log"
         elif state in ("queued", "blocked") and deps[name]:
             waiting = ", ".join(parent for parent in deps[name] if panes[parent].state != "completed")
             detail = ("Needs " if state == "blocked" else "Waiting for ") + waiting
@@ -296,8 +309,8 @@ def draw(screen, names, panes, deps, history, selected, finished, offset, styles
     else:
         step, offset = draw_tiles(canvas, panes, deps, history, now, offset, 2, x,
                                   panel_height, log_width, styles, spinner)
-    help_text = ("Finished — Enter/q exit | ↑/↓ tabs | PgUp/Dn scroll" if finished else
-                 "↑/↓ tabs | PgUp/Dn scroll | Type to reply | Ctrl-C cancel")
+    help_text = ("Finished — Enter/q exit | ↑/↓ or j/k tabs | PgUp/Dn scroll" if finished else
+                 "↑/↓ or j/k tabs | PgUp/Dn scroll | Type to reply | Ctrl-C cancel")
     canvas.put(height - 1, 0, help_text.ljust(width - 1), width - 1, curses.A_REVERSE)
     screen.refresh()
     return (panel_height, log_width), step, offset
@@ -378,8 +391,13 @@ def dashboard(screen, commands, deps, history):
                     key = screen.get_wch()
                 except curses.error:
                     continue
-                if key in (curses.KEY_UP, curses.KEY_LEFT, curses.KEY_DOWN, curses.KEY_RIGHT):
-                    direction = -1 if key in (curses.KEY_UP, curses.KEY_LEFT) else 1
+                pane = panes.get(names[selected])
+                # Don't steal letters from passwords or other detected text prompts.
+                typing = pane and pane.fd is not None and (pane.attention or not pane.echo)
+                if key in (curses.KEY_UP, curses.KEY_LEFT, curses.KEY_DOWN, curses.KEY_RIGHT) or (
+                    key in ("j", "k") and not typing
+                ):
+                    direction = -1 if key in (curses.KEY_UP, curses.KEY_LEFT, "k") else 1
                     selected = (selected + direction) % len(names)
                     offset = 0
                 elif key in (curses.KEY_PPAGE, curses.KEY_NPAGE):
@@ -387,7 +405,7 @@ def dashboard(screen, commands, deps, history):
                     offset = max(0, offset + step * direction * (1 if selected else -1))
                 elif done and key in ("\n", "\r", "q", curses.KEY_ENTER):
                     break
-                elif (pane := panes.get(names[selected])) and pane.fd is not None:
+                elif pane and pane.fd is not None:
                     chars = {curses.KEY_BACKSPACE: "\x7f", curses.KEY_ENTER: "\r",
                              curses.KEY_DC: "\x1b[3~"}.get(key, key)
                     if isinstance(chars, str):

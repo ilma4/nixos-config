@@ -102,9 +102,9 @@ else: sys.exit(1)
             self.assertTrue(any("Unavailable" in args[2] and args[-1] == styles["unavailable"]
                                 for args, _ in view.put.call_args_list))
 
-    def test_arrow_selects_password_prompt_and_secret_is_not_echoed(self):
+    def test_vim_keys_navigate_but_are_passed_through_to_password_prompt(self):
         commands = {"login": [sys.executable, "-c",
-                              "import getpass; assert getpass.getpass() == 'demo-secret'"]}
+                              "import getpass; assert getpass.getpass() == 'jk-secret'"]}
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         try:
@@ -131,17 +131,35 @@ else: sys.exit(1)
 
         try:
             wait_for(b"INPUT?")
-            os.write(master, b"\x1bOB")  # xterm application-mode Down
+            os.write(master, b"j")
             wait_for(b"Password:")
-            os.write(master, b"demo-secret\r")
+            os.write(master, b"jk-secret\r")
             wait_for(b"Finished")
+            self.assertNotIn(b"jk-secret", transcript)
+            transcript.clear()
+            os.write(master, b"k")
+            wait_for(b"Overview")
             os.write(master, b"\r")
             wait_for(b'{"login": "completed"}')
             self.assertEqual(proc.wait(timeout=5), 0)
-            self.assertNotIn(b"demo-secret", transcript)
         finally:
             proc.kill()
             proc.wait()
+
+    def test_tailscale_login_has_a_browser_hint_instead_of_a_text_prompt(self):
+        pane = deploy_mux.Pane([])
+        pane.state = "running"
+        with patch.object(deploy_mux.os, "read", side_effect=[
+            b"# Tailscale SSH requires an additional check.\r\n"
+            b"# To authenticate, visit: https://login.tailscale.com/a/test\r\n",
+            b"Switching host\r\n",
+        ]):
+            pane.drain()
+            self.assertEqual(list(deploy_mux.overview_tiles({"quicksilver": pane}, {"quicksilver": []}, [], 0)),
+                             [("quicksilver", "auth", "Tailscale login", "Open URL in job log")])
+            self.assertFalse(pane.attention)
+            pane.drain()
+        self.assertEqual(pane.label(0)[0], "running")
 
 
 if __name__ == "__main__":

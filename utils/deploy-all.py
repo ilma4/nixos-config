@@ -4,7 +4,7 @@
 import argparse
 import base64
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
@@ -17,6 +17,7 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -26,7 +27,7 @@ import time
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from deploy_mux import WORKER_PENDING, WORKER_UNAVAILABLE, color_state, multiplex
+from deploy_mux import TAILSCALE_AUTH, WORKER_PENDING, WORKER_UNAVAILABLE, color_state, multiplex
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +56,7 @@ UPDATE = "sudo -n /run/current-system/sw/bin/update-to-latest.sh"
 REVISION = "/run/current-system/sw/bin/i4-revision"
 STRICT_SSH = ("ssh", "-T", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8")
 PROBE_SSH = (*STRICT_SSH, "-o", "BatchMode=yes")
+QUICKSILVER_SSH = ("tailscale", "ssh", "malakhov@quicksilver", "-o", "BatchMode=yes")
 REV_RE = re.compile(r"[0-9a-f]{40}")
 SSH_UNREACHABLE = re.compile(
     r"Could not resolve hostname|Connection (?:refused|timed out|reset|closed)|"
@@ -234,7 +236,7 @@ def switch_host(name, revision, flake):
                    "--flake", f"{flake}#{flake_output}")
     else:
         if name == "quicksilver":
-            ssh = ("tailscale", "ssh", "malakhov@quicksilver", "-o", "BatchMode=yes")
+            ssh = QUICKSILVER_SSH
         else:
             probe = subprocess.run(
                 ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "ilma4@nas.local", "true"],
@@ -1011,6 +1013,52 @@ def current_generation():
         return None
 
 
+def quicksilver_revision():
+    command = (*QUICKSILVER_SSH, "-o", "ConnectTimeout=5", REVISION)
+    interactive = sys.stdin.isatty()
+    auth_help = "Tailscale SSH login required; run `tailscale ssh malakhov@quicksilver true` interactively and retry."
+    # SSH writes its browser challenge to stderr and then waits. Keep stdout
+    # for the revision, but relay the challenge while the connection is alive.
+    with subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as proc:
+        deadline = time.monotonic() + 20
+        relayed = 0
+        auth = finished = False
+        try:
+            while True:
+                try:
+                    stdout, stderr = proc.communicate(timeout=0.2)
+                    finished = True
+                except subprocess.TimeoutExpired as error:
+                    stderr = error.stderr or b""
+                if interactive and len(stderr) > relayed:
+                    print(stderr[relayed:].decode(errors="replace"), file=sys.stderr, end="", flush=True)
+                    relayed = len(stderr)
+                message = stderr.decode(errors="replace").strip()
+                if finished and proc.returncode == 0:
+                    return stdout.decode().strip()
+                if not auth and TAILSCALE_AUTH.search(message):
+                    if not interactive or finished:
+                        raise TargetUnavailable(auth_help)
+                    auth = True
+                    deadline = time.monotonic() + 180
+                if finished:
+                    if auth:
+                        raise TargetUnavailable(auth_help)
+                    if ssh_unavailable(command, proc.returncode, message):
+                        raise TargetUnavailable(message or "Quicksilver SSH connection failed")
+                    raise DeployError(message or f"Quicksilver SSH exited with code {proc.returncode}")
+                if time.monotonic() >= deadline:
+                    if auth:
+                        raise TargetUnavailable(auth_help)
+                    raise DeployError("Quicksilver SSH revision check timed out after 20s")
+        finally:
+            if not finished:
+                # The Tailscale wrapper may have started an SSH proxy too.
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+
+
 def live_host(job, entry):
     if job.name == LOCAL:
         actual = probe(REVISION).stdout.strip()
@@ -1021,8 +1069,7 @@ def live_host(job, entry):
             else:
                 raise DeployError("active system has no Git revision or matching recorded generation")
     elif job.name == "quicksilver":
-        actual = probe("tailscale", "ssh", "malakhov@quicksilver", "-o", "BatchMode=yes",
-                       "-o", "ConnectTimeout=5", REVISION).stdout.strip()
+        actual = quicksilver_revision()
     else:
         try:
             actual = probe(*PROBE_SSH, "ilma4@nas.local", REVISION).stdout.strip()
@@ -1136,11 +1183,29 @@ def refresh_worker(plan, path, revision, name):
     except COMMAND_ERRORS as error:
         check = {"state": "unavailable" if target_unavailable(error) else "unknown", "detail": str(error)}
     state, detail = check["state"], check["detail"]
-    result_file(plan, name).write_text(json.dumps(
-        dict(last=last, state=state, detail=detail, checked_at=check.get("checked_at"))
-    ))
+    result_file(plan, name).write_text(json.dumps(dict(check, last=last)))
     print(f"{name}: {detail or state}", flush=True)
     return {"unknown": 1, "unavailable": WORKER_UNAVAILABLE, "pending": WORKER_PENDING}.get(state, 0)
+
+
+def check_targets(names, revision, path, cache):
+    deps = {name: [] for name in names}
+    checks = {}
+    with tempfile.TemporaryDirectory(prefix="i4-status-") as tmp:
+        plan = Path(tmp) / "plan.json"
+        states = run_workers(plan, path, revision, deps, [], operation="refresh")
+        cache.update(load_cache(path))
+        for name in deps:
+            result = result_file(plan, name)
+            last = cache.get(name, {}).get("deployed_at", "never recorded")
+            if result.exists():
+                check = json.loads(result.read_text())
+                if states[name] not in ("completed", "pending") and check["state"] not in STATUS_ERRORS:
+                    check = dict(last=last, state="unknown", detail="worker did not finish the check")
+                checks[name] = check
+            else:
+                checks[name] = dict(last=last, state="unknown", detail="worker produced no result")
+    return checks
 
 
 def show_status(path, cache, *, refresh=False):
@@ -1150,20 +1215,11 @@ def show_status(path, cache, *, refresh=False):
     if jj("diff", "--summary", "--color", "never"):
         print("Working copy is dirty: Nix hosts and the recovery release use @-; other inputs use this checkout.")
     if refresh:
-        deps = {name: [] for name in (*HOSTS, *EXTRAS)}
-        with tempfile.TemporaryDirectory(prefix="i4-status-") as tmp:
-            plan = Path(tmp) / "plan.json"
-            states = run_workers(plan, path, revision, deps, [], operation="refresh")
-            cache.update(load_cache(path))
-            print("\nLive status summary:")
-            for name in deps:
-                result = result_file(plan, name)
-                if result.exists():
-                    print(status_row(name, **json.loads(result.read_text())))
-                else:
-                    last = cache.get(name, {}).get("deployed_at", "never recorded")
-                    print(status_row(name, last, "unknown", "worker produced no result"))
-            return int(any(state not in ("completed", "pending") for state in states.values()))
+        checks = check_targets((*HOSTS, *EXTRAS), revision, path, cache)
+        print("\nLive status summary:")
+        for name, check in checks.items():
+            print(status_row(name, check["last"], check["state"], check["detail"], checked_at=check.get("checked_at")))
+        return int(any(check["state"] in STATUS_ERRORS for check in checks.values()))
     failed = False
     for name in (*HOSTS, *EXTRAS):
         entry = cache.get(name, {})
@@ -1196,23 +1252,25 @@ def show_status(path, cache, *, refresh=False):
 def deployment_plan(names, revision, path, cache, summary):
     candidates = []
     print(f"Checking deployment targets for {revision[:12]}:", flush=True)
-    for name in names:
-        try:
-            job = target_job(name, revision)
-        except COMMAND_ERRORS as error:
-            print(f"  {name}: unknown — {error}", flush=True)
-            continue
-        check = refresh_job(path, cache, job)
+    checks = check_targets(names, revision, path, cache)
+    for name, check in checks.items():
         state, detail = check["state"], check["detail"]
-        if state == "pending":
-            if offer_reason(job, cache[name]):
-                candidates.append(job)
+        if "inputs" in check and (state == "pending" or (state == "unknown" and name == LOCAL)):
+            try:
+                job = target_job(name, revision)
+                if job.desired != check["inputs"]:
+                    raise DeployError("Inputs changed after the live check; rerun before deploying this target.")
+            except COMMAND_ERRORS as error:
+                state, detail = "unknown", str(error)
             else:
-                detail += "; not offered automatically (use the explicit recovery command)"
-        elif state == "unknown" and name == LOCAL:
-            # Offer a local rebuild even if the current system revision is unknown.
-            candidates.append(job)
-            detail += "; can rebuild to establish a baseline"
+                if state == "unknown":
+                    # Offer a local rebuild even if its active revision is unknown.
+                    candidates.append(job)
+                    detail += "; can rebuild to establish a baseline"
+                elif offer_reason(job, cache[name]):
+                    candidates.append(job)
+                else:
+                    detail += "; not offered automatically (use the explicit recovery command)"
         elif state == "unavailable":
             summary.append((name, state, detail))
         print(f"  {name}: {color_state(state, state)}" + (f" — {detail}" if detail else ""), flush=True)
@@ -1263,7 +1321,7 @@ def deploy(selection, path, cache, *, yes=False):
 
 def deploy_targets(selection, path, cache, yes, summary):
     revision = clean_revision()
-    if selection in (None, "hosts"):
+    if selection in (None, "deploy", "hosts"):
         names = HOSTS if selection == "hosts" else (*HOSTS, *EXTRAS)
         # Don't start a second switch via SSH when running on that host.
         local_host = LOCAL.removeprefix("local:").split(".")[0]
@@ -1388,8 +1446,8 @@ def worker(plan, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", nargs="?", choices=("status", "hosts", BC250_JOB, "keys", *EXTRAS),
-                        help="omit to check all targets, then approve pending deployments")
+    parser.add_argument("target", nargs="?", choices=("status", "deploy", "hosts", BC250_JOB, "keys", *EXTRAS),
+                        help="use 'deploy' or omit to check all targets, then approve pending deployments")
     parser.add_argument("--refresh", action="store_true", help="probe live targets and update the status cache")
     parser.add_argument("--yes", action="store_true",
                         help="approve the host-only plan; extra keys always require individual approval")

@@ -70,6 +70,7 @@ _deploy-all.py() {
       targets=(
         "${status_target[@]}"
         "${yes_targets[@]}"
+        'deploy:check all targets and deploy approved changes in parallel'
         'bc250:deploy CachyOS configuration files to BC250'
         'tailscale:apply the Tailscale Terraform configuration'
         'recovery:build and deploy the BC250 recovery ISO'

@@ -6,7 +6,7 @@ SSH access used for the previous Bash script:
 ```sh
 ./utils/deploy-all.py status           # show cached results without connecting to targets
 ./utils/deploy-all.py status --refresh # check live state without deploying
-./utils/deploy-all.py          # check targets, ask what to deploy, then apply
+./utils/deploy-all.py deploy   # check targets, ask what to deploy, then apply (also the default)
 ./utils/deploy-all.py hosts    # check and approve host updates only
 ./utils/deploy-all.py hosts --yes  # deploy pending hosts without asking
 ./utils/deploy-all.py bc250    # deploy CachyOS files without a Nix rebuild
@@ -69,9 +69,11 @@ including how many keys were added, removed, or kept.
 
 ### Watching a rollout
 
-Both deployments and `status --refresh` open the dashboard. Refresh checks
-all targets in parallel without deploying, then prints a summary in target
-order. Plain `status` still prints cached results without opening the dashboard.
+`deploy` (the default) and `hosts` first open the dashboard to check targets
+in parallel. Close the finished dashboard to review and approve the plan.
+Approved jobs then run in a second dashboard, in parallel except where one
+job depends on another. `status --refresh` uses the same checks without
+deploying. Plain `status` prints cached results without opening the dashboard.
 Both status summaries use the same colors on a terminal. Set `NO_COLOR=1`
 to disable colors.
 
@@ -81,14 +83,21 @@ spinner and elapsed time. Green means success, red means failed, orange
 means unavailable (for example, an SSH connection failed), cyan means
 running, and yellow means a live check found changes to deploy. Terminals
 with limited colors may show unavailable in yellow too.
-Use arrow keys to select a job, Page Up/Down to browse tiles or scroll a
-job's recent output, and type directly into its terminal to answer a prompt.
+Use arrow keys or `j`/`k` to select a job, Page Up/Down to browse tiles or
+scroll a job's recent output, and type directly into its terminal to answer
+a prompt. When the selected job is waiting for typed input, `j` and `k` go
+to the job; the arrow keys still navigate.
 `INPUT?` flags common password, login and confirmation prompts, including
 terminals that turn echo off. This is a hint, not a guarantee: any running
 tab can accept input, and focus never jumps while you type. Ctrl-C interrupts
 the rollout; it does not undo changes already made. After completion, press
 Enter to return to the shell. Without an interactive terminal, workers run
 in parallel with combined output and no terminal input.
+
+If Quicksilver shows **Tailscale login**, open the authentication URL shown
+in that job's log. The check continues after you sign in. Without a terminal,
+the check instead reports that login is required and tells you which command
+to run before retrying.
 
 ## What the status means
 

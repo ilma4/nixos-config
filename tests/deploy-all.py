@@ -250,7 +250,7 @@ class DeploymentTest(unittest.TestCase):
         run.assert_not_called()
         replace.assert_not_called()
 
-    def test_default_checks_everything_then_asks_then_executes_approved_jobs(self):
+    def test_deploy_schedules_parallel_checks_then_approved_jobs(self):
         events = []
 
         def fake_extra(name, _revision):
@@ -285,7 +285,10 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy, "live_status", side_effect=live),
             patch.object(deploy, "confirm", side_effect=approve),
         ):
-            self.assertEqual(deploy.deploy(None, self.cache_file, {}), 0)
+            self.assertEqual(deploy.deploy("deploy", self.cache_file, {}), 0)
+        checks_run, apply_run = deploy.multiplex.call_args_list
+        self.assertEqual(checks_run.args[1], {name: [] for name in (*deploy.HOSTS, *deploy.EXTRAS)})
+        self.assertEqual(apply_run.args[1], {deploy.PUSH: [], "nas": [deploy.PUSH], "keenetic-keys": [deploy.PUSH]})
         checks = [("check", name) for name in (*deploy.HOSTS, *deploy.EXTRAS)]
         prompts = [("ask", name) for name in (*deploy.HOSTS, *deploy.EXTRAS[:-1]) if name != "quicksilver"]
         self.assertEqual(events, [*checks, *prompts, ("push", "main"),
@@ -812,6 +815,57 @@ class DeploymentTest(unittest.TestCase):
                 with self.assertRaises(expected) as ctx:
                     deploy.probe(*args)
                 self.assertIs(type(ctx.exception), expected)
+
+    def test_quicksilver_relays_login_url_before_waiting_for_sign_in(self):
+        approval = self.home / "approved"
+        url = "https://login.tailscale.com/a/test"
+        spawn = subprocess.Popen
+        program = """
+import sys, time
+from pathlib import Path
+print('# Tailscale SSH requires an additional check.', file=sys.stderr, flush=True)
+print('# To authenticate, visit: ' + sys.argv[1], file=sys.stderr, flush=True)
+for _ in range(150):
+    if Path(sys.argv[2]).exists():
+        print(sys.argv[3])
+        break
+    time.sleep(.02)
+else:
+    sys.exit(1)
+"""
+        output = io.StringIO()
+
+        def display(text):
+            output.write(text)
+            if url in output.getvalue():
+                approval.touch()
+
+        def fake_ssh(command, **kwargs):
+            self.assertEqual(command[:3], ("tailscale", "ssh", "malakhov@quicksilver"))
+            return spawn((sys.executable, "-c", program, url, str(approval), REVISION), **kwargs)
+
+        with (
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(sys, "stderr", Mock(write=display)),
+            patch.object(subprocess, "Popen", side_effect=fake_ssh),
+        ):
+            self.assertEqual(deploy.quicksilver_revision(), REVISION)
+        self.assertEqual(output.getvalue().count(url), 1)
+
+    def test_noninteractive_quicksilver_auth_returns_unavailable_without_printing_url(self):
+        spawn = subprocess.Popen
+        url = "https://login.tailscale.com/a/test"
+        program = f"import sys, time; print({('To authenticate, visit: ' + url)!r}, file=sys.stderr); time.sleep(5)"
+        with (
+            patch.object(sys.stdin, "isatty", return_value=False),
+            patch.object(sys, "stderr", new_callable=io.StringIO) as stderr,
+            patch.object(subprocess, "Popen", side_effect=lambda command, **kwargs:
+                         spawn((sys.executable, "-u", "-c", program), **kwargs)),
+        ):
+            with self.assertRaisesRegex(deploy.TargetUnavailable, "Tailscale SSH login required") as error:
+                deploy.quicksilver_revision()
+        self.assertNotIn(url, str(error.exception))
+        self.assertEqual(stderr.getvalue(), "")
 
     def test_deploy_worker_reports_unavailable_ssh(self):
         deps = {"nas": []}
