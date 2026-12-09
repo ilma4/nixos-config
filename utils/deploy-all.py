@@ -420,25 +420,29 @@ def replace_authorized_keys(name, target, port, before, after):
             raise
 
 
-def review_keys(name, target, keys):
-    desired = keys.keys()
-    before = live_authorized_keys(name)
-    entries = list(authorized_key_entries(before))
-    present = {entry.key for entry in entries if not entry.options}
+def authorized_key_report(target, keys, before, entries, missing):
     restricted = {entry.key for entry in entries if entry.options}
-    extra = [entry for entry in entries if entry.key not in desired]
-    missing = desired - present
-    print(f"SSH keys on {target}:", flush=True)
+    lines = [f"SSH keys on {target}:"]
     for key in sorted(missing):
         state = "missing unrestricted entry" if key in restricted else "missing"
-        print(f"  {state}: {key_label(key, keys[key])}", flush=True)
+        lines.append(f"  {state}: {key_label(key, keys[key])}")
     for entry in entries:
-        state = "present" if entry.key in desired else "extra"
-        print(f"  {state}: {entry.label(keys.get(entry.key, ''))}", flush=True)
-    unparsed = sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in before.splitlines())
-    if unparsed > len(entries):
-        print(f"  Kept {unparsed - len(entries)} unrecognized line(s) unchanged.", flush=True)
-    if missing & restricted:
+        state = ("restricted" if entry.options else "present") if entry.key in keys else "extra"
+        lines.append(f"  {state}: {entry.label(keys.get(entry.key, ''))}")
+    noncomment = sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in before.splitlines())
+    unparsed = noncomment - len(entries)
+    if unparsed:
+        lines.append(f"  {unparsed} unrecognized line(s) left unchanged.")
+    return "\n".join(lines)
+
+
+def review_keys(name, target, keys):
+    before = live_authorized_keys(name)
+    entries = list(authorized_key_entries(before))
+    missing = keys.keys() - {entry.key for entry in entries if not entry.options}
+    extra = [entry for entry in entries if entry.key not in keys]
+    print(authorized_key_report(target, keys, before, entries, missing), flush=True)
+    if any(entry.options and entry.key in missing for entry in entries):
         raise DeployError("Refusing to add an unrestricted copy of a key with SSH options.")
     approved = [entry for entry in extra if confirm(f"Remove extra key from {target}: {entry.label()}?")]
     return {"before": sha256(before.encode()), "remove": [entry.line for entry in approved],
@@ -542,8 +546,9 @@ def github_key_report(desired, registered):
         found, absent = ("present", "missing") if key in desired else ("extra", "-")
         auth = found if key in registered["authentication"] else absent
         signing = found if key in registered["signing"] else absent
-        comments = [desired.get(key)] if desired.get(key) else [
-            installed[key].comment for installed in registered.values() if key in installed
+        comments = [
+            desired.get(key),
+            *(installed[key].comment for installed in registered.values() if key in installed),
         ]
         label = key_label(key) + "".join(f"  {comment!r}" for comment in dict.fromkeys(filter(None, comments)))
         lines.append(f"  {auth:14}  {signing:7}  {label}")
@@ -1109,24 +1114,32 @@ def live_status(job, entry):
     if name in NIX_HOSTS:
         return live_host(job, entry)
     if name == GITHUB_KEY_JOB:
-        desired = public_keys("github-pub-keys").keys()
+        keys = public_keys("github-pub-keys")
+        desired = keys.keys()
         registered = github_registered_keys()
-        missing = ", ".join(f"{len(desired - keys.keys())} {role}" for role, keys in registered.items()
-                            if desired - keys.keys())
-        extras = sum(len(keys.keys() - desired) for keys in registered.values())
+        missing = ", ".join(f"{len(desired - installed.keys())} {role}" for role, installed in registered.items()
+                            if desired - installed.keys())
+        extras = sum(len(installed.keys() - desired) for installed in registered.values())
         detail = [f"missing registrations: {missing}"] if missing else []
         if extras:
             detail.append(f"{extras} extra registration(s) available for review")
-        return ("pending", "; ".join(detail)) if detail else ("deployed", "")
+        if detail:
+            print(github_key_report(keys, registered), flush=True)
+            return "pending", "; ".join(detail)
+        return "deployed", ""
     if name in KEY_JOBS:
-        desired = public_keys().keys()
-        entries = list(authorized_key_entries(live_authorized_keys(name)))
-        missing = desired - {entry.key for entry in entries if not entry.options}
-        extras = sum(entry.key not in desired for entry in entries)
+        keys = public_keys()
+        before = live_authorized_keys(name)
+        entries = list(authorized_key_entries(before))
+        missing = keys.keys() - {entry.key for entry in entries if not entry.options}
+        extras = sum(entry.key not in keys for entry in entries)
         detail = [f"{len(missing)} main key(s) missing"] if missing else []
         if extras:
             detail.append(f"{extras} extra key(s) available for review")
-        return ("pending", "; ".join(detail)) if detail else ("deployed", "")
+        if detail:
+            print(authorized_key_report(job.desired["destination"], keys, before, entries, missing), flush=True)
+            return "pending", "; ".join(detail)
+        return "deployed", ""
     if name == "tailscale":
         # Keep the controlling terminal for sudo when the age key is root-only.
         result = probe(*terraform_command("status"), timeout=180, ok=(0, 2),
@@ -1136,15 +1149,19 @@ def live_status(job, entry):
     receiver = (ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
     command = shlex.join(("sudo", "-n", "unshare", "--mount", "--propagation", "private",
                           "bash", "-c", receiver, "status-recovery-bc250"))
-    version, boot, keys = probe(*PROBE_SSH, "--", BC250, command, timeout=60).stdout.split("\n", 2)
+    version, boot, before = probe(*PROBE_SSH, "--", BC250, command, timeout=60).stdout.split("\n", 2)
     release = re.match(r"\d{2}\.\d{2}(?=\.|$)", version)
     if not release or boot not in ("match", "mismatch"):
         raise DeployError("unexpected recovery partition status")
     pending = []
     if release[0] != job.desired["release"]:
         pending.append(f"want {job.desired['release']}")
-    if key_fingerprint(plain_keys(keys)) != job.desired["keys"]:
+    if key_fingerprint(plain_keys(before)) != job.desired["keys"]:
         pending.append("SSH keys differ")
+        keys = public_keys()
+        entries = list(authorized_key_entries(before))
+        missing = keys.keys() - {entry.key for entry in entries if not entry.options}
+        print(authorized_key_report(f"{BC250}:{RECOVERY_PARTITION}", keys, before, entries, missing), flush=True)
     if boot != "match":
         pending.append("boot entry or files differ")
     return ("pending" if pending else "deployed", "; ".join([version, *pending]))

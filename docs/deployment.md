@@ -121,6 +121,11 @@ live recovery partition's release, embedded keys, and systemd-boot files.
 The recovery check uses read-only mounts in a private namespace; it does not
 reboot or test booting the image.
 
+When keys differ, select the target's dashboard tile or tab to see present,
+missing, and extra keys by fingerprint, with comments, SSH options, and
+separate authentication and signing statuses for GitHub. The summary and
+cache keep only the short result.
+
 Refresh saves the result and its UTC check time. `unavailable` means the
 SSH connection could not be established or was lost (including access
 failures); `unknown` means the check failed for another reason. Refresh exits

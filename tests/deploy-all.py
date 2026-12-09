@@ -736,6 +736,50 @@ class DeploymentTest(unittest.TestCase):
         self.assertRegex(observation["checked_at"], r"^\d{4}-\d{2}-\d{2}T.*\+00:00$")
         self.assertEqual(deploy.offer_reason(job, cache[name]), "1 main key missing")
 
+    def test_refresh_reports_key_details_in_job_output_not_the_summary_or_cache(self):
+        first, second, third, fourth = (device_key(byte) for byte in (b"a", b"b", b"c", b"d"))
+        keys = {first: "workstation", second: "laptop", third: "new key"}
+        auth = {first: deploy.GitHubKey(1, "registered workstation"),
+                fourth: deploy.GitHubKey(4, "retired key")}
+        signing = {key: deploy.GitHubKey(None) for key in keys}
+        options = 'from="192.0.2.0/24"'
+        with (
+            patch.object(deploy, "HOSTS", ()),
+            patch.object(deploy, "EXTRAS", ("bc250-keys", "hetzner-keys", deploy.GITHUB_KEY_JOB)),
+            patch.object(deploy, "parent_revision", return_value=REVISION),
+            patch.object(deploy, "jj", return_value=""),
+            patch.object(deploy, "public_keys", return_value=keys),
+            patch.object(deploy, "live_authorized_keys", side_effect=[
+                f"{first} remote comment\n{options} {second}\n{fourth} old key\ninvalid line\n",
+                "\n".join(keys),
+            ]) as authorized,
+            patch.object(deploy, "github_registered_keys", return_value={
+                "authentication": auth, "signing": signing,
+            }) as registered,
+            patch.object(deploy, "confirm") as confirm,
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+        ):
+            self.assertEqual(deploy.show_status(self.cache_file, {}, refresh=True), 0)
+        logs, summary = stdout.getvalue().split("Live status summary:")
+        self.assertIn(f"present: {deploy.key_label(first)}  'remote comment'", logs)
+        self.assertIn(f"missing unrestricted entry: {deploy.key_label(second)}  'laptop'", logs)
+        self.assertIn(f"restricted: {deploy.key_label(second)}  'laptop'  (options: {options!r})", logs)
+        self.assertIn(f"missing: {deploy.key_label(third)}  'new key'", logs)
+        self.assertIn(f"extra: {deploy.key_label(fourth)}  'old key'", logs)
+        self.assertIn("1 unrecognized line(s)", logs)
+        self.assertNotIn(f"SSH keys on {deploy.HETZNER}:", logs)
+        self.assertIn("Authentication  Signing  Key", logs)
+        self.assertIn(f"missing         present  {deploy.key_label(second)}  'laptop'", logs)
+        self.assertIn(f"extra           -        {deploy.key_label(fourth)}  'retired key'", logs)
+        self.assertIn("'registered workstation'", logs)
+        self.assertIn("2 main key(s) missing; 1 extra key(s) available for review", summary)
+        self.assertIn("missing registrations: 2 authentication; 1 extra registration(s) available for review", summary)
+        self.assertNotIn("SHA256:", summary)
+        self.assertNotIn("SHA256:", self.cache_file.read_text())
+        self.assertEqual(authorized.call_count, 2)
+        registered.assert_called_once_with()
+        confirm.assert_not_called()
+
     def test_refresh_can_cache_a_target_without_a_deployment_record(self):
         job = deploy.Job("hetzner-keys", {"keys": "desired"}, lambda: None)
         cache = {}
@@ -875,7 +919,7 @@ else:
         self.assertEqual(states, {"nas": "unavailable"})
 
     def test_live_keys_does_not_count_commented_or_restricted_keys(self):
-        job = deploy.Job("bc250-keys", {}, lambda: None)
+        job = deploy.Job("bc250-keys", {"destination": deploy.BC250}, lambda: None)
         first, second = device_key(b"a"), device_key(b"b")
         with (
             patch.object(deploy, "public_keys", return_value={first: "", second: ""}),
@@ -1004,19 +1048,27 @@ else:
                 deploy.terraform_command("status")
 
     def test_live_recovery_checks_release_keys_and_boot_files(self):
-        keys = "ssh-ed25519 first\n"
-        job = deploy.Job("recovery", {"release": "26.11", "keys": deploy.sha256(keys.encode())},
+        first, second = device_key(b"a"), device_key(b"b")
+        job = deploy.Job("recovery", {"release": "26.11", "keys": deploy.key_fingerprint([first])},
                          lambda: None)
-        with patch.object(deploy, "probe", return_value=SimpleNamespace(
-            stdout="26.05.old\nmismatch\nssh-ed25519 other\n"
-        )):
+        with (
+            patch.object(deploy, "public_keys", return_value={first: "new key"}),
+            patch.object(deploy, "probe", return_value=SimpleNamespace(
+                stdout=f"26.05.old\nmismatch\n{second} old key\n"
+            )),
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+        ):
             self.assertEqual(deploy.live_status(job, None), (
                 "pending", "26.05.old; want 26.11; SSH keys differ; boot entry or files differ"
             ))
-        with patch.object(deploy, "probe", return_value=SimpleNamespace(
-            stdout=f"26.11.current\nmatch\n{keys}"
-        )):
+            self.assertIn(f"missing: {deploy.key_label(first)}  'new key'", stdout.getvalue())
+            self.assertIn(f"extra: {deploy.key_label(second)}  'old key'", stdout.getvalue())
+        with (
+            patch.object(deploy, "probe", return_value=SimpleNamespace(stdout=f"26.11.current\nmatch\n{first}\n")),
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+        ):
             self.assertEqual(deploy.live_status(job, None), ("deployed", "26.11.current"))
+            self.assertEqual(stdout.getvalue(), "")
 
     def test_explicit_recovery_records_baseline_without_publishing_hosts(self):
         job = deploy.Job("recovery", {"release": "26.11", "keys": "new"}, lambda: "bc250:ISO")
