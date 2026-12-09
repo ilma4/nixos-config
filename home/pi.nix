@@ -7,13 +7,6 @@
   cfg = config.i4.pi;
   nodejs = pkgs.nodejs_24;
   agentDir = "${config.home.homeDirectory}/.pi/agent";
-  piExtensions = [
-    "npm:@juicesharp/rpiv-ask-user-question"
-    "npm:@juicesharp/rpiv-web-tools"
-    "git:github.com/alexei-ciobanu/pi-compaction-autocontinue"
-    "npm:@howaboua/pi-codex-conversion"
-    "npm:@howaboua/pi-codex-provider"
-  ];
 
   haPiScript = pkgs.writeShellScriptBin "ha-pi" (lib.replaceStrings
     ["@ssh@" "@node@" "@extension@"]
@@ -45,11 +38,26 @@
 
     # Use the managed launcher explicitly, even if an old pi shadows it.
     pi() { ${lib.escapeShellArg "${agentDir}/bin/pi"} "$@"; }
-    ${lib.concatMapStringsSep "\n" (extension: "    pi install ${lib.escapeShellArg extension}") piExtensions}
+    ${lib.concatMapStringsSep "\n" (extension: "    pi install ${lib.escapeShellArg extension}") cfg.packages}
     pi update --all
   '';
 in {
-  options.i4.pi.enable = lib.mkEnableOption "pi";
+  options.i4.pi = {
+    enable = lib.mkEnableOption "pi";
+    packages = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      internal = true;
+      readOnly = true;
+      description = "Package sources installed by i4-update-pi and compared by the deployment inventory.";
+      default = [
+        "npm:@juicesharp/rpiv-ask-user-question"
+        "npm:@juicesharp/rpiv-web-tools"
+        "git:github.com/alexei-ciobanu/pi-compaction-autocontinue"
+        "npm:@howaboua/pi-codex-conversion"
+        "npm:@howaboua/pi-codex-provider"
+      ];
+    };
+  };
 
   config = lib.mkIf cfg.enable {
     i4.codex.enable = lib.mkDefault true; #

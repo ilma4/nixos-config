@@ -62,6 +62,41 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(directory, str(zed))
         self.assertEqual(items["Extensions"], ["extra"])
 
+    def test_pi_reads_global_package_registrations_and_extension_entry_points(self):
+        root = self.home / ".pi/agent"
+        self.put(root / "settings.json", json.dumps({
+            "packages": [
+                {"source": "npm:@scope/managed@1.2.0", "extensions": ["*"]},
+                "npm:extra@2",
+                "https://github.com/me/managed.git@main",
+                "https://user:token@private.example/some/repo.git",
+            ],
+            "extensions": ["../outside.ts", "./extensions/extra.js", "./extra-dir", "builtin:session-name"],
+        }))
+        self.put(root / "extensions/managed.ts")
+        self.put(root / "extensions/extra.js")
+        self.put(root / "extensions/folder/index.ts")
+        self.put(root / "extensions/manifest/package.json", '{"pi":{"extensions":["./src/main.ts"]}}')
+        self.put(root / "extensions/manifest/src/main.ts")
+        self.put(root / "extra-dir/another.js")
+        self.put(root / "extensions/extra.js.bak")
+        self.put(root / "extensions/not-an-extension/nested/index.ts")
+        (root / "extensions/store.ts").symlink_to("/nix/store/fake-store-extension.ts")
+        self.put(root / "tmp/extensions/cached/index.ts")
+        self.put(root.parent / "outside.ts")
+        with patch.dict(os.environ, PI_CODING_AGENT_DIR=""):
+            directory, items = deploy_inventory.inventory("pi", {
+                "home": str(self.home),
+                "packages": ["npm:@scope/managed", "git:github.com/me/managed"],
+                "files": [".pi/agent/extensions/managed.ts"],
+            })
+        self.assertEqual(directory, str(root))
+        self.assertEqual(items, {
+            "Pi packages": ["git:private.example/some/repo", "npm:extra"],
+            "Extensions": [str(root.parent / "outside.ts"), "extensions/extra.js", "extensions/folder/index.ts",
+                           "extensions/manifest/src/main.ts", "extra-dir/another.js"],
+        })
+
 
 if __name__ == "__main__":
     unittest.main()

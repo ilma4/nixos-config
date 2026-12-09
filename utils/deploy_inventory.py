@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+from urllib.parse import urlsplit
 
 
 def children(directory):
@@ -33,7 +34,10 @@ def file_exists(path):
 
 def read_json(path):
     try:
-        return json.loads(path.read_text())
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(value, dict):
+            raise ValueError("expected a JSON object")
+        return value
     except FileNotFoundError:
         return {}
     except ValueError as error:
@@ -112,11 +116,103 @@ def zed_inventory(settings):
     return str(root), inventories
 
 
+def pi_source(source, root):
+    """Compare registrations by package identity, independent of pin or Git URL spelling."""
+    if not isinstance(source, str) or not source:
+        raise ValueError("Invalid package source in Pi settings")
+    if source.startswith("npm:"):
+        # A scoped name starts with @; split off a possible version only after it.
+        spec = source[4:].strip()
+        end = spec.find("@", 1)
+        name = spec if end < 0 else spec[:end]
+        if not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+", name):
+            raise ValueError("Invalid npm package source in Pi settings")
+        return f"npm:{name}"
+    if source.startswith(("git:", "https://", "http://", "ssh://", "git://", "git@")):
+        remote = source.removeprefix("git:")
+        if "://" not in remote:
+            remote = "https://" + re.sub(r"^[^/@]+@([^/:]+):", r"\1/", remote)
+        url = urlsplit(remote)
+        repo = url.path.split("@", 1)[0].strip("/").removesuffix(".git")
+        if not url.hostname or not repo:
+            raise ValueError("Invalid Git package source in Pi settings")
+        # Do not expose credentials embedded in an HTTPS URL.
+        return f"git:{url.hostname}/{repo}"
+    return Path(os.path.abspath(root / Path(source).expanduser()))
+
+
+def pi_entrypoints(directory):
+    manifest = read_json(directory / "package.json").get("pi")
+    if isinstance(manifest, dict):
+        declared = [Path(os.path.abspath(directory / entry)) for entry in manifest.get("extensions") or []]
+        if found := [path for path in declared if file_exists(path)]:
+            return found
+    for name in ("index.ts", "index.js"):
+        if file_exists(directory / name):
+            return [directory / name]
+    return []
+
+
+def pi_extensions(directory):
+    if found := pi_entrypoints(directory):
+        yield from found
+        return
+    for path in entries(directory):
+        if path.is_dir() and path.name != "node_modules":
+            yield from pi_entrypoints(path)
+        elif path.suffix in (".ts", ".js") and file_exists(path):
+            yield path
+
+
+def pi_inventory(settings):
+    home = Path(settings["home"])
+    root = Path(os.environ.get("PI_CODING_AGENT_DIR") or home / ".pi/agent").expanduser().absolute()
+    live = read_json(root / "settings.json")
+    managed_files = {home / path for path in settings["files"]}
+
+    def unconfigured(path):
+        return path not in managed_files and unmanaged(path)
+
+    def display(path):
+        return str(path.relative_to(root) if path.is_relative_to(root) else path)
+
+    managed_packages = {pi_source(source, root) for source in settings["packages"]}
+    packages = set()
+    for entry in live.get("packages") or []:
+        source = entry["source"] if isinstance(entry, dict) else entry
+        package = pi_source(source, root)
+        if package not in managed_packages:
+            if isinstance(package, Path):
+                if unconfigured(package) and package.exists():
+                    packages.add(display(package))
+            else:
+                # Pi records global installs in settings.json; unused caches
+                # and the release's bundled node_modules are not registrations.
+                packages.add(package)
+
+    paths = set(pi_extensions(root / "extensions"))
+    for source in live.get("extensions") or []:
+        if source.startswith(("builtin:", "!", "+", "-")) or "*" in source or "?" in source:
+            continue  # These select existing resources; they don't install new ones.
+        path = Path(os.path.abspath(root / Path(source).expanduser()))
+        if path.is_dir():
+            paths.update(pi_extensions(path))
+        elif file_exists(path):
+            paths.add(path)
+    extensions = {display(path) for path in paths if unconfigured(path)}
+    return str(root), {"Pi packages": sorted(packages), "Extensions": sorted(extensions)}
+
+
 def inventory(app, settings):
     if app == "zed":
         return zed_inventory(settings)
+    if app == "pi":
+        return pi_inventory(settings)
     raise ValueError(f"Unknown inventory: {app}")
 
 
 if __name__ == "__main__":
-    print(json.dumps(inventory(sys.argv[1], json.loads(sys.argv[2]))))
+    settings = json.loads(sys.argv[2])
+    if Path.home().resolve() != Path(settings["home"]).resolve():
+        sys.exit(f"Inventory must run as the user with home {settings['home']}")
+    print(json.dumps(inventory(sys.argv[1], settings)))

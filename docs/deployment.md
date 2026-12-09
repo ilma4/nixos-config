@@ -13,6 +13,7 @@ SSH access used for the previous Bash script:
 ./utils/deploy-all.py status --refresh --revision main@origin
 ./utils/deploy-all.py github-keys --parent
 ./utils/deploy-all.py zed             # list unmanaged Zed extensions and downloads
+./utils/deploy-all.py pi              # list unmanaged global Pi extensions and packages
 ```
 
 Zsh completion for targets, flags, and Jujutsu bookmarks is installed when
@@ -113,8 +114,10 @@ the last successful deployment per target, with its UTC date and deployment
 inputs. A failure or a declined offer does not clear a previous success.
 `status` uses the last observation if it was checked against the current
 inputs. Otherwise it compares the recorded deployment, if any, with the
-desired inputs. Status compares Nix hosts and the recovery release with `@-`
-by default, and uses the working copy for other inputs.
+desired inputs. Status compares Nix hosts, the recovery release, and the
+Zed/Pi inventories with `@-` by default, and uses the working copy for other
+inputs. Older revisions that don't expose the inventory settings cannot be
+audited against those settings.
 It may need locally missing Nix inputs to evaluate the desired recovery release.
 
 ### Zed inventory
@@ -133,6 +136,21 @@ packages. A downloaded copy is reported even if Nix provides its own copy of
 the tool. The scan covers Zed's standard per-user data directory, not project
 dependencies, npm caches, or tool installations elsewhere in the user's PATH.
 Findings are informational: the script does not propose or perform changes.
+
+### Pi inventory
+
+`pi` runs only the read-only Pi inventory. Like Zed, it is included in
+`status --refresh` and the default deployment preflight. It checks profiles
+with `i4.pi.enable` set. Global package registrations (including npm and Git)
+are compared with the sources installed by `i4-update-pi`. The report also
+lists unmanaged global extension files, directories and explicit paths from
+Pi settings. It does not scan project-local extensions, temporary caches,
+or run Pi, npm, or extension code.
+
+To check the Android VM, run from the guest itself or from the macOS account
+that can access the running `android` Lima instance. The audit uses
+`LIMA_HOME` if set, otherwise `/Volumes/Extra/android-lima`. It does not
+start the VM if it is stopped.
 
 The cache does not detect drift on its own. Use `status --refresh` to check
 the running Nix host revisions and BC250's managed files, read installed SSH

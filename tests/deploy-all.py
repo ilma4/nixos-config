@@ -785,6 +785,7 @@ class DeploymentTest(unittest.TestCase):
         name = f"{deploy.LOCAL}-zed"
         with (
             patch.object(deploy, "audit_targets", return_value=(name,)),
+            patch.object(deploy, "local_output", return_value="msi-modern"),
             patch.object(deploy, "HOSTS", ()),
             patch.object(deploy, "EXTRAS", ()),
             patch.object(deploy, "parent_revision", return_value=REVISION),
@@ -810,6 +811,21 @@ class DeploymentTest(unittest.TestCase):
         with patch.object(deploy, "audit_settings", return_value=None), patch.object(deploy, "audit_probe") as probe:
             self.assertEqual(deploy.live_audit("nas-zed", REVISION), ("reported", "zed is not enabled for ilma4"))
         probe.assert_not_called()
+
+    def test_android_pi_audit_never_starts_lima_vm(self):
+        args = ("android-vm", "ilma4", "/home/ilma4.guest", "pi", {})
+        with (
+            patch.object(deploy.platform, "system", return_value="Darwin"),
+            patch.object(deploy.shutil, "which", return_value="/somewhere/limactl"),
+            patch.object(deploy, "probe", side_effect=[SimpleNamespace(stdout="Stopped")]) as probe,
+        ):
+            with self.assertRaisesRegex(deploy.TargetUnavailable, "not running"):
+                deploy.audit_probe(*args)
+            self.assertEqual(probe.call_args.args[:2], ("limactl", "list"))
+            probe.assert_called_once()
+            probe.side_effect = [SimpleNamespace(stdout="Running"), SimpleNamespace(stdout="[]")]
+            self.assertEqual(deploy.audit_probe(*args), "[]")
+            self.assertEqual(probe.call_args.args[:3], ("limactl", "shell", "--start=false"))
 
     def test_refresh_can_cache_a_target_without_a_deployment_record(self):
         job = deploy.Job("hetzner-keys", {"keys": "desired"}, lambda: None)

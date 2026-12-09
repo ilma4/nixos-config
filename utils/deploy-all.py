@@ -46,8 +46,9 @@ LOCAL = "local:" + socket.gethostname()
 BC250_JOB = "bc250"
 NIX_HOSTS = (LOCAL, "nas", "quicksilver")
 HOSTS = (*NIX_HOSTS, BC250_JOB)
-AUDIT_APPS = ("zed",)
 AUDIT_HOSTS = ("msi-modern", "quicksilver", "nas")
+AUDIT_CONFIGS = {"zed": AUDIT_HOSTS, "pi": (*AUDIT_HOSTS, "android-vm")}
+AUDIT_APPS = tuple(AUDIT_CONFIGS)
 TARGET_GROUPS = {
     BC250_JOB: ("bc250", "config"),
     "bc250-keys": ("bc250", "keys"),
@@ -1120,7 +1121,7 @@ def storage_sftp(target, port, commands):
 
 def audit_targets(apps):
     local = local_output()
-    return tuple(f"{LOCAL if config == local else config}-{app}" for app in apps for config in AUDIT_HOSTS)
+    return tuple(f"{LOCAL if config == local else config}-{app}" for app in apps for config in AUDIT_CONFIGS[app])
 
 
 def local_output():
@@ -1129,7 +1130,7 @@ def local_output():
 
 def is_audit(name):
     host, _, app = name.rpartition("-")
-    return app in AUDIT_APPS and (host in AUDIT_HOSTS or host == LOCAL)
+    return (local_output() if host == LOCAL else host) in AUDIT_CONFIGS.get(app, ())
 
 
 def deployment_groups():
@@ -1140,7 +1141,7 @@ def deployment_groups():
     }
 
 
-AUDIT_SETTINGS = """usr:
+AUDIT_SETTINGS = {"zed": """usr:
 let zed = usr.programs.zed-editor or {}; in
 if (usr.i4.zed.enable or false) || (zed.enable or false) then {
   home = usr.home.homeDirectory;
@@ -1153,15 +1154,23 @@ if (usr.i4.zed.enable or false) || (zed.enable or false) then {
         (builtins.attrNames (zed.userSettings.auto_install_extensions or {}))
     else []);
 } else null
-"""
+""", "pi": """usr:
+if usr.i4.pi.enable or false then {
+  home = usr.home.homeDirectory;
+  packages = usr.i4.pi.packages or (throw "This revision does not expose the Pi package inventory settings");
+  files = map (file: file.target)
+    (builtins.filter (file: file.enable && builtins.match "[.]pi/agent/.*" file.target != null)
+      (builtins.attrValues usr.home.file));
+} else null
+"""}
 
 
-def audit_settings(config, user, revision):
+def audit_settings(config, user, app, revision):
     outputs = "darwinConfigurations" if config == "quicksilver" else "nixosConfigurations"
     with flake_ref(revision) as flake:
         result = probe("nix", "eval", "--no-update-lock-file", "--json",
                        f"{flake}&rev={revision}#{outputs}.{config}.config.home-manager.users.{user}",
-                       "--apply", AUDIT_SETTINGS, timeout=60)
+                       "--apply", AUDIT_SETTINGS[app], timeout=60)
     return json.loads(result.stdout)
 
 
@@ -1173,9 +1182,22 @@ def audit_probe(host, user, home, app, settings):
             raise TargetUnavailable(f"Run this audit as {user} (configured home: {home})")
         return probe(sys.executable, *args).stdout
     path = f"{home}/.nix-profile/bin:/etc/profiles/per-user/{user}/bin:/run/current-system/sw/bin:/usr/bin:/bin"
-    command = shlex.join(("env", f"PATH={path}", "python3", *args))
+    remote = ("env", f"PATH={path}", "python3", *args)
+    command = shlex.join(remote)
     if host == "quicksilver":
         return quicksilver_probe(command)
+    if host == "android-vm":
+        if platform.system() != "Darwin" or not shutil.which("limactl"):
+            raise TargetUnavailable("Run this audit from the Android VM or its macOS Lima host")
+        lima_env = dict(os.environ, LIMA_HOME=os.environ.get("LIMA_HOME") or "/Volumes/Extra/android-lima")
+        try:
+            status = probe("limactl", "list", "--format", "{{.Status}}", "android", env=lima_env).stdout.strip()
+        except DeployError as error:
+            raise TargetUnavailable(f"Cannot locate the Android Lima VM: {error}") from error
+        if status != "Running":
+            raise TargetUnavailable("The Android Lima VM is not running or is not accessible to this user")
+        return probe("limactl", "shell", "--start=false", "--workdir", "/", "android", "--", *remote,
+                     env=lima_env).stdout
     try:
         return probe(*PROBE_SSH, "--", f"{user}@{host}.local", command).stdout
     except TargetUnavailable:
@@ -1186,7 +1208,7 @@ def live_audit(name, revision):
     host, app = name.rsplit("-", 1)
     config = local_output() if host == LOCAL else host
     user = "malakhov" if config == "quicksilver" else "ilma4"
-    settings = audit_settings(config, user, revision)
+    settings = audit_settings(config, user, app, revision)
     if settings is None:
         return "reported", f"{app} is not enabled for {user}"
     root, items = json.loads(audit_probe(host, user, settings["home"], app, settings))
