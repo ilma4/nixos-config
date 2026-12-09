@@ -17,6 +17,7 @@
     "${modules}/sops.nix"
     "${modules}/apps.nix"
     "${modules}/desktop-fonts.nix"
+    "${modules}/ssh-tpm-host-key.nix"
 
     # Include the results of the hardware scan.
     ./hardware-configuration.nix

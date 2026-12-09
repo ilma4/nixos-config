@@ -29,6 +29,7 @@ in {
     "${modules}/sops.nix"
     "${modules}/notifications.nix"
     "${modules}/docker-compose.nix"
+    "${modules}/ssh-tpm-host-key.nix"
     ./samba.nix
 
     ./hdd-idle-guard.nix
