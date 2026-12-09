@@ -91,13 +91,14 @@ to the job; the arrow keys still navigate.
 terminals that turn echo off. This is a hint, not a guarantee: any running
 tab can accept input, and focus never jumps while you type. Ctrl-C interrupts
 the rollout; it does not undo changes already made. After completion, press
-Enter to return to the shell. Without an interactive terminal, workers run
+Enter to leave the dashboard. Without an interactive terminal, workers run
 in parallel with combined output and no terminal input.
 
-If Quicksilver shows **Tailscale login**, open the authentication URL shown
-in that job's log. The check continues after you sign in. Without a terminal,
-the check instead reports that login is required and tells you which command
-to run before retrying.
+If Quicksilver shows **Tailscale login**, select its tab and press Enter to
+open the sign-in page in your default browser. If the browser doesn't open,
+copy the URL from the job log. The check continues after you sign in.
+Without a terminal, the check reports that login is required and tells you
+which command to run before retrying.
 
 ## What the status means
 
@@ -180,8 +181,11 @@ From a terminal, run:
 
 The command first reads GitHub's public key lists without a token. It only
 asks for a one-time browser login as `ilma4` when a registration is missing
-or you approve removal of an extra registration. This
-requires a version of `gh` whose `auth logout` revokes OAuth tokens (its help
+or you approve removal of an extra registration. When the dashboard shows
+**GitHub login**, select the `github-keys` tab, note the one-time code in the
+log, and press Enter to open the sign-in page.
+
+This requires a version of `gh` whose `auth logout` revokes OAuth tokens (its help
 shows `--no-revoke`). The script requests the key-write scopes only for that
 login. It ignores token environment overrides, leaves your normal `gh` login
 untouched, and revokes the temporary token even if a key change fails.

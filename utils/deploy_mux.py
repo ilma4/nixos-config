@@ -28,6 +28,7 @@ STATE_STYLE = {
     "running": ("Running", ">", 36),
     "input": ("INPUT?", "?", 36),
     "auth": ("Tailscale login", "?", 36),
+    "github-auth": ("GitHub login", "?", 36),
     "completed": ("Success", "+", 32),
     "deployed": ("Up to date", "+", 32),
     "pending": ("Pending", "~", 33),
@@ -44,7 +45,15 @@ PROMPT = re.compile(r"(?:password|passphrase)[^\n]*:\s*$|press (?:enter|return)|
                     r"\[[Yy]/[Nn]\]|\?\s*$", re.I | re.M)
 TAILSCALE_AUTH = re.compile(r"Tailscale SSH requires an additional check|"
                             r"To authenticate, visit:\s*https://login\.tailscale\.com/", re.I)
+TAILSCALE_LOGIN_URL = re.compile(
+    r"\s*#?\s*To authenticate, visit:[ \t]*(https://login\.tailscale\.com/\S+)[ \t]*"
+)
+GITHUB_AUTH = re.compile(r"Press Enter to open https://github\.com/login/\S+ in your browser", re.I)
+GITHUB_LOGIN_URL = re.compile(
+    r"\s*Open this URL to continue in your web browser:[ \t]*(https://github\.com/login/\S+)[ \t]*"
+)
 ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+ENTER = ("\n", "\r", curses.KEY_ENTER)
 
 
 def worker_state(returncode):
@@ -94,14 +103,15 @@ class Pane:
         self.tail = ""
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.attention = False
-        self.browser_auth = False
+        self.browser_auth = self.auth_url = self.browser = None
+        self.browser_failed = False
         self.echo = True
         self.started = self.ended = None
 
     def label(self, now):
         state = self.state
         if state == "running":
-            state = "input" if self.attention else "auth" if self.browser_auth else state
+            state = self.browser_auth or ("input" if self.attention else state)
         label = STATE_STYLE[state][0]
         if self.started is not None:
             minutes, seconds = divmod(int((self.ended or now) - self.started), 60)
@@ -143,17 +153,56 @@ class Pane:
                 raise
             data = b""
         chunk = self.decoder.decode(data, final=not data)
-        rows = (self.tail + chunk).split("\n")
+        previous_tail = self.tail
+        rows = (previous_tail + chunk).split("\n")
         self.lines.extend(row.rstrip("\r").rsplit("\r", 1)[-1][-4096:] for row in rows[:-1])
         self.tail = rows[-1][-4096:]
-        recent = "\n".join(rows)[-1024:]
+        recent = ESCAPE.sub("", "\n".join(rows)[-1024:])
         if TAILSCALE_AUTH.search(recent):
-            self.browser_auth = True
-        elif any(row.strip() for row in rows):
-            self.browser_auth = False
-        if PROMPT.search(recent):
-            self.attention = True
+            self.browser_auth = "auth"
+            for row in rows[:-1]:
+                # Only open a complete, explicitly advertised HTTPS login URL
+                # on the Tailscale login origin, never an arbitrary log link.
+                if match := TAILSCALE_LOGIN_URL.fullmatch(clean_line(row)):
+                    self.auth_url = match[1]
+        elif GITHUB_AUTH.search(recent):
+            # gh opens the browser itself once Enter reaches its PTY.
+            if not GITHUB_AUTH.search(ESCAPE.sub("", previous_tail)):
+                self.browser_auth = "github-auth"
+                self.auth_url = None
+        else:
+            for row in rows[:-1]:
+                # gh can print just the URL (e.g. with GH_PROMPT_DISABLED).
+                if match := GITHUB_LOGIN_URL.fullmatch(clean_line(row)):
+                    self.browser_auth, self.auth_url = "github-auth", match[1]
+                    break
+            else:
+                if any(row.strip() for row in rows[:-1]):
+                    self.clear_browser_prompt()
+                if PROMPT.search(recent):
+                    self.attention = True
         return data
+
+    def clear_browser_prompt(self):
+        self.browser_auth = self.auth_url = None
+        self.browser_failed = False
+
+    def poll_browser(self):
+        if self.browser is not None and (status := self.browser.poll()) is not None:
+            self.browser_failed = status != 0
+            self.browser = None
+
+    def open_auth_url(self):
+        if self.browser is not None or not self.auth_url:
+            return
+        try:
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            self.browser = subprocess.Popen((opener, self.auth_url), stdin=subprocess.DEVNULL,
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                            start_new_session=True)
+            self.browser_failed = False
+        except OSError:
+            self.browser_failed = True
 
     def close(self):
         if self.fd is not None:
@@ -212,8 +261,8 @@ def overview_tiles(panes, deps, history, now):
         state, label = pane.label(now)
         if state == "input":
             detail = "Select job to respond"
-        elif state == "auth":
-            detail = "Open URL in job log"
+        elif state in ("auth", "github-auth"):
+            detail = "Select tab, Enter" if pane.auth_url or state == "github-auth" else "Waiting for URL…"
         elif state in ("queued", "blocked") and deps[name]:
             waiting = ", ".join(parent for parent in deps[name] if panes[parent].state != "completed")
             detail = ("Needs " if state == "blocked" else "Waiting for ") + waiting
@@ -309,8 +358,14 @@ def draw(screen, names, panes, deps, history, selected, finished, offset, styles
     else:
         step, offset = draw_tiles(canvas, panes, deps, history, now, offset, 2, x,
                                   panel_height, log_width, styles, spinner)
-    help_text = ("Finished — Enter/q exit | ↑/↓ or j/k tabs | PgUp/Dn scroll" if finished else
-                 "↑/↓ or j/k tabs | PgUp/Dn scroll | Type to reply | Ctrl-C cancel")
+    if finished:
+        help_text = "Finished — Enter/q exit | ↑/↓ or j/k tabs | PgUp/Dn scroll"
+    elif pane and pane.fd is not None and pane.browser_failed and pane.auth_url:
+        help_text = "Couldn't open browser — copy the URL or press Enter to retry"
+    elif pane and pane.fd is not None and (pane.auth_url or pane.browser_auth == "github-auth"):
+        help_text = "Enter: open login in browser | ↑/↓ or j/k tabs | Ctrl-C cancel"
+    else:
+        help_text = "↑/↓ or j/k tabs | PgUp/Dn scroll | Type to reply | Ctrl-C cancel"
     canvas.put(height - 1, 0, help_text.ljust(width - 1), width - 1, curses.A_REVERSE)
     screen.refresh()
     return (panel_height, log_width), step, offset
@@ -345,6 +400,7 @@ def dashboard(screen, commands, deps, history):
         try:
             while True:
                 for name, pane in panes.items():
+                    pane.poll_browser()
                     if pane.state == "queued":
                         parents = [panes[key].state for key in deps[name]]
                         if any(state in FINAL and state != "completed" for state in parents):
@@ -393,7 +449,7 @@ def dashboard(screen, commands, deps, history):
                     continue
                 pane = panes.get(names[selected])
                 # Don't steal letters from passwords or other detected text prompts.
-                typing = pane and pane.fd is not None and (pane.attention or not pane.echo)
+                typing = pane and pane.fd is not None and (not pane.echo or (pane.attention and not pane.browser_auth))
                 if key in (curses.KEY_UP, curses.KEY_LEFT, curses.KEY_DOWN, curses.KEY_RIGHT) or (
                     key in ("j", "k") and not typing
                 ):
@@ -403,15 +459,20 @@ def dashboard(screen, commands, deps, history):
                 elif key in (curses.KEY_PPAGE, curses.KEY_NPAGE):
                     direction = 1 if key == curses.KEY_PPAGE else -1
                     offset = max(0, offset + step * direction * (1 if selected else -1))
-                elif done and key in ("\n", "\r", "q", curses.KEY_ENTER):
+                elif done and (key in ENTER or key == "q"):
                     break
                 elif pane and pane.fd is not None:
+                    if key in ENTER and (pane.auth_url or pane.browser_auth == "auth"):
+                        pane.open_auth_url()
+                        continue
                     chars = {curses.KEY_BACKSPACE: "\x7f", curses.KEY_ENTER: "\r",
                              curses.KEY_DC: "\x1b[3~"}.get(key, key)
                     if isinstance(chars, str):
                         os.write(pane.fd, chars.encode())
                         if chars in ("\n", "\r"):
                             pane.attention = False
+                            if pane.browser_auth == "github-auth":
+                                pane.clear_browser_prompt()
         finally:
             active = [p for p in panes.values() if p.proc and p.state not in FINAL]
             for pane in active:

@@ -102,18 +102,18 @@ else: sys.exit(1)
             self.assertTrue(any("Unavailable" in args[2] and args[-1] == styles["unavailable"]
                                 for args, _ in view.put.call_args_list))
 
-    def test_vim_keys_navigate_but_are_passed_through_to_password_prompt(self):
-        commands = {"login": [sys.executable, "-c",
-                              "import getpass; assert getpass.getpass() == 'jk-secret'"]}
+    def start_dashboard(self, name, command, env=None):
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         try:
             termios.tcsetwinsize(slave, (24, 100))
-            proc = subprocess.Popen(driver(commands, {"login": []}), cwd=UTILS,
-                                    env=dict(os.environ, TERM="xterm-256color"), stdin=slave,
+            proc = subprocess.Popen(driver({name: command}, {name: []}), cwd=UTILS,
+                                    env={**os.environ, "TERM": "xterm-256color", **(env or {})}, stdin=slave,
                                     stdout=slave, stderr=slave)
         finally:
             os.close(slave)
+        self.addCleanup(proc.wait, timeout=5)
+        self.addCleanup(proc.terminate)
         transcript = bytearray()
 
         def wait_for(needle):
@@ -129,37 +129,125 @@ else: sys.exit(1)
                     transcript.extend(chunk)
             self.assertIn(needle, transcript)
 
-        try:
-            wait_for(b"INPUT?")
-            os.write(master, b"j")
-            wait_for(b"Password:")
-            os.write(master, b"jk-secret\r")
-            wait_for(b"Finished")
-            self.assertNotIn(b"jk-secret", transcript)
-            transcript.clear()
-            os.write(master, b"k")
-            wait_for(b"Overview")
-            os.write(master, b"\r")
-            wait_for(b'{"login": "completed"}')
-            self.assertEqual(proc.wait(timeout=5), 0)
-        finally:
-            proc.kill()
-            proc.wait()
+        return master, transcript, wait_for
+
+    def fake_opener(self, directory):
+        opened = directory / "opened"
+        opener = directory / ("open" if sys.platform == "darwin" else "xdg-open")
+        opener.write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
+                          f"Path({str(opened)!r}).write_text(sys.argv[1])\n")
+        opener.chmod(0o700)
+        return opened, {"PATH": str(directory) + os.pathsep + os.environ.get("PATH", "")}
+
+    def test_vim_keys_navigate_but_are_passed_through_to_password_prompt(self):
+        master, transcript, wait_for = self.start_dashboard(
+            "login", [sys.executable, "-c", "import getpass; assert getpass.getpass() == 'jk-secret'"]
+        )
+        wait_for(b"INPUT?")
+        os.write(master, b"j")
+        wait_for(b"Password:")
+        os.write(master, b"jk-secret\r")
+        wait_for(b"Finished")
+        self.assertNotIn(b"jk-secret", transcript)
+        transcript.clear()
+        os.write(master, b"k")
+        wait_for(b"Overview")
+        os.write(master, b"\r")
+        wait_for(b'{"login": "completed"}')
 
     def test_tailscale_login_has_a_browser_hint_instead_of_a_text_prompt(self):
         pane = deploy_mux.Pane([])
         pane.state = "running"
         with patch.object(deploy_mux.os, "read", side_effect=[
             b"# Tailscale SSH requires an additional check.\r\n"
-            b"# To authenticate, visit: https://login.tailscale.com/a/test\r\n",
+            b"# To authenticate, visit: https://login.tailscale.com/a/te",
+            b"st\r\n",
             b"Switching host\r\n",
         ]):
             pane.drain()
+            self.assertIsNone(pane.auth_url)
+            pane.drain()
+            self.assertEqual(pane.auth_url, "https://login.tailscale.com/a/test")
             self.assertEqual(list(deploy_mux.overview_tiles({"quicksilver": pane}, {"quicksilver": []}, [], 0)),
-                             [("quicksilver", "auth", "Tailscale login", "Open URL in job log")])
+                             [("quicksilver", "auth", "Tailscale login", "Select tab, Enter")])
             self.assertFalse(pane.attention)
             pane.drain()
         self.assertEqual(pane.label(0)[0], "running")
+        self.assertIsNone(pane.auth_url)
+
+    def test_tailscale_enter_launches_only_from_the_login_tab(self):
+        worker = """
+import sys, time
+from pathlib import Path
+print('# To authenticate, visit: ' + sys.argv[1], flush=True)
+for _ in range(250):
+    if Path(sys.argv[2]).exists():
+        break
+    time.sleep(.02)
+else:
+    sys.exit(1)
+"""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        opened, env = self.fake_opener(directory)
+        url = "https://login.tailscale.com/a/test?one=1&two=2"
+        master, _, wait_for = self.start_dashboard(
+            "quicksilver", [sys.executable, "-c", worker, url, str(opened)], env=env
+        )
+        wait_for(b"Tailscale login")
+        self.assertFalse(opened.exists())
+        os.write(master, b"\rj")
+        wait_for(b"Enter: open login in browser")
+        self.assertFalse(opened.exists())
+        os.write(master, b"\r")
+        wait_for(b"Finished")
+        self.assertEqual(opened.read_text(), url)
+        os.write(master, b"\r")
+        wait_for(b'{"quicksilver": "completed"}')
+
+    def test_dashboard_enter_lets_github_cli_open_its_own_login(self):
+        worker = """
+print('! First copy your one-time code: TEST-CODE')
+print('Press Enter to open https://github.com/login/device in your browser... ', end='', flush=True)
+assert input() == ''
+"""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        opened, env = self.fake_opener(directory)
+        master, _, wait_for = self.start_dashboard("github-keys", [sys.executable, "-c", worker], env=env)
+        wait_for(b"GitHub login")
+        os.write(master, b"j")
+        wait_for(b"Enter: open login in browser")
+        os.write(master, b"\r")
+        wait_for(b"Finished")
+        self.assertFalse(opened.exists())
+        os.write(master, b"\r")
+        wait_for(b'{"github-keys": "completed"}')
+
+    def test_tailscale_ignores_lookalike_urls_and_reports_launch_failure(self):
+        pane = deploy_mux.Pane([])
+        with patch.object(deploy_mux.os, "read", return_value=(
+            b"# Tailscale SSH requires an additional check.\n"
+            b"# To authenticate, visit: https://login.tailscale.com.example.org/a/test\n"
+            b"Other URL: https://login.tailscale.com/a/test\n"
+        )), patch.object(deploy_mux.subprocess, "Popen", side_effect=FileNotFoundError) as opener:
+            pane.drain()
+            pane.open_auth_url()
+            opener.assert_not_called()
+            pane.auth_url = "https://login.tailscale.com/a/test"
+            pane.open_auth_url()
+            self.assertTrue(pane.browser_failed)
+
+    def test_dashboard_can_open_a_github_link_when_gh_does_not_prompt(self):
+        pane = deploy_mux.Pane([])
+        url = "https://github.com/login/device"
+        with patch.object(deploy_mux.os, "read", return_value=(
+            f"Open this URL to continue in your web browser: {url}\r\n".encode()
+        )), patch.object(deploy_mux.subprocess, "Popen", return_value=Mock(poll=lambda: 1)) as opener:
+            pane.drain()
+            self.assertEqual(pane.browser_auth, "github-auth")
+            pane.open_auth_url()
+            self.assertEqual(opener.call_args.args[0][1:], (url,))
+            pane.poll_browser()
+            self.assertTrue(pane.browser_failed)
 
 
 if __name__ == "__main__":
