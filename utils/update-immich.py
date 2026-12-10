@@ -2,17 +2,16 @@
 """Update Immich from upstream releases. Requires ruamel.yaml."""
 
 import io
-import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import quote
+
+import github
+from nix_value import assignments, select_assignment, validate_value
 
 REPOSITORY = "immich-app/immich"
-RELEASES_URL = f"https://api.github.com/repos/{REPOSITORY}/releases"
 VERSION_VARIABLE = "immich-version"
 ROOT = Path(__file__).resolve().parent.parent
 USAGE = """Usage: update-immich.py [--dry-run|--apply] [--force]
@@ -33,12 +32,9 @@ NON_BREAKING_PHRASES = (
     "does not include breaking changes", "nothing is currently planned that requires user intervention",
     "nothing currently planned that requires user intervention",
 )
-UNSTABLE_LABELS = {
-    "alpha", "alfa", "beta", "rc", "preview", "nightly", "dev", "canary", "prerelease",
-}
 
 
-class UpdateError(Exception):
+class UpdateError(RuntimeError):
     pass
 
 
@@ -52,136 +48,6 @@ def parse_arguments(args):
     if "--apply" in args and "--dry-run" in args:
         raise UpdateError(f"Error: --apply and --dry-run are mutually exclusive\n{USAGE}")
     return "--dry-run" not in args, "--force" in args
-
-
-def download_text(url):
-    request = Request(url, headers={
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "nixos-config-update-tools",
-        "X-GitHub-Api-Version": "2022-11-28",
-    })
-    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
-        token = os.environ.get(name, "").strip()
-        if token:
-            # Do not forward credentials to the release asset CDN.
-            request.add_unredirected_header("Authorization", f"Bearer {token}")
-            break
-    try:
-        with urlopen(request, timeout=30) as response:
-            return response.read().decode("utf-8-sig", errors="replace")
-    except HTTPError as error:
-        raise UpdateError(f"GitHub API/network error: {error.code} {error.reason}") from error
-    except (URLError, OSError) as error:
-        raise UpdateError(f"GitHub API/network error: {error}") from error
-
-
-def fetch_json(url):
-    text = download_text(url)
-    try:
-        return json.loads(text)
-    except ValueError as error:
-        raise UpdateError(f"Error: failed to decode GitHub API response: {error}") from error
-
-
-def download_compose(version):
-    failures = ["Error: all GitHub downloads failed:"]
-    for name in ("docker-compose.yml", "docker-compose.yaml"):
-        url = f"https://github.com/{REPOSITORY}/releases/download/{version}/{name}"
-        try:
-            return name, download_text(url)
-        except UpdateError as error:
-            failures.append(f"- {name} ({url}): {error}")
-    raise UpdateError("\n".join(failures))
-
-
-def nonempty(value):
-    return value if value and value.strip() else None
-
-
-def tag_of(release):
-    return nonempty(release.get("tag_name"))
-
-
-def latest_tag():
-    tag = tag_of(fetch_json(f"{RELEASES_URL}/latest"))
-    if tag is None:
-        raise UpdateError(f"Error: latest GitHub release for {REPOSITORY} has no tag_name")
-    return tag
-
-
-def releases_before(stop_tag):
-    releases = []
-    page = 1
-    while True:
-        batch = fetch_json(f"{RELEASES_URL}?per_page=100&page={page}")
-        if not batch:
-            raise UpdateError(
-                f"Error: Release tag {json.dumps(stop_tag)} was not found in GitHub releases for {REPOSITORY}"
-            )
-        for release in batch:
-            if tag_of(release) == stop_tag:
-                return releases
-            releases.append(release)
-        page += 1
-
-
-def version_key(tag):
-    return tuple(map(int, re.findall(r"[0-9]+", tag)))
-
-
-def unstable(label):
-    lower = label.lower()
-    return (
-        "pre-release" in lower or "pre release" in lower
-        or not UNSTABLE_LABELS.isdisjoint(re.split(r"[^a-z0-9]+", lower))
-    )
-
-
-def stable(release):
-    return (
-        not release.get("draft") and not release.get("prerelease")
-        and not any(unstable(release.get(key) or "") for key in ("tag_name", "name"))
-    )
-
-
-def release_date(release):
-    published = release.get("published_at")
-    return published if published is not None else release.get("created_at")
-
-
-def changelog(from_tag, to_tag):
-    lower, upper = version_key(from_tag), version_key(to_tag)
-    if upper <= lower:
-        raise UpdateError(
-            f"Error: target release {json.dumps(to_tag)} is not newer than current release "
-            f"{json.dumps(from_tag)} for {REPOSITORY}"
-        )
-    releases = releases_before(from_tag)
-    if not any(tag_of(release) == to_tag for release in releases):
-        raise UpdateError(
-            f"Error: Release tag {json.dumps(to_tag)} was not found after "
-            f"{json.dumps(from_tag)} in GitHub releases for {REPOSITORY}"
-        )
-    selected = [
-        release for release in releases
-        if (tag := tag_of(release)) and lower < version_key(tag) <= upper and stable(release)
-    ]
-    lines = [
-        f"# Releases for `{REPOSITORY}` since `{from_tag}` through `{to_tag}`", "",
-        f"Found {len(selected)} stable release(s) newer than `{from_tag}` through `{to_tag}`.", "",
-    ]
-    for release in sorted(selected, key=lambda release: release_date(release) or ""):
-        tag = tag_of(release)
-        name = nonempty(release.get("name")) or tag
-        date = release_date(release)
-        lines.extend([f"## {name}", "", f"- Tag: `{tag}`",
-                      f"- Published: `{date if date is not None else 'unknown'}`"])
-        if url := nonempty(release.get("html_url")):
-            lines.append(f"- URL: {url}")
-        lines.extend(["", (release.get("body") or "").strip() or "_No description provided._", ""])
-    if not selected:
-        lines.extend(["_No newer releases were found._", ""])
-    return "\n".join(lines) + "\n"
 
 
 def gate_breaking_changes(force, release_notes):
@@ -207,27 +73,6 @@ def gate_breaking_changes(force, release_notes):
         print(f"\n... {len(suspicious) - 10} additional suspicious section(s) omitted.")
     if not force:
         raise SystemExit(1)
-
-
-def select_assignment(lines):
-    pattern = re.compile(r'(\s*)' + re.escape(VERSION_VARIABLE) + r'\s*=\s*"([^"]*)";(.*)')
-    matches = [
-        (index, *match.groups())
-        for index, line in enumerate(lines) if (match := pattern.fullmatch(line))
-    ]
-    if len(matches) != 1:
-        problem = "is not unique" if matches else "was not found"
-        raise UpdateError(f'Error: Version variable "{VERSION_VARIABLE}" {problem}')
-    return matches[0]
-
-
-def validate_version(version):
-    if not version:
-        raise UpdateError("Error: version must not be empty")
-    if re.search(r'["\\\n\r]', version):
-        raise UpdateError(
-            f"Error: version contains characters this script will not quote safely: {json.dumps(version)}"
-        )
 
 
 def parse_yaml(yaml, path, text):
@@ -323,10 +168,11 @@ def main(args, root=ROOT):
             raise UpdateError(f"Error: required file does not exist: {path}")
 
     nix_lines = nix.read_bytes().decode("utf-8").split("\n")
-    line, indent, current, trailing = select_assignment(nix_lines)
-    latest = latest_tag()
-    for version in (current, latest):
-        validate_version(version)
+    assignment = select_assignment(VERSION_VARIABLE, assignments(nix_lines))
+    current = assignment.value
+    validate_value(current)
+    latest = github.latest_tag(REPOSITORY)
+    updated_line = assignment.line_with_value(latest)
     action = "Updated" if apply else "Would update"
 
     print("\n".join([
@@ -336,11 +182,14 @@ def main(args, root=ROOT):
         f"Mode: {'apply' if apply else 'dry-run'}",
     ]))
     if current != latest:
-        release_notes = changelog(current, latest)
+        release_notes = github.changelog(REPOSITORY, current, latest)
         print(f"\nChangelog:\n{release_notes}")
         gate_breaking_changes(force, release_notes)
 
-    asset, upstream_text = download_compose(latest)
+    assets_url = f"https://github.com/{REPOSITORY}/releases/download/{quote(latest, safe='')}"
+    asset, upstream_text = github.download_first_text(
+        (name, f"{assets_url}/{name}") for name in ("docker-compose.yml", "docker-compose.yaml")
+    )
     print(f"\nDownloaded upstream {asset} for {latest}.")
     yaml = YAML()
     yaml.preserve_quotes = True
@@ -372,7 +221,7 @@ def main(args, root=ROOT):
         print(f"{nix}: {VERSION_VARIABLE} is already {latest}")
     else:
         if apply:
-            nix_lines[line] = f'{indent}{VERSION_VARIABLE} = "{latest}";{trailing}'
+            nix_lines[assignment.index] = updated_line
             nix.write_text("\n".join(nix_lines), encoding="utf-8")
         print(f"{action} {nix}: {VERSION_VARIABLE} {current} -> {latest}")
 
@@ -383,6 +232,6 @@ def main(args, root=ROOT):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except (UpdateError, OSError, UnicodeError) as error:
+    except (RuntimeError, OSError, UnicodeError) as error:
         print(error, file=sys.stderr)
         sys.exit(1)

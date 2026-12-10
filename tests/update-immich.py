@@ -1,18 +1,19 @@
-"""Run with: uv run --with ruamel.yaml==0.19.1 python tests/update-immich.py"""
+"""Run with: nix develop -c python3 tests/update-immich.py"""
 
 from contextlib import redirect_stdout
 from importlib.util import module_from_spec, spec_from_file_location
 from io import StringIO
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 
-SPEC = spec_from_file_location(
-    "update_immich", Path(__file__).resolve().parents[1] / "utils/update-immich.py"
-)
+UTILS = Path(__file__).resolve().parents[1] / "utils"
+sys.path.insert(0, str(UTILS))
+SPEC = spec_from_file_location("update_immich", UTILS / "update-immich.py")
 updater = module_from_spec(SPEC)
 SPEC.loader.exec_module(updater)
 
@@ -59,7 +60,7 @@ class UpdateImmichTest(unittest.TestCase):
         self.body = "## Improvements\nNo breaking changes."
         self.upstream = UPSTREAM
         self.urls = []
-        http = patch.object(updater, "download_text", side_effect=self.download)
+        http = patch.object(updater.github, "download_text", side_effect=self.download)
         commit = patch.object(updater.subprocess, "run")
         self.addCleanup(http.stop)
         self.addCleanup(commit.stop)
@@ -146,6 +147,13 @@ class UpdateImmichTest(unittest.TestCase):
         self.assertNotEqual((self.root / self.compose).read_bytes(), self.original[self.compose])
         self.assertNotEqual((self.root / self.env).read_bytes(), self.original[self.env])
         self.commit.assert_called_once()
+
+    def test_refuses_nix_interpolation_in_release_tag(self):
+        self.latest = "v2.0.0-${builtins.currentSystem}"
+        with self.assertRaisesRegex(RuntimeError, "will not quote safely"):
+            updater.main([], self.root)
+        self.assert_no_changes()
+        self.assertEqual(len(self.urls), 1)
 
     def test_refuses_service_mismatch_even_when_forced(self):
         for expected, upstream in (

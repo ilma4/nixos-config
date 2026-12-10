@@ -2,15 +2,16 @@
 """Update Paperless container versions from upstream releases. Requires PyYAML."""
 
 from concurrent.futures import ThreadPoolExecutor
-import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+import github
+from http_client import fetch
+from nix_value import assignments, select_assignment
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,53 +25,7 @@ SERVICES = (
     ("tika", "tika-version", "docker.io/apache/tika"),
     ("gotenberg", "gotenberg-version", "docker.io/gotenberg/gotenberg"),
 )
-ASSIGNMENT = re.compile(r'^(\s*)([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*"([^"]*)";(.*)$')
 IMAGE_TAG = re.compile(r"[\w][\w.-]{0,127}", re.ASCII)
-
-
-def fetch(url, *, error_prefix, headers=None, read_body=True):
-    request = Request(url, headers=headers or {})
-    if url.startswith("https://api.github.com/"):
-        token = next(
-            (value for name in ("GITHUB_TOKEN", "GH_TOKEN")
-             if (value := os.environ.get(name, "")).strip()),
-            None,
-        )
-        if token:
-            request.add_unredirected_header("Authorization", f"Bearer {token}")
-    try:
-        with urlopen(request, timeout=30) as response:
-            return response.read() if read_body else None
-    except HTTPError as error:
-        error.close()
-        raise RuntimeError(f"{error_prefix}: {error.code} {error.reason}") from error
-    except OSError as error:
-        reason = error.reason if isinstance(error, URLError) else error
-        raise RuntimeError(f"{error_prefix}: {reason}") from error
-
-
-def download_github(url):
-    return fetch(
-        url,
-        error_prefix="GitHub API/network error",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "nixos-config-update-tools",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    ).decode("utf-8-sig", errors="replace")
-
-
-def latest_tag(repository):
-    body = download_github(f"https://api.github.com/repos/{repository}/releases/latest")
-    try:
-        release = json.loads(body)
-    except ValueError as error:
-        raise RuntimeError(f"Error: failed to decode GitHub API response: {error}") from error
-    tag = field(release, "tag_name")
-    if not isinstance(tag, str) or not tag.strip():
-        raise RuntimeError(f"Error: latest GitHub release for {repository} has no tag_name")
-    return tag
 
 
 def field(mapping, name):
@@ -81,15 +36,15 @@ def fetch_upstream():
     import yaml
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        paperless = pool.submit(latest_tag, PAPERLESS)
-        paperless_gpt = pool.submit(latest_tag, PAPERLESS_GPT)
+        paperless = pool.submit(github.latest_tag, PAPERLESS)
+        paperless_gpt = pool.submit(github.latest_tag, PAPERLESS_GPT)
         github_tag, gpt_version = paperless.result(), paperless_gpt.result()
     fetch(
-        f"https://hub.docker.com/v2/repositories/{PAPERLESS_GPT}/tags/{quote(gpt_version, safe='')}",
+        Request(f"https://hub.docker.com/v2/repositories/{PAPERLESS_GPT}/tags/{quote(gpt_version, safe='')}"),
         error_prefix=f"paperless-gpt image tag {gpt_version}",
         read_body=False,
     )
-    compose = yaml.safe_load(download_github(
+    compose = yaml.safe_load(github.download_text(
         f"https://raw.githubusercontent.com/{PAPERLESS}/{quote(github_tag, safe='')}"
         "/docker/compose/docker-compose.sqlite-tika.yml"
     ))
@@ -111,22 +66,15 @@ def upstream_versions(compose, github_tag, gpt_version):
 
 def update_assignments(original, versions):
     lines = original.split("\n")
-    assignments = {}
-    for index, line in enumerate(lines):
-        if match := ASSIGNMENT.fullmatch(line):
-            indent, name, value, trailing = match.groups()
-            assignments.setdefault(name, []).append((index, indent, value, trailing))
+    parsed = assignments(lines)
 
     changes = []
     for name, version in versions:
         if not IMAGE_TAG.fullmatch(version):
             raise RuntimeError(f"Invalid image tag: {version}")
-        matches = assignments.get(name, [])
-        if len(matches) != 1:
-            problem = "is not unique" if matches else "was not found"
-            raise RuntimeError(f'Error: Version variable "{name}" {problem}')
-        index, indent, value, trailing = matches[0]
-        lines[index] = f'{indent}{name} = "{version}";{trailing}'
+        assignment = select_assignment(name, parsed)
+        value = assignment.value
+        lines[assignment.index] = assignment.line_with_value(version)
         print(f"{name}: {value} -> {version}")
         if value != version:
             changes.append(f'{name.removesuffix("-version")}: {value} -> {version}')

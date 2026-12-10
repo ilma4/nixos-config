@@ -4,16 +4,21 @@ from contextlib import redirect_stdout
 import importlib.util
 from io import BytesIO, StringIO
 import json
+import os
 from pathlib import Path
 from subprocess import CompletedProcess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 
-ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("update_paperless", ROOT / "utils/update-paperless.py")
+UTILS = Path(__file__).resolve().parents[1] / "utils"
+sys.path.insert(0, str(UTILS))
+import http_client
+
+spec = importlib.util.spec_from_file_location("update_paperless", UTILS / "update-paperless.py")
 updater = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(updater)
 
@@ -43,7 +48,7 @@ class PaperlessUpdateTest(unittest.TestCase):
         self.path.parent.mkdir(parents=True)
         self.path.write_bytes(ORIGINAL)
         self.enterContext(patch.object(updater, "ROOT", root))
-        self.enterContext(patch.object(updater, "urlopen", side_effect=self.open_url))
+        self.http = self.enterContext(patch.object(http_client, "urlopen", side_effect=self.open_url))
         self.commit = self.enterContext(patch.object(
             updater.subprocess, "run", return_value=CompletedProcess([], 0)
         ))
@@ -84,6 +89,18 @@ class PaperlessUpdateTest(unittest.TestCase):
              str(updater.CONFIG)],
             cwd=updater.ROOT,
         )
+
+    def test_github_token_is_only_sent_to_api_and_not_forwarded_on_redirect(self):
+        with patch.dict(os.environ, GITHUB_TOKEN=" ", GH_TOKEN="test-token"):
+            updater.main(["--dry-run"])
+        self.assertEqual(self.http.call_count, 4)
+        for call in self.http.call_args_list:
+            request = call.args[0]
+            if request.host == "api.github.com":
+                self.assertEqual(request.unredirected_hdrs.get("Authorization"), "Bearer test-token")
+                self.assertNotIn("Authorization", request.headers)
+            else:
+                self.assertIsNone(request.get_header("Authorization"))
 
     def test_noop_does_not_commit(self):
         self.path.write_bytes(UPDATED)
