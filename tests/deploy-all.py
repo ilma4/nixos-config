@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import io
 import json
@@ -120,6 +121,17 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(deploy.main(), 0)
         workspace.assert_called_once_with("@-")
         status.assert_called_once_with(self.cache_file, {}, refresh=True)
+
+    def test_refresh_flag_also_accepts_explicit_and_implicit_deploy(self):
+        for args, selection in ((["deploy", "--refresh"], "deploy"), (["--refresh"], None)):
+            with (
+                self.subTest(args=args),
+                patch.object(sys, "argv", ["deploy-all.py", *args]),
+                patch.object(deploy, "cache_file", return_value=self.cache_file),
+                patch.object(deploy, "deploy", return_value=0) as rollout,
+            ):
+                self.assertEqual(deploy.main(), 0)
+                rollout.assert_called_once_with(selection, self.cache_file, {}, yes=False, refresh=True)
 
     def test_local_deployment_uses_git_worktree_head_and_reports_running_revision(self):
         (self.home / ".git").mkdir()
@@ -779,6 +791,79 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(deploy.tailscale_fingerprint(), before)
             config.write_text('{"ssh":[]}')
             self.assertNotEqual(deploy.tailscale_fingerprint(), before)
+
+    def test_preflight_reuses_pending_tailscale_check_without_probing_it(self):
+        job = deploy.Job("tailscale", {"config": "new"})
+        other = deploy.Job("bc250-keys", {"keys": "desired"})
+        names = (job.name, other.name)
+        observation = deploy.record_observation(self.cache_file, {}, job, "pending", "Terraform plan has changes")
+        cache = deploy.load_cache(self.cache_file)
+        with (
+            patch.object(deploy, "target_job", side_effect=lambda name, _: job if name == job.name else other),
+            patch.object(deploy, "live_status", return_value=("deployed", "")) as live,
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+        ):
+            self.assertEqual(deploy.deployment_plan(names, REVISION, self.cache_file, cache, []), [job])
+            live.assert_called_once_with(other, {})
+            self.assertIn(f"tailscale: pending (cached, {observation['checked_at']})", stdout.getvalue())
+            self.assertEqual(deploy.load_cache(self.cache_file)[job.name]["observation"], observation)
+
+            self.assertEqual(deploy.deployment_plan(names, REVISION, self.cache_file, cache, [], refresh=True), [])
+            self.assertEqual([call.args[0] for call in live.call_args_list], [other, job, other])
+            self.assertEqual(deploy.load_cache(self.cache_file)[job.name]["observation"]["state"], "deployed")
+
+    def test_preflight_refreshes_missing_expired_or_invalid_tailscale_checks(self):
+        name = "tailscale"
+        job = deploy.Job(name, {"config": "current"})
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        expired = (now - timedelta(days=30)).isoformat()
+        future = (now + timedelta(seconds=1)).isoformat()
+        for checked_at, state, inputs in (
+            (None, "deployed", job.desired),
+            (expired, "deployed", job.desired),
+            (future, "deployed", job.desired),
+            ("invalid", "deployed", job.desired),
+            (now.replace(tzinfo=None).isoformat(), "deployed", job.desired),
+            (now.isoformat(), "unknown", job.desired),
+            (now.isoformat(), "deployed", {"config": "old"}),
+        ):
+            with (
+                self.subTest(checked_at=checked_at, state=state, inputs=inputs),
+                patch.object(deploy, "datetime", wraps=datetime) as clock,
+                patch.object(deploy, "target_job", return_value=job),
+                patch.object(deploy, "live_status", return_value=("deployed", "")) as live,
+            ):
+                clock.now.return_value = now
+                self.cache_file.unlink(missing_ok=True)
+                cache = {}
+                if checked_at is not None:
+                    check = dict(checked_at=checked_at, state=state, inputs=inputs, detail="")
+                    deploy.save_entry(self.cache_file, cache, name, {"observation": check})
+                self.assertEqual(deploy.deployment_plan((name,), REVISION, self.cache_file, cache, []), [])
+                live.assert_called_once()
+                saved = deploy.load_cache(self.cache_file)[name]["observation"]
+                self.assertEqual((saved["checked_at"], saved["inputs"], saved["state"]),
+                                 (now.isoformat(), job.desired, "deployed"))
+
+    def test_fresh_tailscale_apply_is_reused_but_status_refresh_still_checks(self):
+        job = deploy.Job("tailscale", {"config": "current"})
+        cache = {}
+        applied_at = (datetime.now(timezone.utc) - timedelta(days=29)).isoformat()
+        with patch.object(deploy, "timestamp", return_value=applied_at):
+            deploy.record(self.cache_file, cache, job, REVISION)
+        with (
+            patch.object(deploy, "HOSTS", ()),
+            patch.object(deploy, "EXTRAS", (job.name,)),
+            patch.object(deploy, "target_job", return_value=job),
+            patch.object(deploy, "parent_revision", return_value=REVISION),
+            patch.object(deploy, "jj", return_value=""),
+            patch.object(deploy, "live_status", return_value=("deployed", "")) as live,
+        ):
+            self.assertEqual(deploy.deployment_plan((job.name,), REVISION, self.cache_file, cache, []), [])
+            self.assertEqual(deploy.show_status(self.cache_file, cache), 0)
+            live.assert_not_called()
+            self.assertEqual(deploy.show_status(self.cache_file, cache, refresh=True), 0)
+            live.assert_called_once()
 
     def test_refresh_persists_live_results_without_rewriting_deployment_history(self):
         name = "bc250-keys"

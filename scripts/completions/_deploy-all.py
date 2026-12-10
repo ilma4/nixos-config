@@ -19,7 +19,10 @@ _deploy-all.py() {
   local context state state_descr line word target
   local -A opt_args
   local -a specs targets
-  local -a status_target=( 'status:show deployment status' )
+  local -a refresh_targets=(
+    'status:show deployment status'
+    'deploy:check all targets and deploy approved changes in parallel'
+  )
   local -a yes_targets=(
     'hosts:check and deploy pending host updates'
     'keys:deploy SSH keys to all key targets'
@@ -58,7 +61,7 @@ _deploy-all.py() {
     '(--revision)--parent[use the parent revision (@-)]'
   )
   case $target in
-    ''|status) specs+=('(--yes)--refresh[probe live targets and update the status cache]') ;;
+    ''|status|deploy) specs+=('(--yes)--refresh[check live status or force a live Tailscale preflight check]') ;;
   esac
   case $target in
     ''|hosts|keys|bc250-keys|keenetic-keys|hetzner-keys|github-keys|keys-remove-extra|*-keys-remove-extra)
@@ -68,14 +71,13 @@ _deploy-all.py() {
   _arguments -C -S "${specs[@]}" '1:deployment target:->target' && return
   if [[ $state == target ]]; then
     if (( ${+opt_args[--refresh]} )); then
-      targets=("${status_target[@]}")
+      targets=("${refresh_targets[@]}")
     elif (( ${+opt_args[--yes]} )); then
       targets=("${yes_targets[@]}")
     else
       targets=(
-        "${status_target[@]}"
+        "${refresh_targets[@]}"
         "${yes_targets[@]}"
-        'deploy:check all targets and deploy approved changes in parallel'
         'bc250:deploy CachyOS configuration files to BC250'
         'tailscale:apply the Tailscale Terraform configuration'
         'recovery:build and deploy the BC250 recovery ISO'

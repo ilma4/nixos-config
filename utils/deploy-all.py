@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import json
@@ -75,6 +75,7 @@ SSH_UNREACHABLE = re.compile(
     r"Operation timed out|No route to host|Network is unreachable", re.I
 )
 STATUS_ERRORS = ("unknown", "unavailable")
+TAILSCALE_STATUS_TTL = timedelta(days=30)
 
 
 class DeployError(Exception):
@@ -1374,9 +1375,38 @@ def refresh_worker(plan, path, revision, name):
     return {"unknown": 1, "unavailable": WORKER_UNAVAILABLE, "pending": WORKER_PENDING}.get(state, 0)
 
 
-def check_targets(names, revision, path, cache):
-    deps = {name: [] for name in names}
-    checks = {}
+def cached_tailscale_check(revision, entry):
+    if not entry:
+        return None
+    try:
+        job = target_job("tailscale", revision)
+    except COMMAND_ERRORS:
+        return None  # Let the worker report the error.
+    check = matching_observation(job, entry)
+    # A successful apply clears the old observation and is a fresh baseline.
+    if "observation" not in entry and entry.get("inputs") == job.desired:
+        check = {"inputs": job.desired, "checked_at": entry["deployed_at"], "state": "deployed", "detail": ""}
+    if not check or check["state"] not in ("deployed", "pending"):
+        return None
+    try:
+        checked_at = datetime.fromisoformat(check["checked_at"])
+    except ValueError:
+        return None
+    if checked_at.tzinfo is None:
+        return None
+    age = datetime.now(timezone.utc) - checked_at
+    if timedelta(0) <= age < TAILSCALE_STATUS_TTL:
+        return dict(check, last=entry.get("deployed_at", "never recorded"), cached=True)
+    return None
+
+
+def check_targets(names, revision, path, cache, *, reuse_tailscale=False):
+    checks = dict.fromkeys(names)
+    if reuse_tailscale and "tailscale" in checks:
+        checks["tailscale"] = cached_tailscale_check(revision, cache.get("tailscale"))
+    deps = {name: [] for name, check in checks.items() if check is None}
+    if not deps:
+        return checks
     with tempfile.TemporaryDirectory(prefix="i4-status-") as tmp:
         plan = Path(tmp) / "plan.json"
         states = run_workers(plan, path, revision, deps, [], operation="refresh")
@@ -1439,10 +1469,10 @@ def show_status(path, cache, *, refresh=False, audit=None):
     return int(failed)
 
 
-def deployment_plan(names, revision, path, cache, summary):
+def deployment_plan(names, revision, path, cache, summary, *, refresh=False):
     candidates = []
     print(f"Checking deployment targets for {revision[:12]}:", flush=True)
-    checks = check_targets(names, revision, path, cache)
+    checks = check_targets(names, revision, path, cache, reuse_tailscale=not refresh)
     for name, check in checks.items():
         state, detail = check["state"], check["detail"]
         if is_audit(name):
@@ -1466,7 +1496,8 @@ def deployment_plan(names, revision, path, cache, summary):
                     detail += "; not offered automatically (use the explicit recovery command)"
         elif state == "unavailable":
             summary.append((name, state, detail))
-        print(f"  {name}: {color_state(state, state)}" + (f" — {detail}" if detail else ""), flush=True)
+        source = f" (cached, {check['checked_at']})" if check.get("cached") else ""
+        print(f"  {name}: {color_state(state, state)}{source}" + (f" — {detail}" if detail else ""), flush=True)
     return candidates
 
 
@@ -1493,10 +1524,10 @@ def apply_job(name, desired, revision, path, cache, review):
     return detail
 
 
-def deploy(selection, path, cache, *, yes=False):
+def deploy(selection, path, cache, *, yes=False, refresh=False):
     summary = []
     try:
-        return deploy_targets(selection, path, cache, yes, summary)
+        return deploy_targets(selection, path, cache, yes, summary, refresh=refresh)
     except COMMAND_ERRORS as error:
         summary.append(("deployment", "unavailable" if target_unavailable(error) else "failed", str(error)))
         raise
@@ -1516,14 +1547,14 @@ def deploy(selection, path, cache, *, yes=False):
             print("  Nothing deployed.", flush=True)
 
 
-def deploy_targets(selection, path, cache, yes, summary):
+def deploy_targets(selection, path, cache, yes, summary, *, refresh=False):
     revision = clean_revision()
     if selection in (None, "deploy", "hosts"):
         names = HOSTS if selection == "hosts" else (*HOSTS, *EXTRAS, *audit_targets(AUDIT_APPS))
         # Don't start a second switch via SSH when running on that host.
         local_host = LOCAL.removeprefix("local:").split(".")[0]
         names = [name for name in names if name not in NIX_HOSTS or name != local_host]
-        candidates = deployment_plan(names, revision, path, cache, summary)
+        candidates = deployment_plan(names, revision, path, cache, summary, refresh=refresh)
         if candidates and not (yes or sys.stdin.isatty()):
             raise DeployError("No changes applied. Use a terminal to approve the plan, or hosts --yes.")
         jobs = []
@@ -1655,7 +1686,8 @@ def main():
     parser.add_argument("target", nargs="?",
                         choices=("status", "deploy", "hosts", BC250_JOB, *KEY_SELECTIONS, *EXTRAS, *AUDIT_APPS),
                         help="use 'deploy' or omit to check all targets; audit commands are read-only")
-    parser.add_argument("--refresh", action="store_true", help="probe live targets and update the status cache")
+    parser.add_argument("--refresh", action="store_true",
+                        help="check live status or force a live Tailscale check during deployment preflight")
     parser.add_argument("--yes", action="store_true",
                         help="approve the host-only plan; extra keys always require individual approval")
     revision = parser.add_mutually_exclusive_group()
@@ -1665,8 +1697,8 @@ def main():
                           help="alias for --revision @-")
     args = parser.parse_args()
     selection = args.target
-    if args.refresh and selection != "status":
-        parser.error("--refresh requires status")
+    if args.refresh and selection not in (None, "status", "deploy"):
+        parser.error("--refresh is only supported with status or deploy")
     if args.yes and selection not in ("hosts", *KEY_SELECTIONS, *ALL_KEY_JOBS):
         parser.error("--yes requires hosts or a key target")
     path = cache_file()
@@ -1685,7 +1717,7 @@ def main():
                     return show_status(path, load_cache(path), refresh=args.refresh)
                 if selection in AUDIT_APPS:
                     return show_status(path, load_cache(path), refresh=True, audit=selection)
-                return deploy(selection, path, load_cache(path), yes=args.yes)
+                return deploy(selection, path, load_cache(path), yes=args.yes, refresh=args.refresh)
     except COMMAND_ERRORS as error:
         print(error, file=sys.stderr)
         return 1

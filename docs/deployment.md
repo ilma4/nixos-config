@@ -7,6 +7,7 @@ SSH access used for the previous Bash script:
 ./utils/deploy-all.py status           # show cached results without connecting to targets
 ./utils/deploy-all.py status --refresh # check live state without deploying
 ./utils/deploy-all.py deploy   # check targets, ask what to deploy, then apply (also the default)
+./utils/deploy-all.py deploy --refresh # force a fresh Tailscale check during preflight
 ./utils/deploy-all.py hosts    # check and approve host updates only
 ./utils/deploy-all.py hosts --yes  # deploy pending hosts without asking
 ./utils/deploy-all.py bc250    # deploy CachyOS files without a Nix rebuild
@@ -267,14 +268,20 @@ with a registered key shows as **Verified** on GitHub.
 ./utils/deploy-all.py tailscale
 ```
 
-Both `tailscale` and `status --refresh` use the Terraform and SOPS already on
+Deployment preflight reuses the last successful Tailscale check or apply for
+30 days if the Terraform inputs still match. If the result is missing, expired,
+failed, or for different inputs, preflight runs a fresh Terraform plan. Use
+`deploy --refresh` (or just `--refresh`) to bypass the cache, or
+`status --refresh` to check without deploying.
+
+Live checks and deployments use the Terraform and SOPS already on
 `PATH` rather than starting Nix on each call. The default development shell
 provides both: reload direnv or run `nix develop` before using them. The first
 shell load may still need to build Terraform.
 
 The [Terraform wrapper](../infra/tailscale/README.md) requires the existing
-local state and SOPS credentials. If the age key is root-only, run refresh
-from a terminal so sudo can prompt. For unattended checks, point
+local state and SOPS credentials. If the age key is root-only, use a terminal
+for fresh checks and deployments so sudo can prompt. For unattended checks, point
 `SOPS_AGE_KEY_FILE` at a readable identity authorized to decrypt these
 credentials. Deployment asks for approval after showing
 Terraform's plan. To see the details behind a pending live status, run the
