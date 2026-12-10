@@ -90,3 +90,19 @@ repo alone doesn't remove them remotely. Deploy doesn't run pacman, rebuild
 the initramfs, change files under `/boot`, touch the recovery partition, or
 reboot. Review boot-related changes before updating the initramfs/boot entries
 using the host's normal maintenance workflow. Reload Sway separately if desired.
+
+## Automatic boot recovery
+
+The guarded CachyOS entry gets one attempt. A failed filesystem check or root
+mount calls the boot-failure service from the initramfs. The service uses
+systemd's forced reboot, which unmounts filesystems even if emergency mode
+blocks the normal reboot transaction. After the failed attempt, systemd-boot
+selects **NixOS emergency recovery**. A healthy CachyOS boot re-arms the
+guarded entry.
+
+Build the initramfs overlay with
+`bash hosts/bc250/build-boot-guard.sh /tmp/bc250-boot-guard.cpio`.
+When updating the guard, deploy the managed systemd units and replace
+`/boot/bc250-boot-guard.cpio` with that archive. The guarded entry loads the
+archive after the normal CachyOS initramfs, so kernel updates can rebuild
+the normal initramfs independently.

@@ -5,7 +5,8 @@ ConditionKernelCommandLine=bc250.boot-assessment=1
 ConditionPathExists=!/run/bc250-boot-healthy
 Before=emergency.service shutdown.target
 Conflicts=shutdown.target
-SuccessAction=reboot
+# The emergency job can prevent systemd from queuing an ordinary reboot.
+SuccessAction=reboot-force
 
 [Service]
 Type=oneshot
