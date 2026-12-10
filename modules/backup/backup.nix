@@ -70,12 +70,11 @@
     map translateRepo allRepos
   ));
 
-  backupSource = pkgs.writeText "i4-backup.ts" (builtins.readFile ./backup.ts);
-
+  backupSource = lib.sourceFilesBySuffices ./. [".py"];
   backupScript = pkgs.writeShellScriptBin "i4-backup" ''
     set -euo pipefail
 
-    exec ${escapeShellArgs [(getExe pkgs.bun) backupSource]} "$@"
+    exec ${escapeShellArgs [(getExe pkgs.python3) "${backupSource}/backup.py"]} "$@"
   '';
 
   mkBackupScript = name: command: configFile:

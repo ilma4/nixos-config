@@ -78,7 +78,7 @@ unavailable relay state also have monitoring warnings.
 ## Validation
 
 ```sh
-bun test tests/backup-monitoring.test.ts
+python3 -m unittest discover -s tests -p test_backup_monitoring.py
 promtool check rules hosts/nas/prometheus/alerts.yml
 promtool test rules tests/backup-alerts.test.yml
 ./utils/flake-check.sh

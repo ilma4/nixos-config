@@ -23,10 +23,11 @@
     pushgatewayUrl = "http://127.0.0.1:9091/metrics/job/i4-backup-monitoring/host/${config.networking.hostName}";
     relayService = "i4-quicksilver-backup-relay.service";
   });
+  collectorSource = lib.sourceFilesBySuffices ../../modules/backup [".py"];
   collector = pkgs.writeShellScript "i4-backup-monitoring" ''
     set -euo pipefail
 
-    exec ${lib.getExe pkgs.bun} ${../../modules/backup/monitor.ts} ${collectorConfig}
+    exec ${lib.getExe pkgs.python3} ${collectorSource}/monitor.py ${collectorConfig}
   '';
   repositoryType = lib.types.submodule {
     options = {
