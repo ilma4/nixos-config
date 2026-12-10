@@ -20,8 +20,7 @@ in {
       path = [
         pkgs.coreutils
         pkgs.jujutsu
-        pkgs.bun
-        (pkgs.python3.withPackages (ps: [ps.pyyaml]))
+        (pkgs.python3.withPackages (ps: [ps.pyyaml ps.ruamel-yaml]))
         gitPackage
         config.nix.package
       ];

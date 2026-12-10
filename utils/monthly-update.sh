@@ -2,12 +2,16 @@
 set -euo pipefail
 
 # Check the launchd environment before any updater can write files.
-for program in date cat mkdir mv jj nix bun git python3; do
+for program in date cat mkdir mv jj nix git python3; do
   command -v "$program" >/dev/null || {
     echo "Required program is missing from PATH: $program" >&2
     exit 1
   }
 done
+python3 -c 'import ruamel.yaml' || {
+  echo "ruamel.yaml is required by utils/update-immich.py" >&2
+  exit 1
+}
 python3 -c 'import yaml' || {
   echo "PyYAML is required by utils/update-paperless.py" >&2
   exit 1
@@ -71,5 +75,5 @@ jj new "parents($restore_bookmark)"
 
 nix flake update
 jj commit -m "flake update" flake.lock
-bun utils/update-immich.ts
+python3 utils/update-immich.py
 python3 utils/update-paperless.py
