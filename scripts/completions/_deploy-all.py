@@ -23,10 +23,15 @@ _deploy-all.py() {
   local -a yes_targets=(
     'hosts:check and deploy pending host updates'
     'keys:deploy SSH keys to all key targets'
+    'keys-remove-extra:review extra SSH keys for removal on all key targets'
     'bc250-keys:deploy SSH keys to BC250'
+    'bc250-keys-remove-extra:review extra SSH keys on BC250 for removal'
     'keenetic-keys:deploy SSH keys to Keenetic'
+    'keenetic-keys-remove-extra:review extra SSH keys on Keenetic for removal'
     'hetzner-keys:deploy SSH keys to Hetzner'
+    'hetzner-keys-remove-extra:review extra SSH keys on Hetzner for removal'
     'github-keys:register SSH authentication and signing keys on GitHub'
+    'github-keys-remove-extra:review extra SSH registrations on GitHub for removal'
   )
 
   # Options may precede the target. Skip the separate value of --revision.
@@ -56,7 +61,7 @@ _deploy-all.py() {
     ''|status) specs+=('(--yes)--refresh[probe live targets and update the status cache]') ;;
   esac
   case $target in
-    ''|hosts|keys|bc250-keys|keenetic-keys|hetzner-keys|github-keys)
+    ''|hosts|keys|bc250-keys|keenetic-keys|hetzner-keys|github-keys|keys-remove-extra|*-keys-remove-extra)
       specs+=('(--refresh)--yes[skip host plan prompts; key removals still require approval]') ;;
   esac
 

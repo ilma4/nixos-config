@@ -251,6 +251,69 @@ class DeploymentTest(unittest.TestCase):
         run.assert_not_called()
         replace.assert_not_called()
 
+    def test_key_aggregate_commands_select_only_their_own_action(self):
+        for selection, names in (
+            ("keys", ("bc250-keys", "keenetic-keys", "hetzner-keys", "github-keys")),
+            ("keys-remove-extra", ("bc250-keys-remove-extra", "keenetic-keys-remove-extra",
+                                   "hetzner-keys-remove-extra", "github-keys-remove-extra")),
+        ):
+            with (
+                self.subTest(selection=selection),
+                patch.object(deploy, "clean_revision", return_value=REVISION),
+                patch.object(deploy, "extra_job", side_effect=lambda name, _: deploy.Job(name, {})),
+                patch.object(deploy, "execute_plan", return_value=0) as execute,
+            ):
+                deploy.deploy_targets(selection, self.cache_file, {}, False, [])
+                self.assertEqual(tuple(job.name for job in execute.call_args.args[0]), names)
+
+    def test_device_cleanup_waits_for_add_and_keeps_unapproved_duplicates(self):
+        desired, extra = device_key(b"d"), device_key(b"e")
+        # As in ADD_KEYS, adding a key can terminate a previously unterminated line.
+        original = f"# comment\n{extra}\n{extra}"
+        current = original
+
+        def append(*args, input, **kwargs):
+            nonlocal current
+            current += "\n" + input
+
+        with (
+            patch.object(deploy, "public_keys", return_value={desired: ""}),
+            patch.object(deploy, "clean_revision", return_value=REVISION),
+            patch.object(deploy, "live_authorized_keys", side_effect=lambda name: current),
+            patch.object(deploy, "confirm", side_effect=(True, False)) as confirm,
+            patch.object(deploy, "run", side_effect=append) as run,
+            patch.object(deploy, "replace_authorized_keys") as replace,
+            patch.object(sys, "stdout", new_callable=io.StringIO),
+        ):
+            add = deploy.extra_job("bc250-keys", REVISION)
+            cleanup = deploy.extra_job("bc250-keys-remove-extra", REVISION)
+            # Reverse input order to ensure ordering comes from the dependency.
+            self.assertEqual(deploy.execute_plan(
+                [cleanup, add], REVISION, self.cache_file, {}, [], self.home,
+            ), 0)
+        self.assertEqual(deploy.multiplex.call_args.args[1], {cleanup.name: [add.name], add.name: []})
+        self.assertEqual(confirm.call_count, 2)
+        self.assertEqual(run.call_args.kwargs["input"], f"{desired}\n")
+        replace.assert_called_once_with("bc250-keys", deploy.BC250, None, current, f"# comment\n{extra}\n{desired}\n")
+        self.assertEqual(set(deploy.load_cache(self.cache_file)), {add.name, cleanup.name})
+
+    def test_device_cleanup_refuses_missing_configured_keys_or_changed_extras(self):
+        desired, extra = device_key(b"d"), device_key(b"e")
+        for before_apply, error in (
+            (f"{extra}\n", "Could not verify the configured keys"),
+            (f"{desired}\n{extra} updated comment\n", "changed since review"),
+        ):
+            with (
+                self.subTest(error=error),
+                patch.object(deploy, "live_authorized_keys", side_effect=[f"{desired}\n{extra}\n", before_apply]),
+                patch.object(deploy, "confirm", return_value=True),
+                patch.object(deploy, "replace_authorized_keys") as replace,
+            ):
+                review = deploy.review_keys("bc250-keys", "bc250", {desired: ""}, remove_extra=True)
+                with self.assertRaisesRegex(deploy.DeployError, error):
+                    deploy.remove_extra_keys("bc250-keys", "bc250", None, {desired: ""}, review)
+                replace.assert_not_called()
+
     def test_deploy_schedules_parallel_checks_then_approved_jobs(self):
         events = []
 
@@ -262,7 +325,11 @@ class DeploymentTest(unittest.TestCase):
             return ("unknown", "unreachable") if job.name == "quicksilver" else ("pending", "old")
 
         def approve(question, *, default):
-            self.assertEqual(default, not question.startswith("Deploy recovery"))
+            self.assertEqual(default, question.startswith("Deploy ") and question != "Deploy recovery?")
+            if question.startswith("Review extra keys"):
+                name = question.split()[4] + "-keys-remove-extra"
+                events.append(("ask", name))
+                return False
             name = question.removeprefix("Deploy ").removesuffix("?")
             events.append(("ask", name))
             return name in ("nas", "keenetic-keys")
@@ -393,6 +460,7 @@ class DeploymentTest(unittest.TestCase):
         jobs = [
             deploy.Job("nas", {}, lambda: None),
             deploy.Job("github-keys", {}, lambda: None),
+            deploy.Job("github-keys-remove-extra", {}, lambda: None),
         ]
         published = "b" * 40
 
@@ -410,7 +478,8 @@ class DeploymentTest(unittest.TestCase):
                          side_effect=lambda name, desired, revision, *_: events.append((name, revision))),
         ):
             self.assertEqual(deploy.deploy(None, self.cache_file, {}), 0)
-        self.assertEqual(events, [("github-keys", REVISION), ("push", REVISION), ("nas", published)])
+        self.assertEqual(events, [("github-keys", REVISION), ("push", REVISION), ("nas", published),
+                                  ("github-keys-remove-extra", published)])
 
     def test_actual_remote_revision_recorded_and_other_hosts_still_attempted(self):
         self.enterContext(patch.object(deploy, "prepare_publish"))
@@ -531,15 +600,16 @@ class DeploymentTest(unittest.TestCase):
             job = deploy.target_job("github-keys", REVISION)
             self.assertEqual(job.desired["destination"], "ilma4@github.com")
             self.assertEqual(deploy.live_status(job, {}), (
-                "pending", "missing registrations: 1 authentication, 1 signing; "
-                "1 extra registration(s) available for review"
+                "pending", "missing registrations: 1 authentication, 1 signing"
             ))
             cache = {}
             self.assertIn("github-keys", deploy.KEY_JOBS)
             self.assertEqual(deploy.deploy("github-keys", self.cache_file, cache), 0)
             with patch.object(deploy.shutil, "which", side_effect=AssertionError("gh not needed")):
                 self.assertEqual(deploy.deploy("github-keys", self.cache_file, cache), 0)
-            self.assertEqual(deploy.live_status(job, {}), (
+            self.assertEqual(deploy.live_status(job, {}), ("deployed", ""))
+            cleanup = deploy.target_job("github-keys-remove-extra", REVISION)
+            self.assertEqual(deploy.live_status(cleanup, {}), (
                 "pending", "1 extra registration(s) available for review"
             ))
             self.assertIn("extra           -", stdout.getvalue())
@@ -550,8 +620,7 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(os.environ["GH_TOKEN"], "normal-token")
             self.assertEqual(os.environ["GH_CONFIG_DIR"], "/normal")
         publish.assert_not_called()
-        self.assertEqual(confirm.call_count, 2)
-        self.assertIn("'retired laptop'", confirm.call_args.args[0])
+        confirm.assert_not_called()
         self.assertEqual(events, ["login", "revoke"])
         self.assertFalse(directory.exists())
         self.assertEqual(added, [(auth, second), (signing, first)])
@@ -581,12 +650,19 @@ class DeploymentTest(unittest.TestCase):
             "ilma4\n", json.dumps([[{"key": desired}, {"key": extra, "id": 7}]]),
             json.dumps([[{"key": desired}, {"key": extra, "id": 8}]]), ""
         ))
-        result = deploy.upload_github_keys(
-            {desired: ""}, api, approved=[("authentication", extra, 5), ("signing", extra, 8)],
+        result = deploy.remove_github_keys(
+            {desired: ""}, api, [("authentication", extra, 5), ("signing", extra, 8)],
         )
         self.assertEqual(len(api.call_args_list), 4)
         api.assert_called_with("/user/ssh_signing_keys/8", "--method", "DELETE", "--silent")
         self.assertIn("removed 1, kept 1 extra", result)
+
+    def test_github_cleanup_refuses_to_delete_when_configured_registrations_are_missing(self):
+        desired, extra = device_key(b"d"), device_key(b"e")
+        api = Mock(side_effect=("ilma4\n", json.dumps([[{"key": extra, "id": 7}]]), "[[]]"))
+        with self.assertRaisesRegex(deploy.DeployError, "Could not verify the configured GitHub keys"):
+            deploy.remove_github_keys({desired: ""}, api, [("authentication", extra, 7)])
+        self.assertEqual(api.call_count, 3)
 
     def test_github_extra_only_prompts_individually_before_one_time_login(self):
         desired, extra = device_key(b"d"), device_key(b"e")
@@ -605,16 +681,16 @@ class DeploymentTest(unittest.TestCase):
             patch.object(deploy.shutil, "which", return_value="/bin/gh"),
             patch.object(deploy, "confirm", side_effect=(False, True)) as confirm,
             patch.object(deploy, "run", side_effect=login),
-            patch.object(deploy, "upload_github_keys") as upload,
+            patch.object(deploy, "remove_github_keys") as remove,
             patch.object(deploy, "probe", side_effect=(
                 SimpleNamespace(stdout="--no-revoke"),
                 SimpleNamespace(stderr="Revoked GitHub CLI OAuth token"),
             )),
         ):
-            deploy.deploy_github_keys({desired: ""})
+            deploy.deploy_github_keys({desired: ""}, remove_extra=True)
         self.assertIn("authentication", confirm.call_args_list[0].args[0])
         self.assertIn("signing", confirm.call_args_list[1].args[0])
-        self.assertEqual(upload.call_args.args[2:], ([("signing", extra, 8)], 1))
+        self.assertEqual(remove.call_args.args[2], [("signing", extra, 8)])
 
     def test_github_temporary_credentials_are_revoked_if_upload_fails_or_is_interrupted(self):
         directory = self.home / "github-auth"
@@ -746,14 +822,15 @@ class DeploymentTest(unittest.TestCase):
         options = 'from="192.0.2.0/24"'
         with (
             patch.object(deploy, "HOSTS", ()),
-            patch.object(deploy, "EXTRAS", ("bc250-keys", "hetzner-keys", deploy.GITHUB_KEY_JOB)),
+            patch.object(deploy, "EXTRAS", ("bc250-keys", "bc250-keys-remove-extra", "hetzner-keys",
+                                           deploy.GITHUB_KEY_JOB, "github-keys-remove-extra")),
             patch.object(deploy, "parent_revision", return_value=REVISION),
             patch.object(deploy, "jj", return_value=""),
             patch.object(deploy, "public_keys", return_value=keys),
-            patch.object(deploy, "live_authorized_keys", side_effect=[
-                f"{first} remote comment\n{options} {second}\n{fourth} old key\ninvalid line\n",
-                "\n".join(keys),
-            ]) as authorized,
+            patch.object(deploy, "live_authorized_keys", side_effect=lambda name: (
+                f"{first} remote comment\n{options} {second}\n{fourth} old key\ninvalid line\n"
+                if name == "bc250-keys" else "\n".join(keys)
+            )) as authorized,
             patch.object(deploy, "github_registered_keys", return_value={
                 "authentication": auth, "signing": signing,
             }) as registered,
@@ -773,12 +850,14 @@ class DeploymentTest(unittest.TestCase):
         self.assertIn(f"missing         present  {deploy.key_label(second)}  'laptop'", logs)
         self.assertIn(f"extra           -        {deploy.key_label(fourth)}  'retired key'", logs)
         self.assertIn("'registered workstation'", logs)
-        self.assertIn("2 main key(s) missing; 1 extra key(s) available for review", summary)
-        self.assertIn("missing registrations: 2 authentication; 1 extra registration(s) available for review", summary)
+        self.assertRegex(summary, r"bc250:\n  deploy keys .*2 main key\(s\) missing\n"
+                                  r"  remove extra .*1 extra key\(s\) available for review")
+        self.assertRegex(summary, r"github:\n  deploy keys .*missing registrations: 2 authentication\n"
+                                  r"  remove extra .*1 extra registration\(s\) available for review")
         self.assertNotIn("SHA256:", summary)
         self.assertNotIn("SHA256:", self.cache_file.read_text())
-        self.assertEqual(authorized.call_count, 2)
-        registered.assert_called_once_with()
+        self.assertEqual(authorized.call_count, 3)
+        self.assertEqual(registered.call_count, 2)
         confirm.assert_not_called()
 
     def test_inventory_runs_read_only_and_is_listed_in_status_and_deploy_results(self):
@@ -1023,13 +1102,13 @@ else:
                 patch.object(deploy, "run") as run,
                 patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
             ):
-                self.assertEqual(deploy.deploy(name, self.cache_file, {}, yes=True), 0)
+                self.assertEqual(deploy.deploy(name + "-remove-extra", self.cache_file, {}, yes=True), 0)
                 self.assertEqual(confirm.call_count, 2)
                 self.assertIn("options:", confirm.call_args.args[0])
                 self.assertIn("arg with spaces", confirm.call_args.args[0])
                 self.assertIn("arg with spaces", stdout.getvalue())
                 self.assertIn("Deployment summary:", stdout.getvalue())
-                self.assertIn("added 0, removed 1, kept 1 extra", stdout.getvalue())
+                self.assertIn("removed 1, kept 1 extra", stdout.getvalue())
                 replace.assert_called_once()
                 self.assertEqual(replace.call_args.args[-2:], (
                     before, f"# keep comment\n{desired}\n{extra} keep this\n"

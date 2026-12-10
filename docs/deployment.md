@@ -37,10 +37,11 @@ revision snapshots with a wrapper that supports it).
 
 The default command checks all targets live and
 saves the results. It then asks about pending targets individually, with
-**Yes** as the default for hosts, key deployments and Tailscale. Recovery
-and individual key removals default to **No**. Target selection, per-key
-removal review, and approval of the exact saved Terraform plan all happen
-before pushing or deploying anything. Up-to-date targets and unreachable remote targets are skipped. A
+**Yes** as the default for hosts, key additions and Tailscale. Recovery,
+key cleanup targets, and individual key removals default to **No**. Target
+selection, per-key removal review, and approval of the exact saved Terraform
+plan all happen before pushing or deploying anything. Up-to-date and
+unreachable targets are skipped. A
 local host whose running revision is unknown can still be selected to
 establish a deployment baseline. Without a terminal, use `hosts --yes` for
 an unattended host rollout.
@@ -82,8 +83,8 @@ to disable colors.
 
 The dashboard opens on **Overview** with live tiles and job tabs on the left.
 Related jobs share an Overview tile and a sidebar heading (for example,
-BC250 configuration, keys and recovery). Status and deployment summaries use
-the same groups. Each job still runs and reports its own result.
+BC250 configuration, deploy keys, remove extra, and recovery). Status and
+deployment summaries use the same groups. Each job runs and reports its own result.
 The progress bar counts finished jobs; running jobs show a
 spinner and elapsed time. Green means success, red means failed, orange
 means unavailable (for example, an SSH connection failed), cyan means
@@ -186,6 +187,8 @@ verify that the active generation matches the one that was deployed.
 ./utils/deploy-all.py keenetic-keys
 ./utils/deploy-all.py hetzner-keys
 ./utils/deploy-all.py github-keys
+./utils/deploy-all.py keys-remove-extra       # review extras on all key targets
+./utils/deploy-all.py bc250-keys-remove-extra # review extras on one target (same suffix for the others)
 ```
 
 BC250, Keenetic, and Hetzner use `constants.nix:main-pub-keys`.
@@ -196,10 +199,17 @@ Keenetic uses `admin@192.168.1.1` on port `2222` and
 Set up and verify known host keys before the first run; the tool does not
 accept unknown host keys automatically.
 
-Key deployments show present, missing, and extra keys by OpenSSH fingerprint.
+Key deployment targets only add missing keys. The separate `-remove-extra`
+targets only remove approved extras. Live status reports missing keys on
+the deploy target and extras on the removal target; both show key details
+by OpenSSH fingerprint. Run `status --refresh` to replace cached checks
+from before the split.
+
 Extra means installed but not listed in the selected revision. Each extra
 entry requires its own confirmation, with **No** as the default. Neither
-`--yes` nor a noninteractive run can approve removals.
+`--yes` nor a noninteractive run can approve removals. When both actions
+are selected, cleanup waits for successful deployment on that target.
+Cleanup verifies that all configured keys are present before removing any.
 
 The device targets display any SSH options (such as `from=` or `command=`)
 before asking to remove an extra entry. The script refuses to add an
@@ -224,14 +234,17 @@ registrations are reviewed separately.
 From a terminal, run:
 
 ```sh
-./utils/deploy-all.py github-keys
+./utils/deploy-all.py github-keys              # add missing registrations
+./utils/deploy-all.py github-keys-remove-extra # review and remove extra registrations
 ```
 
-The command first reads GitHub's public key lists without a token. It only
-asks for a one-time browser login as `ilma4` when a registration is missing
-or you approve removal of an extra registration. When the dashboard shows
-**GitHub login**, select the `github-keys` tab, note the one-time code in the
-log, and click the underlined URL or press Enter to open the sign-in page.
+Both commands first read GitHub's public key lists without a token. They only
+ask for a one-time browser login as `ilma4` when a registration is missing
+or you approve removal of an extra registration, respectively. If both
+jobs make changes, they use separate logins. When the dashboard shows
+**GitHub login**, select the corresponding job under GitHub, note the
+one-time code in the log, and click the underlined URL or press Enter to
+open the sign-in page.
 
 This requires a version of `gh` whose `auth logout` revokes OAuth tokens (its help
 shows `--no-revoke`). The script requests the key-write scopes only for that

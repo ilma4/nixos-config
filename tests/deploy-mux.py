@@ -111,23 +111,25 @@ else: sys.exit(1)
                                 for args, _ in view.put.call_args_list))
 
     def test_grouped_jobs_share_a_tile_and_have_individual_tabs(self):
-        panes = {name: deploy_mux.Pane([]) for name in ("bc250", "nas", "bc250-keys")}
+        cleanup = "bc250-keys-remove-extra"
+        panes = {name: deploy_mux.Pane([]) for name in ("bc250", "nas", "bc250-keys", cleanup)}
         deps = dict.fromkeys(panes, [])
-        groups = {"bc250": ("bc250", "config"), "bc250-keys": ("bc250", "keys"),
+        groups = {"bc250": ("bc250", "config"), "bc250-keys": ("bc250", "deploy keys"),
+                  cleanup: ("bc250", "remove extra"),
                   "recovery": ("bc250", "recovery")}
         history = [("recovery", "skipped", "not approved")]
         styles = dict.fromkeys(deploy_mux.STATE_STYLE, 0)
         screen = Mock()
-        screen.getmaxyx.return_value = (9, 60)  # Only one tile fits; all three members fit in it.
+        screen.getmaxyx.return_value = (10, 60)  # Only one tile fits; all four members fit in it.
         with patch.object(deploy_mux, "Canvas") as canvas:
             _, step, _, targets = deploy_mux.draw(
-                screen, ["Overview", "bc250", "bc250-keys", "nas"], panes, deps, history,
+                screen, ["Overview", "bc250", "bc250-keys", cleanup, "nas"], panes, deps, history,
                 0, None, 0, styles, 0, groups
             )
         self.assertEqual(step, 1)
         tabs = [target.tab for target in targets if target.x == 1]
-        self.assertEqual(tabs, ["Overview", "bc250", "bc250-keys", "nas"])
-        self.assertEqual([target.tab for target in targets if target.x > 1], ["bc250", "bc250-keys"])
+        self.assertEqual(tabs, ["Overview", "bc250", "bc250-keys", cleanup, "nas"])
+        self.assertEqual([target.tab for target in targets if target.x > 1], ["bc250", "bc250-keys", cleanup])
         self.assertTrue(any("recovery" in args[2] for args, _ in canvas.return_value.put.call_args_list))
 
     def start_dashboard(self, name, command, env=None):

@@ -612,15 +612,15 @@ def dashboard(screen, commands, deps, history, groups):
                         if chars in ("\n", "\r"):
                             pane.attention = False
         finally:
-            active = [p for p in panes.values() if p.proc and p.state not in FINAL]
-            for pane in active:
+            active = [(name, pane) for name, pane in panes.items() if pane.proc and pane.state not in FINAL]
+            for _, pane in active:
                 with suppress(ProcessLookupError):
                     os.killpg(pane.proc.pid, signal.SIGINT)
-            for pane in active:
+            for name, pane in active:
                 try:
                     # In particular, give the isolated gh login time to revoke
                     # its token (logout has its own 45-second timeout).
-                    pane.proc.wait(timeout=50 if pane is panes.get("github-keys") else 3)
+                    pane.proc.wait(timeout=50 if name in ("github-keys", "github-keys-remove-extra") else 3)
                 except subprocess.TimeoutExpired:
                     with suppress(ProcessLookupError):
                         os.killpg(pane.proc.pid, signal.SIGKILL)

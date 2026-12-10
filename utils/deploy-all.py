@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
@@ -34,7 +35,11 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_SOURCE = None
 GITHUB_KEY_JOB = "github-keys"
 KEY_JOBS = ("bc250-keys", "keenetic-keys", "hetzner-keys", GITHUB_KEY_JOB)
-EXTRAS = (*KEY_JOBS, "tailscale", "recovery")
+KEY_CLEANUP_SUFFIX = "-remove-extra"
+KEY_CLEANUP_JOBS = {name + KEY_CLEANUP_SUFFIX: name for name in KEY_JOBS}
+ALL_KEY_JOBS = tuple(job for cleanup, add in KEY_CLEANUP_JOBS.items() for job in (add, cleanup))
+KEY_SELECTIONS = {"keys": KEY_JOBS, "keys-remove-extra": tuple(KEY_CLEANUP_JOBS)}
+EXTRAS = (*ALL_KEY_JOBS, "tailscale", "recovery")
 GITHUB_HOST = "github.com"
 GITHUB_LOGIN = "ilma4"
 GITHUB_KEY_SCOPES = "admin:public_key,admin:ssh_signing_key"
@@ -51,7 +56,6 @@ AUDIT_CONFIGS = {"zed": AUDIT_HOSTS, "pi": (*AUDIT_HOSTS, "android-vm")}
 AUDIT_APPS = tuple(AUDIT_CONFIGS)
 TARGET_GROUPS = {
     BC250_JOB: ("bc250", "config"),
-    "bc250-keys": ("bc250", "keys"),
     "recovery": ("bc250", "recovery"),
 }
 BC250 = "ilma4@bc250"
@@ -444,31 +448,35 @@ def authorized_key_report(target, keys, before, entries, missing):
     return "\n".join(lines)
 
 
-def review_keys(name, target, keys):
+def missing_authorized_keys(keys, entries):
+    return keys.keys() - {entry.key for entry in entries if not entry.options}
+
+
+def extra_key_lines(keys, entries):
+    return [entry.line.rstrip("\r\n") for entry in entries if entry.key not in keys]
+
+
+def review_keys(name, target, keys, *, remove_extra=False):
     before = live_authorized_keys(name)
     entries = list(authorized_key_entries(before))
-    missing = keys.keys() - {entry.key for entry in entries if not entry.options}
-    extra = [entry for entry in entries if entry.key not in keys]
+    missing = missing_authorized_keys(keys, entries)
     print(authorized_key_report(target, keys, before, entries, missing), flush=True)
+    if remove_extra:
+        extra = [entry for entry in entries if entry.key not in keys]
+        approved = [entry.line.rstrip("\r\n") for entry in extra
+                    if confirm(f"Remove extra key from {target}: {entry.label()}?")]
+        return {"extras": extra_key_lines(keys, entries), "remove": approved}
     if any(entry.options and entry.key in missing for entry in entries):
         raise DeployError("Refusing to add an unrestricted copy of a key with SSH options.")
-    approved = [entry for entry in extra if confirm(f"Remove extra key from {target}: {entry.label()}?")]
-    return {"before": sha256(before.encode()), "remove": [entry.line for entry in approved],
-            "kept": len(extra) - len(approved)}
+    return {"before": sha256(before.encode())}
 
 
 def deploy_keys(name, target, port, keys, review=None):
     review = review or review_keys(name, target, keys)
-    desired = keys.keys()
     before = live_authorized_keys(name)
     if sha256(before.encode()) != review["before"]:
         raise DeployError("authorized_keys changed since review; review a new plan.")
-    entries = list(authorized_key_entries(before))
-    missing = desired - {entry.key for entry in entries if not entry.options}
-    approved = [entry for entry in entries if entry.key not in desired]
-    # Keep duplicate lines separately: each removal requires its own approval.
-    by_line = {entry.line: entry for entry in approved}
-    approved = [by_line[line] for line in review["remove"]]
+    missing = missing_authorized_keys(keys, authorized_key_entries(before))
     endpoint = ssh_target(target, port)
     if name == "hetzner-keys":
         for key in sorted(missing):
@@ -477,27 +485,31 @@ def deploy_keys(name, target, port, keys, review=None):
     elif missing:
         run(*STRICT_SSH, *endpoint, ssh_command(ADD_KEYS),
             input="".join(f"{key}\n" for key in sorted(missing)), text=True)
-    if missing:
-        print(f"{name}: added {len(missing)} key(s).", flush=True)
+    return f"added {len(missing)} key(s)"
+
+
+def remove_extra_keys(name, target, port, keys, review=None):
+    review = review or review_keys(name, target, keys, remove_extra=True)
+    approved = review["remove"]
     if approved:
-        current = live_authorized_keys(name)
-        lines = current.splitlines(keepends=True)
-        latest = list(authorized_key_entries(current))
-        if not desired <= {entry.key for entry in latest if not entry.options}:
+        before = live_authorized_keys(name)
+        entries = list(authorized_key_entries(before))
+        if missing_authorized_keys(keys, entries):
             raise DeployError("Could not verify the configured keys; no extra keys were removed.")
-        reviewed = before.splitlines()
-        current_lines = current.splitlines()
-        for entry in approved:
-            line = entry.line.rstrip("\r\n")
-            if current_lines.count(line) != reviewed.count(line):
-                raise DeployError("An approved key entry changed since review; no extra keys were removed.")
-        for entry in approved:
-            index = current_lines.index(entry.line.rstrip("\r\n"))
-            current_lines.pop(index)
-            lines.pop(index)
-        replace_authorized_keys(name, target, port, current, "".join(lines))
-        print(f"{name}: removed {len(approved)} key(s).", flush=True)
-    return f"added {len(missing)}, removed {len(approved)}, kept {review['kept']} extra"
+        # A preceding deploy may have added configured keys. The reviewed extra
+        # lines, including any duplicates, must still be exactly the same.
+        if extra_key_lines(keys, entries) != review["extras"]:
+            raise DeployError("Extra key entries changed since review; no extra keys were removed.")
+        remaining = Counter(approved)
+        after = []
+        for line in before.splitlines(keepends=True):
+            text = line.rstrip("\r\n")
+            if remaining[text]:
+                remaining[text] -= 1
+            else:
+                after.append(line)
+        replace_authorized_keys(name, target, port, before, "".join(after))
+    return f"removed {len(approved)}, kept {len(review['extras']) - len(approved)} extra"
 
 
 def github_public_key_pages(endpoint):
@@ -590,13 +602,16 @@ def github_session_recovery(directory):
             f"Remove {directory} only after gh confirms revocation.")
 
 
-def upload_github_keys(keys, api, approved=(), kept=0):
+def github_keys_for_update(api):
     login = api("/user", "--jq", ".login").strip()
     if login.lower() != GITHUB_LOGIN:
         raise DeployError(f"Temporary GitHub login is {login!r}; expected {GITHUB_LOGIN!r}.")
-    desired = keys.keys()
-    registered = github_registered_keys(api=api)
-    missing = {role: desired - installed.keys() for role, installed in registered.items()}
+    return github_registered_keys(api=api)
+
+
+def upload_github_keys(keys, api):
+    registered = github_keys_for_update(api)
+    missing = {role: keys.keys() - installed.keys() for role, installed in registered.items()}
     for role, endpoint in GITHUB_KEY_ENDPOINTS.items():
         for key in sorted(missing[role]):
             title = f"nixos-config {sha256(key.encode())[:12]}"
@@ -604,29 +619,37 @@ def upload_github_keys(keys, api, approved=(), kept=0):
                 "--raw-field", f"title={title}", "--raw-field", f"key={key}")
         if missing[role]:
             print(f"github-keys: added {len(missing[role])} {role} key(s).", flush=True)
+    return "added " + ", ".join(f"{len(absent)} {role}" for role, absent in missing.items())
+
+
+def remove_github_keys(keys, api, approved):
+    registered = github_keys_for_update(api)
+    if any(not keys.keys() <= installed.keys() for installed in registered.values()):
+        raise DeployError("Could not verify the configured GitHub keys; no extra keys were removed.")
+    extras = sum(len(installed.keys() - keys.keys()) for installed in registered.values())
     removed = 0
     for role, key, key_id in approved:
         entry = registered[role].get(key)
         label = key_label(key, entry.comment if entry else "")
         if entry is None or entry.id != key_id:
-            kept += 1
             print(f"github-keys: {role} key changed since review; left alone: {label}",
                   flush=True)
             continue
         api(f"{GITHUB_KEY_ENDPOINTS[role]}/{key_id}", "--method", "DELETE", "--silent")
         removed += 1
         print(f"github-keys: removed {role} key {label}.", flush=True)
-    counts = ", ".join(f"{len(absent)} {role}" for role, absent in missing.items())
-    return f"added {counts}; removed {removed}, kept {kept} extra"
+    return f"removed {removed}, kept {extras - removed} extra"
 
 
-def review_github_keys(keys):
+def review_github_keys(keys, *, remove_extra=False):
     directory = (cache_file().parent / "github-auth").resolve()
     if directory.exists():
         raise DeployError(github_session_recovery(directory))
     registered = github_registered_keys()
     print(github_key_report(keys, registered), flush=True)
     desired = keys.keys()
+    if not remove_extra:
+        return {"complete": all(desired <= installed.keys() for installed in registered.values())}
     approved = []
     extras = 0
     for role, installed in registered.items():
@@ -638,20 +661,20 @@ def review_github_keys(keys):
                 print(f"Cannot safely identify extra {role} key {label}; leaving it alone.", flush=True)
             elif confirm(f"Remove extra GitHub {role} key {label}?"):
                 approved.append((role, key, key_id))
-    kept = extras - len(approved)
-    return {"approved": approved, "kept": kept,
-            "complete": not approved and all(desired <= installed.keys() for installed in registered.values())}
+    return {"approved": approved, "kept": extras - len(approved)}
 
 
-def deploy_github_keys(keys, review=None):
-    review = review or review_github_keys(keys)
-    approved, kept = review["approved"], review["kept"]
+def deploy_github_keys(keys, review=None, *, remove_extra=False):
+    review = review or review_github_keys(keys, remove_extra=remove_extra)
     directory = (cache_file().parent / "github-auth").resolve()
-    if review["complete"]:
+    if remove_extra:
+        if not review["approved"]:
+            return f"removed 0, kept {review['kept']} extra"
+    elif review["complete"]:
         print("All configured keys are registered; no GitHub login needed.", flush=True)
-        return f"all configured keys registered; kept {kept} extra"
+        return "all configured keys registered"
     if not sys.stdin.isatty():
-        raise DeployError("Run github-keys in a terminal to approve the one-time GitHub login.")
+        raise DeployError("Run this GitHub key target in a terminal to approve the one-time login.")
     if not shutil.which("gh"):
         raise DeployError("GitHub CLI (gh) is required to manage GitHub SSH keys.")
 
@@ -672,7 +695,9 @@ def deploy_github_keys(keys, review=None):
         run("gh", "auth", "login", "--hostname", GITHUB_HOST, "--web", "--expiring",
             "--git-protocol", "ssh", "--skip-ssh-key", "--insecure-storage",
             "--scopes", GITHUB_KEY_SCOPES, cwd=directory, env=env)
-        return upload_github_keys(keys, api, approved, kept)
+        if remove_extra:
+            return remove_github_keys(keys, api, review["approved"])
+        return upload_github_keys(keys, api)
     finally:
         # A failed or interrupted login can still have persisted its token.
         if (directory / "hosts.yml").exists():
@@ -883,11 +908,15 @@ def extra_job(name, revision):
         return Job(name, desired, lambda: deploy_bc250(receiver, payloads))
     if name == "tailscale":
         return Job(name, {"config": tailscale_fingerprint()}, deploy_tailscale)
-    if name == GITHUB_KEY_JOB:
+    key_job = KEY_CLEANUP_JOBS.get(name, name)
+    remove_extra = name in KEY_CLEANUP_JOBS
+    # Distinguish separate actions from cached observations that measured both.
+    action = "remove-extra" if remove_extra else "deploy"
+    if key_job == GITHUB_KEY_JOB:
         keys = public_keys("github-pub-keys")
-        desired = {"keys": key_fingerprint(keys), "destination": f"{GITHUB_LOGIN}@{GITHUB_HOST}"}
-        return Job(name, desired, lambda review=None: deploy_github_keys(keys, review),
-                   lambda: review_github_keys(keys))
+        desired = {"keys": key_fingerprint(keys), "destination": f"{GITHUB_LOGIN}@{GITHUB_HOST}", "action": action}
+        return Job(name, desired, lambda review=None: deploy_github_keys(keys, review, remove_extra=remove_extra),
+                   lambda: review_github_keys(keys, remove_extra=remove_extra))
     keys = public_keys()
     desired = {"keys": key_fingerprint(keys)}
     if name == "recovery":
@@ -898,10 +927,11 @@ def extra_job(name, revision):
             raise DeployError(f"Unexpected NixOS release: {release!r}")
         desired.update(release=release, destination=f"{BC250}:{RECOVERY_PARTITION}")
         return Job(name, desired, lambda: deploy_recovery(revision))
-    target, port = key_target(name)
-    desired["destination"] = f"{target}:{port}" if name == "keenetic-keys" and port else target
-    return Job(name, desired, lambda review=None: deploy_keys(name, target, port, keys, review),
-               lambda: review_keys(name, target, keys))
+    target, port = key_target(key_job)
+    desired.update(action=action, destination=f"{target}:{port}" if key_job == "keenetic-keys" and port else target)
+    apply = remove_extra_keys if remove_extra else deploy_keys
+    return Job(name, desired, lambda review=None: apply(key_job, target, port, keys, review),
+               lambda: review_keys(key_job, target, keys, remove_extra=remove_extra))
 
 
 def cache_file():
@@ -1136,6 +1166,8 @@ def is_audit(name):
 def deployment_groups():
     return {
         **TARGET_GROUPS,
+        **{name: (name.removesuffix("-keys"), "deploy keys") for name in KEY_JOBS},
+        **{name: (add.removesuffix("-keys"), "remove extra") for name, add in KEY_CLEANUP_JOBS.items()},
         **{host: (host, "config") for host in NIX_HOSTS},
         **{name: tuple(name.rsplit("-", 1)) for name in audit_targets(AUDIT_APPS)},
     }
@@ -1228,32 +1260,35 @@ def live_status(job, entry):
         return live_host(job, entry)
     if is_audit(name):
         return live_audit(name, job.desired["revision"])
-    if name == GITHUB_KEY_JOB:
+    key_job = KEY_CLEANUP_JOBS.get(name, name)
+    remove_extra = name in KEY_CLEANUP_JOBS
+    if key_job == GITHUB_KEY_JOB:
         keys = public_keys("github-pub-keys")
-        desired = keys.keys()
         registered = github_registered_keys()
-        missing = ", ".join(f"{len(desired - installed.keys())} {role}" for role, installed in registered.items()
-                            if desired - installed.keys())
-        extras = sum(len(installed.keys() - desired) for installed in registered.values())
-        detail = [f"missing registrations: {missing}"] if missing else []
-        if extras:
-            detail.append(f"{extras} extra registration(s) available for review")
+        if remove_extra:
+            extras = sum(len(installed.keys() - keys.keys()) for installed in registered.values())
+            detail = f"{extras} extra registration(s) available for review" if extras else ""
+        else:
+            missing = {role: len(keys.keys() - installed.keys()) for role, installed in registered.items()}
+            counts = ", ".join(f"{count} {role}" for role, count in missing.items() if count)
+            detail = f"missing registrations: {counts}" if counts else ""
         if detail:
             print(github_key_report(keys, registered), flush=True)
-            return "pending", "; ".join(detail)
+            return "pending", detail
         return "deployed", ""
-    if name in KEY_JOBS:
+    if key_job in KEY_JOBS:
         keys = public_keys()
-        before = live_authorized_keys(name)
+        before = live_authorized_keys(key_job)
         entries = list(authorized_key_entries(before))
-        missing = keys.keys() - {entry.key for entry in entries if not entry.options}
-        extras = sum(entry.key not in keys for entry in entries)
-        detail = [f"{len(missing)} main key(s) missing"] if missing else []
-        if extras:
-            detail.append(f"{extras} extra key(s) available for review")
+        missing = missing_authorized_keys(keys, entries)
+        if remove_extra:
+            extras = sum(entry.key not in keys for entry in entries)
+            detail = f"{extras} extra key(s) available for review" if extras else ""
+        else:
+            detail = f"{len(missing)} main key(s) missing" if missing else ""
         if detail:
             print(authorized_key_report(job.desired["destination"], keys, before, entries, missing), flush=True)
-            return "pending", "; ".join(detail)
+            return "pending", detail
         return "deployed", ""
     if name == "tailscale":
         # Keep the controlling terminal for sudo when the age key is root-only.
@@ -1493,7 +1528,12 @@ def deploy_targets(selection, path, cache, yes, summary):
             raise DeployError("No changes applied. Use a terminal to approve the plan, or hosts --yes.")
         jobs = []
         for job in candidates:
-            if yes or confirm(f"Deploy {job.name}?", default=job.name != "recovery"):
+            if job.name in KEY_CLEANUP_JOBS:
+                target = KEY_CLEANUP_JOBS[job.name].removesuffix("-keys")
+                approved = confirm(f"Review extra keys on {target} for removal?", default=False)
+            else:
+                approved = yes or confirm(f"Deploy {job.name}?", default=job.name != "recovery")
+            if approved:
                 jobs.append(job)
             else:
                 summary.append((job.name, "skipped", "not approved"))
@@ -1501,7 +1541,7 @@ def deploy_targets(selection, path, cache, yes, summary):
             print("Nothing selected; nothing was pushed or deployed.")
             return 0
     else:
-        names = KEY_JOBS if selection == "keys" else (selection,)
+        names = KEY_SELECTIONS.get(selection, (selection,))
         jobs = [extra_job(name, revision) for name in names]
     check_revision(revision)
     with tempfile.TemporaryDirectory(prefix="i4-deploy-plan-") as tmp:
@@ -1544,6 +1584,10 @@ def execute_plan(jobs, revision, path, cache, summary, directory):
         specs[job.name] = [job.desired, review]
     if not deps:
         return 0
+    # Install and verify the replacement keys before retiring any extras.
+    for cleanup, add in KEY_CLEANUP_JOBS.items():
+        if cleanup in deps and add in deps:
+            deps[cleanup].append(add)
     if LOCAL.split(".")[0] == "local:msi-modern" and LOCAL in deps and "nas" in deps and nas_uses_laptop():
         deps["nas"].append(LOCAL)
     nas = LOCAL if LOCAL.split(".")[0] == "local:nas" else "nas"
@@ -1609,7 +1653,7 @@ def worker(plan, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", nargs="?",
-                        choices=("status", "deploy", "hosts", BC250_JOB, "keys", *EXTRAS, *AUDIT_APPS),
+                        choices=("status", "deploy", "hosts", BC250_JOB, *KEY_SELECTIONS, *EXTRAS, *AUDIT_APPS),
                         help="use 'deploy' or omit to check all targets; audit commands are read-only")
     parser.add_argument("--refresh", action="store_true", help="probe live targets and update the status cache")
     parser.add_argument("--yes", action="store_true",
@@ -1623,8 +1667,8 @@ def main():
     selection = args.target
     if args.refresh and selection != "status":
         parser.error("--refresh requires status")
-    if args.yes and selection not in ("hosts", "keys", *KEY_JOBS):
-        parser.error("--yes requires hosts or a key deployment")
+    if args.yes and selection not in ("hosts", *KEY_SELECTIONS, *ALL_KEY_JOBS):
+        parser.error("--yes requires hosts or a key target")
     path = cache_file()
     checkout = revision_workspace(args.revision) if args.revision is not None else nullcontext()
     try:
