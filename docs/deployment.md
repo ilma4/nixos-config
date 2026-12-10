@@ -72,7 +72,8 @@ including how many keys were added, removed, or kept.
 ### Watching a rollout
 
 `deploy` (the default) and `hosts` first open the dashboard to check targets
-in parallel. Close the finished dashboard to review and approve the plan.
+in parallel. Five seconds after the checks finish, the dashboard closes so
+you can review and approve the plan.
 Approved jobs then run in a second dashboard, in parallel except where one
 job depends on another. `status --refresh` uses the same checks without
 deploying. Plain `status` prints cached results without opening the dashboard.
@@ -96,9 +97,10 @@ to the job; the arrow keys still navigate.
 `INPUT?` flags common password, login and confirmation prompts, including
 terminals that turn echo off. This is a hint, not a guarantee: any running
 tab can accept input, and focus never jumps while you type. Ctrl-C interrupts
-the rollout; it does not undo changes already made. After completion, press
-Enter to leave the dashboard. Without an interactive terminal, workers run
-in parallel with combined output and no terminal input.
+the rollout; it does not undo changes already made. Each finished dashboard
+closes after a five-second countdown. Press Enter or `q` to continue sooner.
+Without an interactive terminal, workers run in parallel with combined output
+and no countdown or terminal input.
 
 If Quicksilver shows **Tailscale login**, select its tab and click the
 underlined URL in the job log or press Enter. If the browser doesn't open,

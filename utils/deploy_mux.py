@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import errno
 import fcntl
 from itertools import chain
+from math import ceil
 import os
 import re
 import selectors
@@ -24,6 +25,7 @@ WORKER_PENDING = 10
 WORKER_UNAVAILABLE = 11
 FINAL = {"completed", "pending", "failed", "unavailable", "blocked"}
 MIN_HEIGHT, MIN_WIDTH = 9, 42
+FINISH_DELAY = 5
 STATE_STYLE = {
     # Label, marker, and ANSI foreground color. Color is never the only cue.
     "queued": ("Queued", ".", 37),
@@ -412,14 +414,15 @@ def sidebar_width(names, width):
     return min(max(17, max(map(len, names)) + 6), width // 3)
 
 
-def draw(screen, names, panes, deps, history, selected, finished, offset, styles, now, groups=None):
+def draw(screen, names, panes, deps, history, selected, exit_in, offset, styles, now, groups=None):
     groups = groups or {}
     height, width = screen.getmaxyx()
     screen.erase()
     canvas = Canvas(screen)
     targets = []
+    finished_hint = f"Finished — continuing in {exit_in}s | Enter/q now" if exit_in is not None else ""
     if height < MIN_HEIGHT or width < MIN_WIDTH:
-        hint = "Finished — Enter to exit" if finished else "Resize terminal | Ctrl-C cancel"
+        hint = finished_hint or "Resize terminal | Ctrl-C cancel"
         canvas.put(0, 0, hint, width, curses.A_BOLD)
         screen.refresh()
         return None, 1, offset, targets
@@ -473,8 +476,8 @@ def draw(screen, names, panes, deps, history, selected, finished, offset, styles
         step, offset = draw_tiles(canvas, panes, deps, history, now, offset, 2, x,
                                   panel_height, log_width, styles, spinner, targets, groups)
     action = ""
-    if finished:
-        help_text = "Finished — Enter/q exit | ↑/↓ or j/k tabs | PgUp/Dn scroll"
+    if finished_hint:
+        help_text = finished_hint + " | ↑/↓ tabs | PgUp/Dn scroll"
     elif pane and pane.fd is not None and pane.browser_failed and pane.auth_url:
         action = "Click or Enter to retry"
         help_text = f"{action} | Browser didn't open; copy the URL"
@@ -496,6 +499,7 @@ def dashboard(screen, commands, deps, history, groups):
     panes = {name: Pane(command) for name, command in commands.items()}
     names = ["Overview", *(name for _, members in target_groups(panes, groups) for name, _ in members)]
     selected = offset = 0
+    deadline = None
     size = (24, 80)
     if screen:
         styles = dashboard_colors()
@@ -557,15 +561,21 @@ def dashboard(screen, commands, deps, history, groups):
                     if done:
                         break
                     continue
-                new_size, step, offset, targets = draw(screen, names, panes, deps, history, selected, done,
-                                                       offset, styles, time.monotonic(), groups)
+                now = time.monotonic()
+                exit_in = None
+                if done:
+                    if deadline is None:
+                        deadline = now + FINISH_DELAY
+                    if now >= deadline:
+                        break
+                    exit_in = ceil(deadline - now)
+                new_size, step, offset, targets = draw(screen, names, panes, deps, history, selected, exit_in,
+                                                       offset, styles, now, groups)
                 if new_size and new_size != size:
                     size = new_size
                     for pane in panes.values():
                         if pane.fd is not None:
                             termios.tcsetwinsize(pane.fd, size)
-                if done:
-                    screen.timeout(-1)
                 try:
                     key = screen.get_wch()
                 except curses.error:

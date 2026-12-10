@@ -80,7 +80,7 @@ else: sys.exit(1)
             view = canvas.return_value
 
             def draw(offset):
-                return deploy_mux.draw(screen, names, panes, deps, [], 0, False, offset, styles, 6)
+                return deploy_mux.draw(screen, names, panes, deps, [], 0, None, offset, styles, 6)
 
             panes["local"].state, panes["local"].started = "running", 1
             panes["quicksilver"].state = "unavailable"
@@ -122,7 +122,7 @@ else: sys.exit(1)
         with patch.object(deploy_mux, "Canvas") as canvas:
             _, step, _, targets = deploy_mux.draw(
                 screen, ["Overview", "bc250", "bc250-keys", "nas"], panes, deps, history,
-                0, False, 0, styles, 0, groups
+                0, None, 0, styles, 0, groups
             )
         self.assertEqual(step, 1)
         tabs = [target.tab for target in targets if target.x == 1]
@@ -144,8 +144,8 @@ else: sys.exit(1)
         self.addCleanup(proc.terminate)
         transcript = bytearray()
 
-        def wait_for(needle):
-            deadline = time.monotonic() + 5
+        def wait_for(needle, timeout=5):
+            deadline = time.monotonic() + timeout
             while needle not in transcript and time.monotonic() < deadline:
                 if select.select([master], [], [], 0.1)[0]:
                     try:
@@ -166,6 +166,15 @@ else: sys.exit(1)
                           f"Path({str(opened)!r}).write_text(sys.argv[1])\n")
         opener.chmod(0o700)
         return opened, {"PATH": str(directory) + os.pathsep + os.environ.get("PATH", "")}
+
+    def test_finished_dashboard_counts_down_and_exits_without_input(self):
+        started = time.monotonic()
+        _, _, wait_for = self.start_dashboard(
+            "check", [sys.executable, "-c", f"raise SystemExit({deploy_mux.WORKER_PENDING})"]
+        )
+        wait_for(b"continuing in 5s")
+        wait_for(b'{"check": "pending"}', timeout=7)
+        self.assertGreaterEqual(time.monotonic() - started, 5)
 
     def test_vim_keys_navigate_but_are_passed_through_to_password_prompt(self):
         master, transcript, wait_for = self.start_dashboard(
