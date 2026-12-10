@@ -17,7 +17,14 @@ in {
   config = lib.mkIf cfg.enable {
     /*
     launchd.user.agents.nixos-config-monthly-update = {
-      path = [pkgs.coreutils pkgs.jujutsu pkgs.bun gitPackage config.nix.package];
+      path = [
+        pkgs.coreutils
+        pkgs.jujutsu
+        pkgs.bun
+        (pkgs.python3.withPackages (ps: [ps.pyyaml]))
+        gitPackage
+        config.nix.package
+      ];
       script = builtins.readFile ../utils/monthly-update.sh;
       serviceConfig = {
         RunAtLoad = true;

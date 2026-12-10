@@ -2,12 +2,16 @@
 set -euo pipefail
 
 # Check the launchd environment before any updater can write files.
-for program in date cat mkdir mv jj nix bun git; do
+for program in date cat mkdir mv jj nix bun git python3; do
   command -v "$program" >/dev/null || {
     echo "Required program is missing from PATH: $program" >&2
     exit 1
   }
 done
+python3 -c 'import yaml' || {
+  echo "PyYAML is required by utils/update-paperless.py" >&2
+  exit 1
+}
 
 # Find the latest last-Sunday-at-05:00 deadline, using GNU date. A missed
 # month is coalesced into the latest due update, not replayed individually.
@@ -68,4 +72,4 @@ jj new "parents($restore_bookmark)"
 nix flake update
 jj commit -m "flake update" flake.lock
 bun utils/update-immich.ts
-bun utils/update-paperless.ts
+python3 utils/update-paperless.py
