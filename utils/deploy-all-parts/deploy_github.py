@@ -93,7 +93,7 @@ GITHUB_SESSION_UNSET = (
 def github_session_settings(directory):
     # Keep both the normal gh login and the normal Git credential helpers untouched.
     return {
-        "GH_CONFIG_DIR": str(directory),
+        "GH_TEMP_CONFIG_DIR": str(directory),
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_COUNT": "0",
@@ -104,10 +104,10 @@ def github_session_settings(directory):
 def github_session_recovery(directory):
     unset = [arg for name in GITHUB_SESSION_UNSET for arg in ("-u", name)]
     settings = [f"{name}={value}" for name, value in github_session_settings(directory).items()]
-    logout = shlex.join(("env", *unset, *settings, "gh", "auth", "logout", "--hostname", GITHUB_HOST))
+    logout = shlex.join(("env", *unset, *settings, "gh-temp", "auth", "logout", "--hostname", GITHUB_HOST))
     return (f"Temporary GitHub login may still be active. To revoke it, run:\n"
             f"  cd {shlex.quote(str(directory))} && {logout}\n"
-            f"Remove {directory} only after gh confirms revocation.")
+            f"Remove {directory} only after gh-temp confirms revocation.")
 
 
 def github_keys_for_update(api):
@@ -183,25 +183,25 @@ def deploy_github_keys(keys, review=None, *, remove_extra=False):
         return "all configured keys registered"
     if not sys.stdin.isatty():
         raise core.DeployError("Run this GitHub key target in a terminal to approve the one-time login.")
-    if not shutil.which("gh"):
-        raise core.DeployError("GitHub CLI (gh) is required to manage GitHub SSH keys.")
+    if not shutil.which("gh-temp"):
+        raise core.DeployError("gh-temp is required to manage GitHub SSH keys.")
 
     directory.mkdir(mode=0o700)
     env = {name: value for name, value in os.environ.items() if name not in GITHUB_SESSION_UNSET}
     env.update(github_session_settings(directory))
 
     def api(endpoint, *args):
-        return core.probe("gh", "api", "--hostname", GITHUB_HOST, endpoint, *args,
+        return core.probe("gh-temp", "api", "--hostname", GITHUB_HOST, endpoint, *args,
                           cwd=directory, env=env).stdout
 
     try:
-        help_text = core.probe("gh", "auth", "logout", "--help", cwd=directory, env=env).stdout
+        help_text = core.probe("gh-temp", "auth", "logout", "--help", cwd=directory, env=env).stdout
         if "--no-revoke" not in help_text:
-            raise core.DeployError("Upgrade gh to a version that revokes OAuth tokens on logout.")
+            raise core.DeployError("Upgrade gh-temp to a version that revokes OAuth tokens on logout.")
         print(f"Approve the one-time GitHub login for {GITHUB_LOGIN}; it will be revoked after the key changes.",
               flush=True)
-        core.run("gh", "auth", "login", "--hostname", GITHUB_HOST, "--web", "--expiring",
-                 "--git-protocol", "ssh", "--skip-ssh-key", "--insecure-storage",
+        core.run("gh-temp", "auth", "login", "--hostname", GITHUB_HOST, "--web", "--expiring",
+                 "--git-protocol", "ssh", "--skip-ssh-key",
                  "--scopes", GITHUB_KEY_SCOPES, cwd=directory, env=env)
         if remove_extra:
             return remove_github_keys(keys, api, review["approved"])
@@ -210,10 +210,10 @@ def deploy_github_keys(keys, review=None, *, remove_extra=False):
         # A failed or interrupted login can still have persisted its token.
         if (directory / "hosts.yml").exists():
             try:
-                logout = core.probe("gh", "auth", "logout", "--hostname", GITHUB_HOST,
+                logout = core.probe("gh-temp", "auth", "logout", "--hostname", GITHUB_HOST,
                                     timeout=45, cwd=directory, env=env)
                 if "Revoked GitHub CLI OAuth token" not in logout.stderr:
-                    raise core.DeployError("gh did not confirm token revocation.")
+                    raise core.DeployError("gh-temp did not confirm token revocation.")
                 print("Revoked the temporary GitHub login.", flush=True)
             except (core.DeployError, OSError, KeyboardInterrupt) as error:
                 raise core.DeployError(f"{error}\n{github_session_recovery(directory)}") from error

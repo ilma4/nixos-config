@@ -124,6 +124,7 @@
     commonOverlays = [
       inputs.rust-overlay.overlays.default
       (import ./overlays/dekit-overlay.nix)
+      (_: prev: {gh-temp = prev.callPackage ./packages/gh-temp {};})
       (import ./overlays/monitor-input-overlay.nix)
       (import ./overlays/paperless-mcp-overlay.nix)
       (import ./overlays/prometheus-smartctl-exporter-overlay.nix)
@@ -238,7 +239,7 @@
         pkgs = (pkgsSets system).stable;
       in
         {
-          inherit (pkgs) dekit monitor-input paperless-mcp restic-exporter;
+          inherit (pkgs) dekit gh-temp monitor-input paperless-mcp restic-exporter;
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           mallard-bot-image = (import ./projects/mallard-bot {inherit pkgs;}).image;

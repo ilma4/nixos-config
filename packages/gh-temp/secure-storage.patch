@@ -1,0 +1,233 @@
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -522,8 +522,6 @@
+ }
+ 
+ // Login will set user, git protocol, and auth token for the given hostname.
+-// If the encrypt option is specified it will first try to store the auth token
+-// in encrypted storage and will fall back to the plain text config file.
+ func (c *AuthConfig) Login(hostname, username, token, gitProtocol string, secureStorage bool) (bool, error) {
+ 	// Run under the shared refresh lock, like LoginRefreshable and Logout, so login serializes against an in-flight
+ 	// refresh and wins either ordering: a refresh that persists first is superseded by the credential stored here, and
+@@ -539,32 +537,23 @@
+ }
+ 
+ func (c *AuthConfig) login(hostname, username, token, gitProtocol string, secureStorage bool) (bool, error) {
+-	// In this section we set up the users config
+-	var setErr error
+-	if secureStorage {
+-		// Try to set the token for this user in the encrypted storage for later switching
+-		setErr = keyring.Set(keyringServiceName(hostname), username, token)
+-		if setErr == nil {
+-			// Clean up the previous oauth_token from the config file, if there were one
+-			_ = c.cfg.Remove([]string{hostsKey, hostname, usersKey, username, oauthTokenKey})
+-		}
++	if !secureStorage {
++		return false, errors.New("gh-temp requires secure storage")
+ 	}
+-	insecureStorageUsed := false
+-	if !secureStorage || setErr != nil {
+-		// And set the oauth token under the user for later switching
+-		c.cfg.Set([]string{hostsKey, hostname, usersKey, username, oauthTokenKey}, token)
+-		insecureStorageUsed = true
++	if err := keyring.Set(keyringServiceName(hostname), username, token); err != nil {
++		return false, fmt.Errorf("gh-temp cannot save token in keyring: %w", err)
+ 	}
++	_ = c.cfg.Remove([]string{hostsKey, hostname, usersKey, username, oauthTokenKey})
+ 
+ 	// Remove any refreshable credential for this user so the non-refreshable and refreshable forms never coexist. This
+ 	// mirrors loginRefreshable, which removes the non-expiring credential when storing a refreshable one. Without it,
+ 	// setActiveCredential keeps resolving the stale refreshable record as active and never copies the new
+ 	// non-refreshable token into the host-level slot, which also leaves go-gh extensions unable to read a token.
+ 	if err := c.purgeRefreshableForLogin(hostname, username); err != nil {
+-		return insecureStorageUsed, err
++		return false, err
+ 	}
+ 
+-	return insecureStorageUsed, c.completeLogin(hostname, username, gitProtocol)
++	return false, c.completeLogin(hostname, username, gitProtocol)
+ }
+ 
+ // completeLogin sets the host git protocol, ensures the user entry is persisted, and activates the user. It is shared
+@@ -733,12 +722,6 @@
+ 		return false, err
+ 	}
+ 
+-	// Otherwise fall back to a non-expiring credential in the insecure config.
+-	if token, err := c.cfg.Get([]string{hostsKey, hostname, usersKey, user, oauthTokenKey}); err == nil {
+-		c.cfg.Set([]string{hostsKey, hostname, oauthTokenKey}, token)
+-		return true, nil
+-	}
+-
+ 	return false, nil
+ }
+ 
+@@ -793,7 +776,7 @@
+ }
+ 
+ func keyringServiceName(hostname string) string {
+-	return "gh:" + hostname
++	return "gh-temp:" + hostname
+ }
+ 
+ type AliasConfig struct {
+--- a/internal/config/migration/multi_account.go
++++ b/internal/config/migration/multi_account.go
+@@ -209,7 +209,7 @@
+ 	// written even if there are no keys set under it.
+ 	c.Set(append(hostsKey, hostname, "users", username), "")
+ 
+-	insecureToken, err := c.Get(append(hostsKey, hostname, "oauth_token"))
++	_, err := c.Get(append(hostsKey, hostname, "oauth_token"))
+ 	// If there is no token then we're done here
+ 	if _, ok := errors.AsType[*config.KeyNotFoundError](err); ok {
+ 		return nil
+@@ -221,11 +221,9 @@
+ 		return fmt.Errorf("couldn't get oauth token for %s: %s", hostname, err)
+ 	}
+ 
+-	// Otherwise we'll set the token under the new key
+-	c.Set(append(hostsKey, hostname, "users", username, "oauth_token"), insecureToken)
+-	return nil
++	return errors.New("gh-temp refuses to migrate plaintext credentials")
+ }
+ 
+ func keyringServiceName(hostname string) string {
+-	return "gh:" + hostname
++	return "gh-temp:" + hostname
+ }
+--- a/internal/config/refreshable.go
++++ b/internal/config/refreshable.go
+@@ -138,9 +138,7 @@
+ }
+ 
+ // LoginRefreshable stores a refreshable credential for the user, sets the git protocol, and activates the user. It
+-// mirrors Login: secure storage is preferred and the insecure configuration is used as a fallback, reported via the
+-// returned bool. Any non-expiring credential for the user is removed so it cannot outrank the refreshable record. It
+-// runs under the cross-process refresh lock and reloads the configuration first, so it cannot interleave with a
++// requires secure storage and runs under the cross-process lock to prevent a
+ // concurrent configuration read-modify-write in another gh process.
+ func (c *AuthConfig) LoginRefreshable(hostname, username string, credential gh.Credential, gitProtocol string, secureStorage bool) (bool, error) {
+ 	var insecureStorageUsed bool
+@@ -160,28 +158,22 @@
+ 		return false, err
+ 	}
+ 
+-	insecureStorageUsed := false
+-	var setErr error
+-	if secureStorage {
+-		setErr = c.setRefreshableInKeyring(hostname, username, credential)
+-		if setErr == nil {
+-			_ = c.cfg.Remove(refreshablePath(hostname, username))
+-		}
++	if !secureStorage {
++		return false, errors.New("gh-temp requires secure storage")
+ 	}
+-	if !secureStorage || setErr != nil {
+-		c.setRefreshableInConfig(hostname, username, credential)
+-		_ = keyring.Delete(refreshableServiceName(hostname), username)
+-		insecureStorageUsed = true
++	if err := c.setRefreshableInKeyring(hostname, username, credential); err != nil {
++		return false, fmt.Errorf("gh-temp cannot save token in keyring: %w", err)
+ 	}
++	_ = c.cfg.Remove(refreshablePath(hostname, username))
+ 
+ 	// Remove any non-expiring credential for this user so a stale token cannot be resolved in preference to the
+ 	// refreshable record. Verify the removal: the ordinary keyring is now resolved before the refreshable credential,
+ 	// so a silently failed delete would let a stale token outrank this login.
+ 	if err := c.purgeNonExpiringForRefreshableLogin(hostname, username); err != nil {
+-		return insecureStorageUsed, err
++		return false, err
+ 	}
+ 
+-	return insecureStorageUsed, c.completeLogin(hostname, username, gitProtocol)
++	return false, c.completeLogin(hostname, username, gitProtocol)
+ }
+ 
+ // purgeRefreshableForLogin removes any refreshable credential for the user during a non-refreshable login so the two
+@@ -622,7 +614,7 @@
+ 			return err
+ 		}
+ 	} else {
+-		c.setRefreshableInConfig(hostname, username, credential)
++		return errors.New("gh-temp refuses to refresh plaintext credentials")
+ 	}
+ 
+ 	return ghConfig.Write(c.cfg)
+@@ -713,7 +705,7 @@
+ func refreshableServiceName(hostname string) string {
+ 	// The "refreshable" marker is prefixed with an underscore, which is not a valid hostname character under the LDH
+ 	// rule, so the segment can never collide with the plain token service of a host literally named "refreshable".
+-	return "gh:_refreshable:" + hostname
++	return "gh-temp:_refreshable:" + hostname
+ }
+ 
+ func isKeyNotFound(err error) bool {
+--- a/pkg/cmd/auth/login/login.go
++++ b/pkg/cmd/auth/login/login.go
+@@ -80,9 +80,7 @@
+ 
+ 			The default authentication mode is a web-based browser flow. After completion, an
+ 			authentication token will be stored securely in the system credential store.
+-			If a credential store is not found or there is an issue using it gh will fallback
+-			to writing the token to a plain text file. See %[1]sgh auth status%[1]s for its
+-			stored location.
++			gh-temp requires a working keyring and never falls back to plaintext.
+ 
+ 			Alternatively, use %[1]s--with-token%[1]s to pass in a personal access token (classic) on standard input.
+ 			The minimum required scopes for the token are: %[1]srepo%[1]s, %[1]sread:org%[1]s, and %[1]sgist%[1]s.
+@@ -191,7 +189,6 @@
+ 	cmd.Flags().BoolVar(&secureStorage, "secure-storage", false, "Save authentication credentials in secure credential store")
+ 	_ = cmd.Flags().MarkHidden("secure-storage")
+ 
+-	cmd.Flags().BoolVar(&opts.InsecureStorage, "insecure-storage", false, "Save authentication credentials in plain text instead of credential store")
+ 	cmd.Flags().BoolVar(&opts.SkipSSHKeyPrompt, "skip-ssh-key", false, "Skip generate/upload SSH key prompt")
+ 	cmdutil.NilBoolFlag(cmd, &opts.Expiring, "expiring", "", "Prefer expiring credentials that gh refreshes automatically, if the host supports them")
+ 
+--- a/pkg/cmd/auth/refresh/refresh.go
++++ b/pkg/cmd/auth/refresh/refresh.go
+@@ -139,7 +139,6 @@
+ 	cmd.Flags().BoolVar(&secureStorage, "secure-storage", false, "Save authentication credentials in secure credential store")
+ 	_ = cmd.Flags().MarkHidden("secure-storage")
+ 
+-	cmd.Flags().BoolVarP(&opts.InsecureStorage, "insecure-storage", "", false, "Save authentication credentials in plain text instead of credential store")
+ 	cmdutil.NilBoolFlag(cmd, &opts.Expiring, "expiring", "", "Prefer expiring credentials that gh refreshes automatically, if the host supports them")
+ 
+ 	return cmd
+--- a/pkg/cmd/auth/shared/login_flow.go
++++ b/pkg/cmd/auth/shared/login_flow.go
+@@ -1,6 +1,7 @@
+ package shared
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
+@@ -266,6 +267,14 @@
+ 		insecureStorageUsed, err = cfg.Login(hostname, username, authToken, gitProtocol, opts.SecureStorage)
+ 	}
+ 	if err != nil {
++		// Web login already issued a token, but there may be no hosts.yml
++		// for the caller to log out with. Never revoke a pasted token.
++		if authMode == 0 {
++			if revokeErr := authflow.RevokeToken(context.Background(), &http.Client{}, hostname, authToken); revokeErr != nil {
++				return fmt.Errorf("%w; OAuth revocation failed: %v", err, revokeErr)
++			}
++			return fmt.Errorf("%w; revoked the newly issued OAuth token", err)
++		}
+ 		return err
+ 	}
+ 	if insecureStorageUsed {
+--- a/pkg/cmd/config/set/set.go
++++ b/pkg/cmd/config/set/set.go
+@@ -62,6 +62,9 @@
+ }
+ 
+ func setRun(opts *SetOptions) error {
++	if opts.Key == "oauth_token" || opts.Key == "refreshable_oauth_token" {
++		return errors.New("gh-temp requires keyring storage; use gh-temp auth login")
++	}
+ 	if err := validateScope(opts.Key, opts.Hostname); err != nil {
+ 		return cmdutil.FlagErrorf("%s", err)
+ 	}

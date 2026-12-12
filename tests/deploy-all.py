@@ -594,7 +594,7 @@ class DeploymentTest(unittest.TestCase):
 
         def check_isolation(cwd, env):
             self.assertEqual(cwd, directory)
-            self.assertEqual(env["GH_CONFIG_DIR"], str(directory))
+            self.assertEqual(env["GH_TEMP_CONFIG_DIR"], str(directory))
             self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
             self.assertTrue(all(name not in env for name in github.GITHUB_SESSION_UNSET))
             self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
@@ -605,22 +605,22 @@ class DeploymentTest(unittest.TestCase):
                           stdout.getvalue())
             self.assertIn("missing         present  SHA256:FjZ6rLZ6SgF8jairlWgsyzkIY3gPcRTdoKDgxVZEx8Q",
                           stdout.getvalue())
-            self.assertEqual(args[:3], ("gh", "auth", "login"))
+            self.assertEqual(args[:3], ("gh-temp", "auth", "login"))
             self.assertIn("--skip-ssh-key", args)
-            self.assertIn("--insecure-storage", args)
+            self.assertNotIn("--insecure-storage", args)
             self.assertEqual(args[-2:], ("--scopes", "admin:public_key,admin:ssh_signing_key"))
             (directory / "hosts.yml").write_text("temporary credential")
             events.append("login")
 
         def gh(*args, cwd, env, **kwargs):
             check_isolation(cwd, env)
-            if args == ("gh", "auth", "logout", "--help"):
+            if args == ("gh-temp", "auth", "logout", "--help"):
                 return SimpleNamespace(stdout="--no-revoke")
-            if args == ("gh", "auth", "logout", "--hostname", "github.com"):
+            if args == ("gh-temp", "auth", "logout", "--hostname", "github.com"):
                 self.assertTrue((directory / "hosts.yml").exists())
                 events.append("revoke")
                 return SimpleNamespace(stderr="Revoked GitHub CLI OAuth token for ilma4")
-            self.assertEqual(args[:4], ("gh", "api", "--hostname", "github.com"))
+            self.assertEqual(args[:4], ("gh-temp", "api", "--hostname", "github.com"))
             endpoint, *flags = args[4:]
             if endpoint == "/user":
                 self.assertEqual(flags, ["--jq", ".login"])
@@ -645,7 +645,7 @@ class DeploymentTest(unittest.TestCase):
             patch.dict(os.environ, {"GH_CONFIG_DIR": "/normal", "GH_TOKEN": "normal-token"}),
             patch.object(core, "run", side_effect=login),
             patch.object(core, "probe", side_effect=gh),
-            patch.object(shutil, "which", return_value="/bin/gh"),
+            patch.object(shutil, "which", return_value="/bin/gh-temp"),
             patch.object(repo, "clean_revision", return_value=REVISION),
             patch.object(repo, "publish") as publish,
             patch.object(core, "confirm", return_value=False) as confirm,
@@ -732,7 +732,7 @@ class DeploymentTest(unittest.TestCase):
             }),
             patch.object(storage, "cache_file", return_value=self.cache_file),
             patch.object(sys.stdin, "isatty", return_value=True),
-            patch.object(shutil, "which", return_value="/bin/gh"),
+            patch.object(shutil, "which", return_value="/bin/gh-temp"),
             patch.object(core, "confirm", side_effect=(False, True)) as confirm,
             patch.object(core, "run", side_effect=login),
             patch.object(github, "remove_github_keys") as remove,
@@ -758,7 +758,7 @@ class DeploymentTest(unittest.TestCase):
                 patch.object(github, "github_public_key_pages", return_value=[[]]),
                 patch.object(storage, "cache_file", return_value=self.cache_file),
                 patch.object(sys.stdin, "isatty", return_value=True),
-                patch.object(shutil, "which", return_value="/bin/gh"),
+                patch.object(shutil, "which", return_value="/bin/gh-temp"),
                 patch.object(core, "run", side_effect=login),
                 patch.object(github, "upload_github_keys", side_effect=error),
                 patch.object(core, "probe", side_effect=(
@@ -768,7 +768,7 @@ class DeploymentTest(unittest.TestCase):
             ):
                 with self.assertRaises(type(error)):
                     github.deploy_github_keys({"ssh-ed25519 Zmlyc3Q=": ""})
-                self.assertEqual(probe.call_args.args, ("gh", "auth", "logout", "--hostname", "github.com"))
+                self.assertEqual(probe.call_args.args, ("gh-temp", "auth", "logout", "--hostname", "github.com"))
                 self.assertFalse(directory.exists())
 
     def test_github_failed_revocation_keeps_isolated_credentials_for_retry(self):
@@ -781,7 +781,7 @@ class DeploymentTest(unittest.TestCase):
             patch.object(github, "github_public_key_pages", return_value=[[]]),
             patch.object(storage, "cache_file", return_value=self.cache_file),
             patch.object(sys.stdin, "isatty", return_value=True),
-            patch.object(shutil, "which", return_value="/bin/gh"),
+            patch.object(shutil, "which", return_value="/bin/gh-temp"),
             patch.object(core, "run", side_effect=login) as run,
             patch.object(github, "upload_github_keys"),
             patch.object(core, "probe", side_effect=(
@@ -789,17 +789,30 @@ class DeploymentTest(unittest.TestCase):
             )),
         ):
             for _ in range(2):
-                with self.assertRaisesRegex(core.DeployError, "Temporary GitHub login may still be active"):
+                with self.assertRaisesRegex(core.DeployError, "gh-temp auth logout --hostname github.com"):
                     github.deploy_github_keys({"ssh-ed25519 Zmlyc3Q=": ""})
             run.assert_called_once()
             self.assertTrue((directory / "hosts.yml").exists())
+
+    def test_github_never_falls_back_to_stock_gh(self):
+        with (
+            patch.object(storage, "cache_file", return_value=self.cache_file),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(shutil, "which", side_effect={"gh": "/bin/gh"}.get) as which,
+            patch.object(core, "run") as run,
+        ):
+            with self.assertRaisesRegex(core.DeployError, "gh-temp is required"):
+                github.deploy_github_keys({}, review={"complete": False})
+        which.assert_called_once_with("gh-temp")
+        run.assert_not_called()
+        self.assertFalse((self.home / "github-auth").exists())
 
     def test_github_does_not_log_in_with_a_cli_that_only_removes_local_credentials(self):
         with (
             patch.object(github, "github_public_key_pages", return_value=[[]]),
             patch.object(storage, "cache_file", return_value=self.cache_file),
             patch.object(sys.stdin, "isatty", return_value=True),
-            patch.object(shutil, "which", return_value="/bin/gh"),
+            patch.object(shutil, "which", return_value="/bin/gh-temp"),
             patch.object(core, "probe", return_value=SimpleNamespace(stdout="Logout locally")),
             patch.object(core, "run") as run,
         ):

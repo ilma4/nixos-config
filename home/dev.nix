@@ -143,6 +143,7 @@ in {
         ]
         ++ [
           gh
+          gh-temp
           nodejs
           bun
           uv
