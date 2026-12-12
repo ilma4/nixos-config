@@ -49,7 +49,3 @@ voltage = 800
 [[safe-points]]
 frequency = 1700
 voltage = 850
-
-[[safe-points]]
-frequency = 1850
-voltage = 900
