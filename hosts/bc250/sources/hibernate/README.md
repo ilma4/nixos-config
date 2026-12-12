@@ -1,8 +1,11 @@
 # BC-250 hibernation
 
-Use `systemctl hibernate`. Hibernate saves to the existing ext4
-`/swapfile` and powers off. Use the power button or Wake-on-LAN to
-start the machine again. S3 suspend keeps its existing configuration.
+Use `systemctl hibernate`. Hibernate saves to `/swapfile` and powers
+off. On Btrfs, create the uncompressed swapfile with
+`btrfs filesystem mkswapfile`; the helper gets the resume offset with
+`btrfs inspect-internal map-swapfile -r` rather than `filefrag`.
+Use the power button or Wake-on-LAN to start the machine again.
+S3 suspend keeps its existing configuration.
 
 The pacman hooks in `/etc/pacman.d/hooks` snapshot the running CachyOS
 BC-250 or LTS kernel before replacing that kernel package. They keep the

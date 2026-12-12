@@ -106,3 +106,15 @@ When updating the guard, deploy the managed systemd units and replace
 `/boot/bc250-boot-guard.cpio` with that archive. The guarded entry loads the
 archive after the normal CachyOS initramfs, so kernel updates can rebuild
 the normal initramfs independently.
+
+## Root filesystem
+
+CachyOS root uses Btrfs with xxhash64 checksums and `compress=zstd:1`.
+Compression applies to new writes, not to extents carried over from ext4.
+The existing root UUID was retained.
+
+The in-place conversion kept `/ext2_saved` for offline rollback. It is not
+an independent backup. Do not delete it or run a balance while rollback is
+still needed. Rolling back discards writes made after conversion; first
+back up anything that needs to survive. The corresponding ext4 boot
+entries and initramfs images are in `/boot/bc250-ext4-backup/`.

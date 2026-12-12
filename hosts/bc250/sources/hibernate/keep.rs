@@ -278,19 +278,36 @@ fn swap() -> Result<(String, u64)> {
         "/usr/bin/findmnt",
         &["-nro", "FSTYPE,UUID", "-T", "/swapfile"],
     )?;
-    let uuid = info
-        .strip_prefix("ext4 ")
-        .ok_or("swapfile is no longer on ext4")?
-        .trim();
+    let (fstype, uuid) = info
+        .split_once(' ')
+        .ok_or("missing swapfile filesystem type or UUID")?;
+    let uuid = uuid.trim();
     if uuid.is_empty() || !uuid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
         return Err("invalid swapfile device UUID".into());
     }
-    let pagesize = query("/usr/bin/getconf", &["PAGE_SIZE"])?;
-    let map = query(
-        "/usr/bin/filefrag",
-        &[&format!("-b{pagesize}"), "-v", "/swapfile"],
-    )?;
-    Ok((uuid.to_owned(), swap_offset(&map)?))
+    let offset = match fstype {
+        "btrfs" => {
+            let map = query(
+                "/usr/bin/btrfs",
+                &["inspect-internal", "map-swapfile", "-r", "/swapfile"],
+            )?;
+            let offset = map.trim().parse::<u64>()?;
+            if offset == 0 {
+                return Err("invalid resume offset".into());
+            }
+            offset
+        }
+        "ext4" => {
+            let pagesize = query("/usr/bin/getconf", &["PAGE_SIZE"])?;
+            let map = query(
+                "/usr/bin/filefrag",
+                &[&format!("-b{pagesize}"), "-v", "/swapfile"],
+            )?;
+            swap_offset(&map)?
+        }
+        _ => return Err(format!("unsupported swapfile filesystem: {fstype}").into()),
+    };
+    Ok((uuid.to_owned(), offset))
 }
 fn swap_offset(map: &str) -> Result<u64> {
     let mut fields = map
