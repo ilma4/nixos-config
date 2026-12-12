@@ -1,5 +1,6 @@
 let
-  msiModernGithubKey = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBArFXhJn2oeCuqw5m3g/Kk4Xoe4g5Hi8ZynF/qOcuUOu2dzKOTJ4W7JTURHVgrmAiuW3KmoSMlfYuM9NuKF+lCI= ilma4@msi-modern GitHub TPM2";
+  # msi-modern TPM2 P-384 GitHub authentication and signing key
+  msiModernGithubP384Key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBKUmqLLrQQ0L5PLVXheC/1zX+1L9EwrJg0vp9Bt75QQCl1gctaQEt0GpmcqxrhxPE2PqUF7B8aB7YA5kx0RX+Mn/cHhTZ7CVw5qLpUUPaLKWTbfeze/7o8Ayz/ltyYogyQ== ilma4@msi-modern | GitHub SSH authentication and signing | TPM 2.0 ECDSA P-384";
 in {
   # For new main and GitHub keys, include the machine, purpose, and where the
   # private key is stored in the SSH key comment (e.g. "msi-modern GitHub TPM2").
@@ -8,22 +9,15 @@ in {
     # Bitwarden 'main-key'
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFdYWQA91YiviGcsXEVUf4/dbAU2So1AAa1qU6ZFlx7A"
 
-    # msi-modern TPM2 (non-exportable private key)
-    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBL4EoXWJenESigTmlsiCIn61fwYYWhacbGAz90vicEVPMsvNejXHqWyEHiyqI7TF8tArAQBRGSMmg2KBjzaK7rg= ilma4@msi-modern TPM2"
-
     # msi-modern TPM2 P-384 main key (non-exportable private key)
     "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBKjzZVy7d9jozCHnzGjIcLazhwbPGfoEEIP9b6HDS0WPvJsZgU6BgxaxUel99J/Ey4Wm2ZZz+fDFVPAQVgD+6wK/QZFB+9WA9UY3iOok32Tstk/u0GQ+0dNJD3lEuf2pdA== ilma4@msi-modern | Main SSH authentication | TPM 2.0 ECDSA P-384"
   ];
   github-pub-keys = [
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM/LF/1Qn7CPiHRcfdo532DOb22vG66YGhYHF9x1Fph7"
 
-    # msi-modern dedicated GitHub TPM2 key (non-exportable private key)
-    msiModernGithubKey
-
-    # msi-modern TPM2 P-384 GitHub authentication and signing key
-    "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBKUmqLLrQQ0L5PLVXheC/1zX+1L9EwrJg0vp9Bt75QQCl1gctaQEt0GpmcqxrhxPE2PqUF7B8aB7YA5kx0RX+Mn/cHhTZ7CVw5qLpUUPaLKWTbfeze/7o8Ayz/ltyYogyQ== ilma4@msi-modern | GitHub SSH authentication and signing | TPM 2.0 ECDSA P-384"
+    msiModernGithubP384Key
   ];
-  msi-modern-github-pub-key = msiModernGithubKey;
+  msi-modern-github-p384-pub-key = msiModernGithubP384Key;
   msi-modern-builder-user = "nix-builder";
 
   gsettings-desktop-schema-data-dir = package: "${package}/share/gsettings-schemas/${package.name}";

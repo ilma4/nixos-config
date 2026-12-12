@@ -20,7 +20,7 @@
   i4.neovim.ide.enable = true;
   i4.dev.enable = true;
   i4.dev.nix.enable = true;
-  i4.dev.jjSigningKey = constants.msi-modern-github-pub-key;
+  i4.dev.jjSigningKey = constants.msi-modern-github-p384-pub-key;
 
   programs.zsh.initContent = lib.mkOrder 350 ''
     # Replace the tty1 login shell before prompt setup starts the Git/JJ worker.
