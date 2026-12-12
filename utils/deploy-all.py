@@ -63,7 +63,7 @@ KEENETIC = "admin@192.168.1.1"
 RECOVERY_PARTITION = "/dev/nvme0n1p3"
 HETZNER = "u478838@u478838.your-storagebox.de"
 BUILDER = "msi-modern.local"
-ISO_OUTPUT = "packages.x86_64-linux.troubleshooting-iso"
+ISO_OUTPUT = "packages.x86_64-linux.bc250-recovery-iso"
 UPDATE = "sudo -n /run/current-system/sw/bin/update-to-latest.sh"
 REVISION = "/run/current-system/sw/bin/i4-revision"
 STRICT_SSH = ("ssh", "-T", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8")
@@ -929,7 +929,7 @@ def extra_job(name, revision):
     if name == "recovery":
         with flake_ref(revision) as flake:
             release = output("nix", "eval", "--no-update-lock-file", "--raw",
-                             f"{flake}#nixosConfigurations.troubleshooting.config.system.nixos.release")
+                             f"{flake}#nixosConfigurations.bc250-recovery.config.system.nixos.release")
         if not re.fullmatch(r"\d{2}\.\d{2}", release):
             raise DeployError(f"Unexpected NixOS release: {release!r}")
         desired.update(release=release, destination=f"{BC250}:{RECOVERY_PARTITION}")

@@ -1,5 +1,6 @@
 {
   config,
+  constants,
   lib,
   pkgs,
   ...
@@ -43,7 +44,7 @@ in {
         User = "root";
       };
       "bc250" = {
-        HostName = "192.168.1.101";
+        HostName = constants.bc250.lan-ip;
         User = "ilma4";
       };
     };

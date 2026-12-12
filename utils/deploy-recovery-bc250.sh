@@ -9,8 +9,20 @@ esp_uuid=00dd4a68-ef08-42e0-849e-036c2c708ad1
 label=NIXOS_TROUBLESHOOT
 entry=nixos-troubleshooting.conf
 lock=/run/lock/i4-recovery.lock
+identity_mount=/var/lib/bc250-recovery-ssh
 
 fail() { echo "$*" >&2; exit 1; }
+
+matches_recovery_identity() {
+    local mount_info pubkey algorithm blob hash
+    mount_info=$(findmnt -rn -o FSTYPE,OPTIONS --mountpoint "$identity_mount") || return 1
+    [[ $mount_info == 'ext4 '* && ",${mount_info#ext4 }," == *,ro,* ]] || return 1
+    pubkey=$(ssh-keygen -y -P '' -f "$identity_mount/ssh_host_ecdsa_key") || return 1
+    read -r algorithm blob _ <<<"$pubkey"
+    [[ $algorithm == ecdsa-sha2-nistp384 && -n $blob ]] || return 1
+    hash=$(printf '%s %s' "$algorithm" "$blob" | sha256sum)
+    grep -Eq "^options .*[[:space:]]i4\\.bc250-recovery-ssh=${hash%% *}([[:space:]]|$)" "$1"
+}
 
 extract_boot() {
     local iso=$1 dest=$2 id=$3 grub kernel placeholder options initrd extra
@@ -23,7 +35,8 @@ extract_boot() {
     [[ $kernel =~ ^boot/nix/store/[a-zA-Z0-9._+-]+/bzImage$ &&
        $initrd =~ ^boot/nix/store/[a-zA-Z0-9._+-]+/initrd$ && -z $extra &&
        $placeholder == '${isoboot}' &&
-       $options =~ ^init=/nix/store/[a-zA-Z0-9._+-]+/init[[:space:]]+root=fstab([[:space:]]|$) ]] ||
+       $options =~ ^init=/nix/store/[a-zA-Z0-9._+-]+/init[[:space:]] &&
+       $options =~ [[:space:]]root=fstab([[:space:]]|$) ]] ||
         fail "Unexpected recovery ISO boot entry; refusing to write the partition."
     bsdtar -xOf "$iso" "$kernel" > "$dest/vmlinuz"
     bsdtar -xOf "$iso" "$initrd" > "$dest/initrd"
@@ -94,6 +107,7 @@ read_status() {
         initrd=$(awk '$1 == "initrd" {print $2}' "$config")
         if [[ $kernel =~ ^/nixos-recovery/([a-zA-Z0-9_+-][a-zA-Z0-9._+-]*/)?vmlinuz$ &&
               $initrd =~ ^/nixos-recovery/([a-zA-Z0-9_+-][a-zA-Z0-9._+-]*/)?initrd$ ]] &&
+            matches_recovery_identity "$scratch/entry" &&
             diff -Z <(grep '^options ' "$scratch/entry") <(grep '^options ' "$config") >/dev/null &&
             cmp -s "$scratch/vmlinuz" "$esp$kernel" &&
             cmp -s "$scratch/initrd" "$esp$initrd"; then
@@ -133,6 +147,8 @@ main() {
     boot_stage=$(mktemp -d "$esp/nixos-recovery/.stage.XXXXXXXX")
     entry_stage=$(mktemp "$esp/loader/entries/.nixos-recovery.XXXXXXXX")
     extract_boot "$iso_dir/recovery.iso" "$boot_stage" "$digest" > "$entry_stage"
+    matches_recovery_identity "$entry_stage" ||
+        fail "The ISO must pin the live read-only BC250 recovery SSH host key."
     image_dir="$esp/nixos-recovery/$digest"
     if [[ -d $image_dir ]]; then
         cmp "$boot_stage/vmlinuz" "$image_dir/vmlinuz"

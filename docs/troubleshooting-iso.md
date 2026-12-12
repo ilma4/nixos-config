@@ -57,9 +57,16 @@ images out of source snapshots: `.` uses the repository's tracked files, whereas
   Super+Shift+q closes a window, and Super+Shift+e exits Sway.
 - Ethernet uses DHCP. Use `nmtui` or `nmcli` for Wi-Fi and `ip -br address` to
   find the live system's address.
-- Connect with `ssh ilma4@<IP>`. Both keys in `constants.main-pub-keys` are
-  authorized. Password and root SSH logins are disabled. Only public keys are
-  embedded; SSH host keys are generated at boot and change between live sessions.
+- Only `ilma4` can log in over SSH, using a key from `constants.main-pub-keys`.
+  Passwords, root login, and home-directory `authorized_keys` are disabled.
+  The portable ISO generates new SSH host keys at each boot; verify the host
+  key before using `ssh ilma4@<IP>`.
+- For the BC250-specific ISO, use `ssh bc250-recovery` on a client with the
+  updated Home Manager config. The alias uses the same LAN address as
+  `bc250`, but pins a different P-384 key from
+  `constants.bc250.recovery-ssh`. The private key is on the dedicated ext4
+  partition, mounted read-only. Missing or mismatched keys stop SSH rather
+  than falling back to a newly generated identity. The local desktop still boots.
 - `sudo` needs no password. The local account is deliberately passwordless for
   live-media use; the unused upstream `nixos` and root password logins are locked.
 - Run `cat /etc/troubleshooting.txt` for a short reference.

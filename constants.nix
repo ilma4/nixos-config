@@ -82,6 +82,16 @@ in {
     };
   };
 
+  bc250 = {
+    lan-ip = "192.168.1.101";
+    recovery-ssh = {
+      alias = "bc250-recovery";
+      partition-uuid = "f7feeb78-9e57-4361-b03a-ae9d4a8bb19b";
+      mount-point = "/var/lib/bc250-recovery-ssh";
+      host-public-key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBKyk5XP1JCtyuU2mZlotVCBqBVQZXYodipSw4ZytHu4v3q2GP2CHYiNII7cNGL4qAH8tL6e27oj8G67HpRZzIzxH1UWIQAiuaBxQiPfP+KyVa9El+CfL/mmvjBB5XGbudw==";
+    };
+  };
+
   nas = {
     lan-ip = "192.168.1.33";
     pihole = {

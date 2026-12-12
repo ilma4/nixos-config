@@ -245,6 +245,7 @@
         }
         // pkgs.lib.optionalAttrs (system == systems.x86-linux) {
           troubleshooting-iso = self.nixosConfigurations.troubleshooting.config.system.build.isoImage;
+          bc250-recovery-iso = self.nixosConfigurations.bc250-recovery.config.system.build.isoImage;
         };
     }) (builtins.attrValues systems));
 
@@ -287,6 +288,12 @@
         system = systems.x86-linux;
         specialArgs = {constants = import ./constants.nix;};
         modules = [./hosts/troubleshooting/iso.nix];
+      };
+
+      bc250-recovery = builders.nixos {
+        system = systems.x86-linux;
+        specialArgs = {constants = import ./constants.nix;};
+        modules = [./hosts/troubleshooting/iso.nix ./hosts/troubleshooting/bc250-recovery.nix];
       };
 
       nas = mkNixosSystem {

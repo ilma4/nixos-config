@@ -1399,6 +1399,32 @@ else:
         self.assertEqual(run.call_args_list[0].args, ("nix", "copy", "--to", f"ssh://{deploy.BUILDER}", drv))
         self.assertEqual(shlex.split(run.call_args_list[1].args[-1])[:3], ["nix", "build", f"{drv}^out"])
 
+    def test_recovery_receiver_requires_matching_live_identity(self):
+        receiver = deploy.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        script = r"""
+set -euo pipefail
+source "$1"
+identity_mount=$2
+findmnt() { printf '%s\n' "$MOUNT_INFO"; }
+matches_recovery_identity "$identity_mount/entry"
+"""
+        key = self.home / "ssh_host_ecdsa_key"
+        subprocess.run(("ssh-keygen", "-qt", "ecdsa", "-b", "384", "-N", "", "-f", str(key)), check=True)
+        pin = deploy.sha256(" ".join(key.with_suffix(".pub").read_text().split()[:2]).encode())
+        for mount_info, marker, valid in (
+            ("ext4 ro,nosuid,nodev,norecovery", f"i4.bc250-recovery-ssh={pin}", True),
+            ("ext4 ro,nosuid,nodev,norecovery", "", False),
+            ("ext4 ro,nosuid,nodev,norecovery", f"i4.bc250-recovery-ssh={'0' * 64}", False),
+            ("ext4 rw,nosuid,nodev", f"i4.bc250-recovery-ssh={pin}", False),
+        ):
+            with self.subTest(mount_info=mount_info, marker=marker):
+                (self.home / "entry").write_text(f"options init=/nix/store/test-system/init root=fstab {marker}\n")
+                result = subprocess.run(
+                    ("bash", "-c", script, "--", str(receiver), str(self.home)),
+                    env=dict(os.environ, MOUNT_INFO=mount_info), capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+
     def test_recovery_receiver_uses_matching_kernel_initrd_and_boot_options(self):
         receiver = deploy.ROOT / "utils" / "deploy-recovery-bc250.sh"
         script = r"""
@@ -1418,7 +1444,9 @@ extract_boot fake.iso "$2" test-digest
 """
         for options, valid in (
             ("${isoboot} init=/nix/store/test-system/init root=fstab loglevel=4", True),
+            ("${isoboot} init=/nix/store/test-system/init loglevel=4 root=fstab", True),
             ("${isoboot} init=/unknown root=fstab", False),
+            ("${isoboot} init=/nix/store/test-system/init some_root=fstab", False),
         ):
             with self.subTest(valid=valid):
                 result = subprocess.run(
@@ -1429,8 +1457,7 @@ extract_boot fake.iso "$2" test-digest
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual((self.home / "vmlinuz").read_bytes(), b"kernel")
                     self.assertEqual((self.home / "initrd").read_bytes(), b"initrd")
-                    self.assertIn("options init=/nix/store/test-system/init root=fstab loglevel=4",
-                                  result.stdout)
+                    self.assertIn(f"options {options.removeprefix('${isoboot} ')}", result.stdout)
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(result.stdout, "")

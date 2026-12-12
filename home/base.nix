@@ -7,6 +7,7 @@
   ...
 }: let
   inherit (pkgs) stdenv;
+  recovery = constants.bc250.recovery-ssh;
   isDarwin = stdenv.hostPlatform.isDarwin;
   isNixos = stdenv.hostPlatform.isLinux && !config.targets.genericLinux.enable;
   rebuildWithSnapshot = pkgs.writeShellScript "nix-rebuild-with-snapshot" (builtins.readFile ../scripts/nix-rebuild.sh);
@@ -198,6 +199,21 @@ in {
     programs.ssh = lib.mkIf config.configure-ssh {
       enable = true;
       enableDefaultConfig = false;
+
+      settings.${recovery.alias} = {
+        HostName = constants.bc250.lan-ip;
+        User = "ilma4";
+        HostKeyAlias = recovery.alias;
+        HostKeyAlgorithms = "ecdsa-sha2-nistp384";
+        UserKnownHostsFile = toString (pkgs.writeText "bc250-recovery-known-hosts" ''
+          ${recovery.alias} ${recovery.host-public-key}
+        '');
+        GlobalKnownHostsFile = "/dev/null";
+        StrictHostKeyChecking = "yes";
+        CheckHostIP = "no";
+        UpdateHostKeys = "no";
+        ControlPath = "none";
+      };
 
       # Home Manager's implicit Host * defaults are being removed.
       # Keep the current effective defaults explicit in this repo.

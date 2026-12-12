@@ -308,14 +308,23 @@ entry under `/boot`. It needs non-interactive sudo on that machine.
 ./utils/deploy-all.py recovery
 ```
 
-The recovery command builds the [troubleshooting ISO](troubleshooting-iso.md)
-from the Git flake at `HEAD`. On macOS it evaluates the derivation locally and
+The recovery command builds `.#bc250-recovery-iso`, the BC250 variant of the
+[troubleshooting ISO](troubleshooting-iso.md), from the Git flake at `HEAD`.
+On macOS it evaluates the derivation locally and
 copies it to `msi-modern.local` for the x86_64 Linux build. It verifies the
 uploaded ISO's SHA-256 before writing and compares the written bytes to the
 image. It then replaces the **NixOS emergency recovery** systemd-boot entry
 with one that uses the new ISO's matching kernel, initrd, and boot options.
 It doesn't repartition, change the normal boot default, or reboot. To use it,
 choose **NixOS emergency recovery** in the systemd-boot menu.
+
+The BC250 ISO needs the separate ext4 host-key partition (`/dev/nvme0n1p4`).
+CachyOS and recovery mount it read-only at `/var/lib/bc250-recovery-ssh`.
+The deployment refuses the portable ISO or an image that pins a different key.
+The private key is not in the repository or the image. Read-only mounting
+prevents accidental changes, not copying the key by someone with disk access.
+If replacing the drive or rotating the key, reprovision the partition and
+update the public pin in `constants.nix` before deploying the new image.
 
 Writing the recovery partition is not atomic; keep a separate bootable copy
 in case the write is interrupted. When the partition layout changes, review

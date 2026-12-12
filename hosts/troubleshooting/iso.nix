@@ -5,7 +5,12 @@
   modulesPath,
   constants,
   ...
-}: {
+}: let
+  sshCommand =
+    if config.services.openssh.generateHostKeys
+    then "ssh ilma4@<IP>"
+    else "ssh ${constants.bc250.recovery-ssh.alias}";
+in {
   imports = [
     "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix"
     ../../modules/desktop-fonts.nix
@@ -101,8 +106,11 @@
   services.openssh = {
     enable = true;
     openFirewall = true;
+    # Do not let a home-directory authorized_keys file add login keys.
+    authorizedKeysInHomedir = false;
     settings = {
       AllowUsers = ["ilma4"];
+      AuthenticationMethods = "publickey";
       PermitRootLogin = "no";
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
@@ -116,7 +124,7 @@
     autologinUser = lib.mkForce "ilma4";
     helpLine = lib.mkForce ''
       Troubleshooting live image: ilma4 has passwordless sudo.
-      SSH: ssh ilma4@<IP> (main keys only). Find addresses with ip -br address.
+      SSH: ${sshCommand} (main keys only). Find addresses with ip -br address.
       Wi-Fi: nmtui. Desktop: sway. Help: cat /etc/troubleshooting.txt
     '';
   };
@@ -197,13 +205,13 @@
     Ctrl+Alt+F2: console      sway: start the desktop again
 
     Network: ip -br address; nmcli; nmtui
-    SSH: ssh ilma4@<IP>, using either main key from constants.nix
+    SSH: ${sshCommand}, using a main key from constants.nix
     Root privileges: sudo <command> (no password)
     Logs: journalctl -b; journalctl -k -b; systemctl --failed
     Disks: lsblk -f; sudo smartctl --scan; sudo nvme list
 
     This is an ephemeral live system. Save logs and recovered data to another
-    device before rebooting. Disks are not automatically mounted for recovery.
+    device before rebooting. Data partitions are not automatically mounted.
     Full Nixpkgs sources are not bundled; extra Nix packages need networking.
   '';
 
