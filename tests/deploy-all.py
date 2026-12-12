@@ -1720,18 +1720,6 @@ class BC250ReceiverTest(unittest.TestCase):
             [r.SYSTEMCTL, "is-active", "--quiet", r.TT_GOVERNOR],
         ])
 
-    def test_system_apply_unmounts_the_legacy_recovery_ssh_partition(self):
-        r = self.receiver
-        with (
-            patch.object(Path, "is_mount", lambda path: path == self.root / r.RECOVERY_MOUNT),
-            patch.object(r.subprocess, "run") as run,
-        ):
-            r.apply(self.root, "system", {}, [])
-        self.assertEqual([call.args[0] for call in run.call_args_list], [
-            [r.SYSTEMCTL, "daemon-reload"],
-            ["/usr/bin/umount", "--", str(self.root / r.RECOVERY_MOUNT)],
-        ])
-
     def test_unmanaged_tt_is_neither_checked_nor_started(self):
         r = self.receiver
         start_tt = r.manages_tt_governor("system", {})

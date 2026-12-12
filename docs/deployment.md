@@ -293,9 +293,8 @@ and NAS to apply Terraform **before** switching NAS.
 `./utils/deploy-all.py bc250` copies the managed files in
 [`hosts/bc250/`](../hosts/bc250/README.md) to `ilma4@bc250` over SSH, with
 noninteractive sudo for system files. It doesn't require Nix, run package
-transactions, or write to the recovery partitions. It unmounts the legacy
-CachyOS recovery SSH mount if active. This target is also part of the default
-and `hosts` plans; unlike the Nix hosts, it doesn't need a push.
+transactions, or write to the recovery partitions. This target is also part of
+the default and `hosts` plans; unlike the Nix hosts, it doesn't need a push.
 
 ## Recovery ISO on BC250
 
@@ -303,9 +302,7 @@ This workflow targets the machine reachable as `ilma4@bc250`. It overwrites
 the **existing 4 GiB NixOS recovery partition** `/dev/nvme0n1p3`, not a
 directory or the whole disk. The script checks the partition UUID, label, size,
 and mount state, and requires the expected EFI partition and existing recovery
-entry under `/boot`. It needs non-interactive sudo on that machine. If upgrading
-from the old CachyOS configuration, run `./utils/deploy-all.py bc250` first to
-remove the old mount and unmount the key partition.
+entry under `/boot`. It needs non-interactive sudo on that machine.
 
 ```sh
 ./utils/deploy-all.py recovery

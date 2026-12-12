@@ -26,7 +26,7 @@ check_identity_partition() {
        $(blockdev --getsize64 "$identity_device") == "$identity_size" ]] ||
         fail "The expected 64 MiB BC250 recovery SSH partition is not at $identity_device."
     mounts=$(lsblk -dnro MOUNTPOINTS "$identity_device") || fail "Could not check $identity_device mount state."
-    [[ -z $mounts ]] || fail "$identity_device is mounted. Deploy the CachyOS config (deploy-all.py bc250) first."
+    [[ -z $mounts ]] || fail "$identity_device is mounted. Unmount it before proceeding."
     ! compgen -G "/sys/class/block/${identity_device##*/}/holders/*" >/dev/null ||
         fail "$identity_device is in use."
 }
