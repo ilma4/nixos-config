@@ -1186,7 +1186,7 @@ else:
             patch.dict(os.environ, {}, clear=True),
             patch.object(deploy, "public_keys", return_value={device_key(b"a"): ""}),
             patch.object(deploy, "run") as run,
-            patch.object(deploy, "probe", return_value=SimpleNamespace(stdout="")) as probe,
+            patch.object(deploy, "probe", return_value=SimpleNamespace(stdout=b"")) as probe,
         ):
             job = deploy.extra_job("keenetic-keys", REVISION)
             job.deploy()
@@ -1195,6 +1195,38 @@ else:
         self.assertEqual(job.desired["destination"], "admin@192.168.1.1:2222")
         self.assertEqual(run.call_args.args[-5:-1], endpoint)
         self.assertEqual(probe.call_args.args[-5:-1], endpoint)
+
+    def test_device_removal_without_sha256sum_preserves_bytes_and_checks_for_changes(self):
+        ssh_dir = self.home / ".ssh"
+        ssh_dir.mkdir()
+        authorized_keys = ssh_dir / "authorized_keys"
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        for tool in ("sh", "mkdir", "rm", "dd", "cat", "wc", "diff", "mv"):
+            (bin_dir / tool).symlink_to(deploy.shutil.which(tool))
+        before = "# café\r\nkeep\r\nremove"
+        after = "# café\r\nkeep\r\n"
+        authorized_keys.write_bytes(before.encode())
+
+        with (
+            patch.dict(os.environ, HOME=str(self.home), PATH=str(bin_dir)),
+            patch.object(deploy, "PROBE_SSH", (str(bin_dir / "sh"), "-c")),
+            patch.object(deploy, "ssh_target", return_value=()),
+        ):
+            expected = deploy.live_authorized_keys("keenetic-keys")
+            self.assertEqual(expected, before)
+            for unchanged in (False, True):
+                current = before if unchanged else before + "\n"
+                authorized_keys.write_bytes(current.encode())
+                if unchanged:
+                    deploy.replace_authorized_keys("keenetic-keys", deploy.KEENETIC, "2222", expected, after)
+                    self.assertEqual(authorized_keys.read_bytes(), after.encode())
+                    self.assertEqual(authorized_keys.stat().st_mode & 0o777, 0o600)
+                else:
+                    with self.assertRaisesRegex(deploy.DeployError, "changed since review"):
+                        deploy.replace_authorized_keys("keenetic-keys", deploy.KEENETIC, "2222", expected, after)
+                    self.assertEqual(authorized_keys.read_bytes(), current.encode())
+                self.assertEqual(list(ssh_dir.iterdir()), [authorized_keys])
 
     def test_device_removal_is_per_entry_and_shows_ssh_options_even_with_yes(self):
         desired, extra, restricted = (device_key(byte) for byte in (b"d", b"e", b"r"))
@@ -1344,19 +1376,17 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(file.read_text(), previous)
 
-    def test_remote_key_replacement_checks_original_hash_and_preserves_mode(self):
+    def test_remote_key_replacement_refuses_truncated_input(self):
         file = self.home / ".ssh" / "authorized_keys"
         file.parent.mkdir()
         previous = b"original keys\n"
         file.write_bytes(previous)
-        receiver = deploy.REPLACE_AUTHORIZED_KEYS
-        result = self.run_receiver(receiver, "stale", ".stage", data=b"changed\n")
+        receiver = ("stage=.stage\n" f"expected_size={len(previous)}\n" "replacement_size=9\n"
+                    + deploy.REPLACE_AUTHORIZED_KEYS)
+        result = self.run_receiver(receiver, data=previous + b"approved")
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Incomplete authorized_keys replacement", result.stderr)
         self.assertEqual(file.read_bytes(), previous)
-        result = self.run_receiver(receiver, deploy.sha256(previous), ".stage", data=b"approved\n")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(file.read_bytes(), b"approved\n")
-        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
         self.assertFalse((file.parent / ".stage").exists())
 
     def test_recovery_upload_passes_size_checksum_and_raw_iso_to_receiver(self):

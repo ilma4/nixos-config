@@ -22,6 +22,12 @@
   i4.dev.nix.enable = true;
   i4.dev.jjSigningKey = constants.msi-modern-github-p384-pub-key;
 
+  programs.ssh.settings.keenetic = {
+    HostName = "192.168.1.1";
+    User = "admin";
+    Port = 2222;
+  };
+
   programs.zsh.initContent = lib.mkOrder 350 ''
     # Replace the tty1 login shell before prompt setup starts the Git/JJ worker.
     if [[ -o login && $TTY == /dev/tty1 && -z ''${SSH_CONNECTION:-} &&

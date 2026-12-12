@@ -110,19 +110,20 @@ def output(*args):
     return run(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
-def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=None, env=None):
+def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=None, env=None, binary=False):
     kwargs = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
     try:
         result = subprocess.run(args, cwd=ROOT if cwd is None else cwd, env=env,
-                                capture_output=True, text=True,
+                                capture_output=True, text=not binary,
                                 timeout=timeout, start_new_session=detached, **kwargs)
     except subprocess.TimeoutExpired as error:
         raise DeployError(f"{args[0]} timed out after {timeout}s") from error
     if result.returncode not in ok:
-        lines = result.stderr.strip().splitlines()
+        stderr = result.stderr.decode(errors="replace") if binary else result.stderr
+        lines = stderr.strip().splitlines()
         message = next((line.strip() for line in lines if line.lstrip().lower().startswith("error:")),
                        lines[-1].strip() if lines else f"{args[0]} exited with code {result.returncode}")
-        if ssh_unavailable(args, result.returncode, result.stderr):
+        if ssh_unavailable(args, result.returncode, stderr):
             raise TargetUnavailable(next((line for line in lines if SSH_UNREACHABLE.search(line)), message))
         raise DeployError(message)
     return result
@@ -308,8 +309,8 @@ def key_fingerprint(keys):
     return sha256("".join(f"{key}\n" for key in sorted(keys)).encode())
 
 
-def ssh_command(script, *args):
-    return shlex.join(("sh", "-c", script, "sh", *args))
+def ssh_command(script):
+    return shlex.join(("sh", "-c", script))
 
 
 ADD_KEYS = r"""
@@ -398,16 +399,22 @@ REPLACE_AUTHORIZED_KEYS = r"""
 set -eu
 umask 077
 file="$HOME/.ssh/authorized_keys"
-tmp="$HOME/.ssh/$2"
+tmp="$HOME/.ssh/$stage"
 [ -f "$file" ] && [ ! -L "$file" ] || {
     echo "authorized_keys is not a regular file; refusing to replace it." >&2
     exit 1
 }
 mkdir -- "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT
+# Keenetic's BusyBox has diff but no sha256sum or cmp. Use one byte per
+# block to read exactly the expected file size even from a pipe.
+dd bs=1 count="$expected_size" of="$tmp/before" 2>/dev/null
 cat > "$tmp/authorized_keys"
-actual=$(sha256sum "$file")
-if [ "${actual%% *}" != "$1" ]; then
+if [ "$(wc -c < "$tmp/authorized_keys")" -ne "$replacement_size" ]; then
+    echo "Incomplete authorized_keys replacement; refusing to replace it." >&2
+    exit 1
+fi
+if ! diff -q "$tmp/before" "$file" >/dev/null; then
     echo "authorized_keys changed since review; refusing to replace it." >&2
     exit 1
 fi
@@ -418,8 +425,13 @@ mv -f -- "$tmp/authorized_keys" "$file"
 def replace_authorized_keys(name, target, port, before, after):
     stage = ".i4-keys-" + uuid4().hex
     if name != "hetzner-keys":
-        command = ssh_command(REPLACE_AUTHORIZED_KEYS, sha256(before.encode()), stage)
-        run(*STRICT_SSH, *ssh_target(target, port), command, input=after, text=True)
+        expected, replacement = before.encode(), after.encode()
+        # Keenetic's /bin/sh drops positional arguments after the -c script.
+        command = ssh_command(
+            f"stage={shlex.quote(stage)}\nexpected_size={len(expected)}\n"
+            f"replacement_size={len(replacement)}\n" + REPLACE_AUTHORIZED_KEYS
+        )
+        probe(*PROBE_SSH, *ssh_target(target, port), command, input=expected + replacement, binary=True)
         return
     remote = f".ssh/{stage}"
     with tempfile.TemporaryDirectory(prefix="i4-keys-") as tmp:
@@ -1141,7 +1153,7 @@ def live_authorized_keys(name):
     target, port = key_target(name)
     if name != "hetzner-keys":
         command = ssh_command('file="$HOME/.ssh/authorized_keys"; if [ -e "$file" ]; then cat "$file"; fi')
-        return probe(*PROBE_SSH, *ssh_target(target, port), command).stdout
+        return probe(*PROBE_SSH, *ssh_target(target, port), command, binary=True).stdout.decode()
     with tempfile.TemporaryDirectory(prefix="i4-keys-") as tmp:
         path = Path(tmp) / "authorized_keys"
         storage_sftp(target, port, f'get .ssh/authorized_keys "{path}"\n')
