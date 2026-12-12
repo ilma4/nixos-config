@@ -27,6 +27,9 @@ TT_GOVERNOR = "cyan-skillfish-governor.service"
 TT_ENABLEMENT = f"etc/systemd/system/default.target.wants/{TT_GOVERNOR}"
 TT_VENDOR_UNIT = f"/usr/lib/systemd/system/{TT_GOVERNOR}"
 SYSTEMCTL = "/usr/bin/systemctl"
+# Temporary migration: remove the legacy mount check and unmount once BC250
+# has received the updated fstab. Drop recovery_mounted from deploy_bc250.py too.
+RECOVERY_MOUNT = "var/lib/bc250-recovery-ssh"
 
 
 def sha256(data):
@@ -235,6 +238,8 @@ def apply(root, scope, changes, builds, *, start_tt=False):
             subprocess.run([*command, "daemon-reload"], check=True, stdout=sys.stderr)
         if system and inactive_services(start_tt):
             subprocess.run([SYSTEMCTL, "start", TT_GOVERNOR], check=True, stdout=sys.stderr)
+        if system and (mount := root / RECOVERY_MOUNT).is_mount():
+            subprocess.run(["/usr/bin/umount", "--", str(mount)], check=True, stdout=sys.stderr)
     except (OSError, subprocess.CalledProcessError) as error:
         raise ValueError(f"{error}; backup: {backup}") from error
     return {"updated": len(changes), "backup": str(backup) if backup else None}
@@ -261,6 +266,7 @@ def main():
         result = {
             "drift": [str(path) for path in changes] + [str(build[3]) for build in builds],
             "inactive": inactive_services(start_tt),
+            "recovery_mounted": system and (root / RECOVERY_MOUNT).is_mount(),
         }
     else:
         result = apply(root, scope, changes, builds, start_tt=start_tt)

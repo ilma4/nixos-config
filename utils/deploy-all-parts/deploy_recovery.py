@@ -18,6 +18,11 @@ BUILDER = "msi-modern.local"
 ISO_OUTPUT = "packages.x86_64-linux.bc250-recovery-iso"
 
 
+def receiver_command(receiver, mode, *args):
+    return shlex.join(("sudo", "-n", "unshare", "--mount", "--propagation", "private",
+                       "bash", "-c", receiver, f"{mode}-recovery-bc250", *args))
+
+
 def build_iso(workdir, revision):
     link = workdir / "result"
     if platform.system() == "Darwin":
@@ -51,24 +56,33 @@ def build_iso(workdir, revision):
 
 
 def deploy_recovery(revision):
+    repo.check_revision(revision)
+    receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
+    pin = core.output("nix", "eval", "--raw", "--file", str(core.ROOT / "constants.nix"),
+                      "bc250.recovery-ssh", "--apply", 'r: r.host-public-key or ""')
+    prepare = receiver_command(receiver, "prepare", core.sha256(pin.encode()))
+    # Stream diagnostics so a new public key is visible even on failure.
+    try:
+        core.run(*core.STRICT_SSH, "--", cfg.BC250, prepare, stdin=subprocess.DEVNULL)
+    except subprocess.CalledProcessError as error:
+        if core.target_unavailable(error):
+            raise
+        raise core.DeployError("BC250 recovery SSH preflight failed; see job output.") from error
     with tempfile.TemporaryDirectory(prefix="i4-recovery-") as tmp:
         iso = build_iso(Path(tmp), revision)
         repo.check_revision(revision)
-        receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
         with iso.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
             stream.seek(0)
             size = os.fstat(stream.fileno()).st_size
-            command = shlex.join(("sudo", "-n", "bash", "-c", receiver,
-                                  "deploy-recovery-bc250", digest, str(size)))
+            command = receiver_command(receiver, "deploy", digest, str(size))
             core.run(*core.STRICT_SSH, "--", cfg.BC250, command, stdin=stream)
         return f"{cfg.BC250}:{cfg.RECOVERY_PARTITION} (SHA-256 {digest})"
 
 
 def live_recovery(job):
     receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
-    command = shlex.join(("sudo", "-n", "unshare", "--mount", "--propagation", "private",
-                          "bash", "-c", receiver, "status-recovery-bc250"))
+    command = receiver_command(receiver, "status")
     version, boot, before = core.probe(*core.PROBE_SSH, "--", cfg.BC250, command, timeout=60).stdout.split("\n", 2)
     release = re.match(r"\d{2}\.\d{2}(?=\.|$)", version)
     if not release or boot not in ("match", "mismatch"):

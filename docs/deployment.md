@@ -293,8 +293,9 @@ and NAS to apply Terraform **before** switching NAS.
 `./utils/deploy-all.py bc250` copies the managed files in
 [`hosts/bc250/`](../hosts/bc250/README.md) to `ilma4@bc250` over SSH, with
 noninteractive sudo for system files. It doesn't require Nix, run package
-transactions, or touch the recovery partition. This target is also part of
-the default and `hosts` plans; unlike the Nix hosts, it doesn't need a push.
+transactions, or write to the recovery partitions. It unmounts the legacy
+CachyOS recovery SSH mount if active. This target is also part of the default
+and `hosts` plans; unlike the Nix hosts, it doesn't need a push.
 
 ## Recovery ISO on BC250
 
@@ -302,7 +303,9 @@ This workflow targets the machine reachable as `ilma4@bc250`. It overwrites
 the **existing 4 GiB NixOS recovery partition** `/dev/nvme0n1p3`, not a
 directory or the whole disk. The script checks the partition UUID, label, size,
 and mount state, and requires the expected EFI partition and existing recovery
-entry under `/boot`. It needs non-interactive sudo on that machine.
+entry under `/boot`. It needs non-interactive sudo on that machine. If upgrading
+from the old CachyOS configuration, run `./utils/deploy-all.py bc250` first to
+remove the old mount and unmount the key partition.
 
 ```sh
 ./utils/deploy-all.py recovery
@@ -315,16 +318,25 @@ copies it to `msi-modern.local` for the x86_64 Linux build. It verifies the
 uploaded ISO's SHA-256 before writing and compares the written bytes to the
 image. It then replaces the **NixOS emergency recovery** systemd-boot entry
 with one that uses the new ISO's matching kernel, initrd, and boot options.
-It doesn't repartition, change the normal boot default, or reboot. To use it,
-choose **NixOS emergency recovery** in the systemd-boot menu.
+It doesn't resize or move existing partitions, change the normal boot default,
+or reboot. To use it, choose **NixOS emergency recovery** in the systemd-boot menu.
 
-The BC250 ISO needs the separate ext4 host-key partition (`/dev/nvme0n1p4`).
-CachyOS and recovery mount it read-only at `/var/lib/bc250-recovery-ssh`.
-The deployment refuses the portable ISO or an image that pins a different key.
-The private key is not in the repository or the image. Read-only mounting
-prevents accidental changes, not copying the key by someone with disk access.
-If replacing the drive or rotating the key, reprovision the partition and
-update the public pin in `constants.nix` before deploying the new image.
+The BC250 ISO mounts the separate ext4 host-key partition (`/dev/nvme0n1p4`)
+read-only at `/var/lib/bc250-recovery-ssh`. CachyOS does not mount it during
+normal operation. Before building, the recovery deployment creates a missing
+64 MiB partition in the free gap immediately before the ISO partition and
+formats it only if blank. It temporarily mounts the partition in a private
+namespace to provision a missing ECDSA P-384 key. It leaves existing private
+keys in place.
+
+If the generated or existing public key differs from the pin, deployment
+prints a warning and the public key, and leaves the ISO unchanged. Review
+the key, update `bc250.recovery-ssh.host-public-key` in `constants.nix`,
+commit the change and rerun recovery deployment. Apply the updated Home
+Manager config on SSH clients before using `ssh bc250-recovery`. Deployment
+still refuses the portable ISO or an image that pins a different key. The
+private key never goes into the repository or the image. Read-only mounting
+prevents accidental changes, not copying by someone with disk access.
 
 Writing the recovery partition is not atomic; keep a separate bootable copy
 in case the write is interrupted. When the partition layout changes, review

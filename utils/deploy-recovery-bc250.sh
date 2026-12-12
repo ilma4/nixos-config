@@ -1,27 +1,187 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Executed as root on BC250; the ISO arrives on stdin.
-device=/dev/nvme0n1p3
+# Executed as root in a private mount namespace on BC250.
+disk=/dev/nvme0n1
+device=${disk}p3
 partuuid=37c76309-0c7b-412c-85d8-40c5010661c3
 esp=/boot
 esp_uuid=00dd4a68-ef08-42e0-849e-036c2c708ad1
 label=NIXOS_TROUBLESHOOT
 entry=nixos-troubleshooting.conf
 lock=/run/lock/i4-recovery.lock
-identity_mount=/var/lib/bc250-recovery-ssh
+identity_device=${disk}p4
+identity_uuid=f7feeb78-9e57-4361-b03a-ae9d4a8bb19b
+identity_partlabel='BC250 recovery SSH'
+identity_label=bc250-recovery
+identity_size=67108864
 
 fail() { echo "$*" >&2; exit 1; }
 
-matches_recovery_identity() {
-    local mount_info pubkey algorithm blob hash
-    mount_info=$(findmnt -rn -o FSTYPE,OPTIONS --mountpoint "$identity_mount") || return 1
-    [[ $mount_info == 'ext4 '* && ",${mount_info#ext4 }," == *,ro,* ]] || return 1
-    pubkey=$(ssh-keygen -y -P '' -f "$identity_mount/ssh_host_ecdsa_key") || return 1
+check_identity_partition() {
+    local mounts
+    [[ -b $identity_device &&
+       $(lsblk -dnro PARTUUID "$identity_device") == "$identity_uuid" &&
+       $(lsblk -dno PARTLABEL "$identity_device") == "$identity_partlabel" &&
+       $(blockdev --getsize64 "$identity_device") == "$identity_size" ]] ||
+        fail "The expected 64 MiB BC250 recovery SSH partition is not at $identity_device."
+    mounts=$(lsblk -dnro MOUNTPOINTS "$identity_device") || fail "Could not check $identity_device mount state."
+    [[ -z $mounts ]] || fail "$identity_device is mounted. Deploy the CachyOS config (deploy-all.py bc250) first."
+    ! compgen -G "/sys/class/block/${identity_device##*/}/holders/*" >/dev/null ||
+        fail "$identity_device is in use."
+}
+
+create_identity_partition() {
+    local table start sectors=$((identity_size / 512))
+    # Keep cooperating partitioning tools out between checking slot 4 and
+    # writing it. Let udev reopen the disk before waiting for its events.
+    exec 8<"$disk"
+    flock -xn 8 || fail "The partition table on $disk is busy."
+    table=$(sfdisk --dump "$disk") || fail "Could not read the partition table on $disk."
+    grep -qx 'label: gpt' <<<"$table" &&
+        grep -qx 'sector-size: 512' <<<"$table" ||
+        fail "Expected a GPT disk with 512-byte logical sectors."
+    if grep -q "^$identity_device[[:space:]]*:" <<<"$table"; then
+        fail "$identity_device already exists in GPT but is not available. Reboot and retry."
+    fi
+    if grep -Fiq -- "$identity_uuid" <<<"$table"; then
+        fail "The recovery SSH partition UUID is already in use on $disk."
+    fi
+    start=$(lsblk -dnro START "$device")
+    [[ $start =~ ^[0-9]+$ ]] && ((start > sectors)) ||
+        fail "Could not locate the gap immediately before the recovery ISO partition."
+    # p4 occupies the 64 MiB gap immediately before p3. sfdisk checks for
+    # overlaps; never force a write or move/resize any existing partition.
+    printf 'start=%s, size=%s, type=L, uuid=%s, name="%s"\n' \
+        "$((start - sectors))" "$sectors" "$identity_uuid" "$identity_partlabel" |
+        sfdisk --quiet --lock=no --no-reread --no-tell-kernel \
+            --wipe never --wipe-partitions never -N 4 "$disk" >&2 ||
+        fail "Could not create $identity_device without modifying the existing partitions."
+    exec 8<&-
+    partx --add --nr 4 "$disk"
+    udevadm settle --timeout=10
+}
+
+identity_filesystem() {
+    local type label
+    type=$(blkid -p -s TYPE -o value "$identity_device") || return
+    label=$(blkid -p -s LABEL -o value "$identity_device") || return 1
+    [[ $type == ext4 && $label == "$identity_label" ]]
+}
+
+ensure_identity_partition() {
+    local status=0
+    [[ -e $identity_device ]] || create_identity_partition
+    check_identity_partition
+    identity_filesystem || status=$?
+    if ((status == 2)); then
+        # A deleted GPT entry may still cover the original filesystem. Only
+        # format when probing finds no signatures at all (including non-FS ones).
+        status=0
+        blkid -p "$identity_device" >/dev/null || status=$?
+        ((status == 2)) || fail "Refusing to format $identity_device: it is not blank."
+        mkfs.ext4 -L "$identity_label" "$identity_device" </dev/null >&2
+    elif ((status != 0)); then
+        fail "$identity_device does not contain the expected recovery SSH filesystem."
+    fi
+}
+
+public_from_private() {
+    local key=$1 pubkey algorithm blob
+    [[ -f $key && ! -L $key && $(stat -c '%u:%a' "$key") =~ ^0:(400|600)$ ]] ||
+        fail "The recovery SSH private key is missing or not a root-owned private file."
+    pubkey=$(ssh-keygen -y -P '' -f "$key") || fail "Could not read the recovery SSH private key."
     read -r algorithm blob _ <<<"$pubkey"
-    [[ $algorithm == ecdsa-sha2-nistp384 && -n $blob ]] || return 1
-    hash=$(printf '%s %s' "$algorithm" "$blob" | sha256sum)
-    grep -Eq "^options .*[[:space:]]i4\\.bc250-recovery-ssh=${hash%% *}([[:space:]]|$)" "$1"
+    [[ $algorithm == ecdsa-sha2-nistp384 && $blob =~ ^[A-Za-z0-9+/]+=*$ ]] ||
+        fail "The recovery SSH host key is not ECDSA P-384."
+    printf '%s %s\n' "$algorithm" "$blob"
+}
+
+# All receiver modes run in a private mount namespace. Use a private path
+# under /run, not the recovery OS's configured mount point.
+recovery_identity() (
+    local mode=$1 scratch mounted=0 stage='' key pubkey algorithm blob
+    check_identity_partition
+    identity_filesystem || fail "$identity_device does not contain the expected recovery SSH filesystem."
+    scratch=$(mktemp -d /run/i4-recovery-ssh.XXXXXXXX) || fail "Could not stage the recovery SSH mount."
+    trap '[[ -z $stage ]] || rm -rf -- "$stage"; (( ! mounted )) || umount "$scratch"; rmdir "$scratch"' EXIT
+    mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$identity_device" "$scratch" ||
+        fail "Could not mount $identity_device."
+    mounted=1
+    key=$scratch/ssh_host_ecdsa_key
+    if [[ $mode == rw ]]; then
+        [[ ! -L $key.pub && ( ! -e $key.pub || -f $key.pub ) ]] ||
+            fail "Unsafe recovery SSH public key path."
+        if [[ -e $key || -L $key ]]; then
+            pubkey=$(public_from_private "$key") || return 1
+            if [[ -f $key.pub ]] && read -r algorithm blob _ < "$key.pub" &&
+                [[ "$algorithm $blob" == "$pubkey" ]]; then
+                umount "$scratch" || fail "Could not unmount $identity_device."
+                mounted=0
+                printf '%s\n' "$pubkey"
+                return
+            fi
+        fi
+        umount "$scratch" || fail "Could not unmount $identity_device."
+        mounted=0
+        mount -t ext4 -o rw,nosuid,nodev,noexec "$identity_device" "$scratch" ||
+            fail "Could not mount $identity_device writable for key provisioning."
+        mounted=1
+        chmod 0700 "$scratch" || fail "Could not secure the recovery SSH filesystem root."
+        umask 077
+        stage=$(mktemp -d "$scratch/.host-key.XXXXXXXX") || fail "Could not stage the recovery host key."
+        if [[ ! -e $key && ! -L $key ]]; then
+            ssh-keygen -qt ecdsa -b 384 -N '' -C bc250-recovery -f "$stage/key" &&
+                ln -- "$stage/key" "$key" || fail "Could not install the recovery SSH private key."
+        fi
+        pubkey=$(public_from_private "$key") || return 1
+        # The private key is authoritative. Recreate a missing or stale .pub.
+        printf '%s\n' "$pubkey" > "$stage/public" &&
+            chmod 0644 "$stage/public" &&
+            mv -T -- "$stage/public" "$key.pub" || fail "Could not install the recovery SSH public key."
+        rm -rf -- "$stage" || fail "Could not clean up the recovery SSH key staging directory."
+        stage=''
+        sync -f "$scratch" || fail "Could not sync the recovery SSH filesystem."
+    else
+        pubkey=$(public_from_private "$key") || return 1
+    fi
+    umount "$scratch" || fail "Could not unmount $identity_device."
+    mounted=0
+    printf '%s\n' "$pubkey"
+)
+
+identity_hash() {
+    local hash
+    hash=$(printf '%s' "$1" | sha256sum) || return
+    printf '%s\n' "${hash%% *}"
+}
+
+warn_identity_pin() {
+    printf 'WARNING: The BC250 recovery SSH host key is not pinned in this configuration.\nSet bc250.recovery-ssh.host-public-key in constants.nix to the following public key, then rerun recovery deployment:\n%s\n' "$1" >&2
+}
+
+prepare_identity() {
+    local expected=$1 pubkey
+    [[ $EUID == 0 && $expected =~ ^[0-9a-f]{64}$ ]] || fail "Expected root and the configured host key hash."
+    exec 9>>"$lock"
+    flock -n 9 || fail "Another recovery deployment is running."
+    check_devices
+    ensure_identity_partition
+    pubkey=$(recovery_identity rw)
+    if [[ $(identity_hash "$pubkey") != "$expected" ]]; then
+        warn_identity_pin "$pubkey"
+        fail "Recovery ISO left unchanged."
+    fi
+}
+
+matches_recovery_identity() {
+    local pubkey hash
+    pubkey=$(recovery_identity ro) || return 1
+    hash=$(identity_hash "$pubkey") || return 1
+    if ! grep -Eq "^options .*[[:space:]]i4\\.bc250-recovery-ssh=$hash([[:space:]]|$)" "$1"; then
+        warn_identity_pin "$pubkey"
+        return 1
+    fi
 }
 
 extract_boot() {
@@ -63,7 +223,7 @@ check_partition() {
 check_esp() {
     local esp_device
     esp_device=$(findmnt -rn -o SOURCE --mountpoint "$esp")
-    [[ $esp_device == /dev/nvme0n1p1 &&
+    [[ $esp_device == "${disk}p1" &&
        $(lsblk -dnro PARTUUID "$esp_device") == "$esp_uuid" ]] ||
         fail "The expected EFI partition is not at $esp."
 }
@@ -74,7 +234,7 @@ check_devices() {
     [[ -f $esp/loader/entries/$entry ]] || fail "The existing recovery boot entry is missing."
 }
 
-# Called under a private mount namespace. Neither filesystem is mounted writable.
+# Status mounts the ISO, its store, and the host key filesystem read-only.
 read_status() {
     local config="$esp/loader/entries/$entry" boot=mismatch kernel initrd options system etc keys
     exec 9>>"$lock"
@@ -167,6 +327,10 @@ main() {
 
 if [[ $0 == status-recovery-bc250 ]]; then
     read_status
-elif [[ $0 == deploy-recovery-bc250 || ${BASH_SOURCE[0]:-} == "$0" ]]; then
+elif [[ $0 == prepare-recovery-bc250 ]]; then
+    prepare_identity "$@"
+elif [[ $0 == deploy-recovery-bc250 ]]; then
     main "$@"
+elif [[ ${BASH_SOURCE[0]:-} == "$0" ]]; then
+    fail "Run ./utils/deploy-all.py recovery instead."
 fi

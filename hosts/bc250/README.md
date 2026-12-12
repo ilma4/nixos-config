@@ -95,9 +95,10 @@ system files), and reload systemd if restoring units.
 
 Unlisted paths are never pruned. If retiring a managed service, remove its
 files and disable it on the machine as appropriate; deleting files from this
-repo alone doesn't remove them remotely. Deploy doesn't run pacman, rebuild
-the initramfs, change files under `/boot`, touch the recovery partition, or
-reboot. Review boot-related changes before updating the initramfs/boot entries
+repo alone doesn't remove them remotely. Deploy unmounts the legacy recovery
+SSH mount if active, but doesn't write to the recovery partitions. It doesn't
+run pacman, rebuild the initramfs, change files under `/boot`, or reboot.
+Review boot-related changes before updating the initramfs/boot entries
 using the host's normal maintenance workflow. Reload Sway separately if desired.
 
 ## Automatic boot recovery

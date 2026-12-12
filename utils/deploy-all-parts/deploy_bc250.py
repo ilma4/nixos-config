@@ -79,6 +79,8 @@ def live_bc250():
         pending.append(f"{len(drift)} file(s) differ: {preview}{more}")
     if inactive:
         pending.append("inactive: " + ", ".join(inactive))
+    if any(check.get("recovery_mounted") for check in checks):
+        pending.append("legacy recovery SSH mount is still active")
     if pending:
         return "pending", "; ".join(pending)
     return "deployed", "managed files match"

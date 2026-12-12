@@ -1422,23 +1422,43 @@ else:
 
     def test_recovery_upload_passes_size_checksum_and_raw_iso_to_receiver(self):
         data = b"example ISO data\x00\xff"
+        pin = "public host key"
         image = self.home / "recovery.iso"
         image.write_bytes(data)
 
         def ssh(*args, stdin):
             self.assertEqual(args[-2], cfg.BC250)
+            self.assertEqual(shlex.split(args[-1])[:6],
+                             ["sudo", "-n", "unshare", "--mount", "--propagation", "private"])
+            if stdin == subprocess.DEVNULL:
+                self.assertTrue(args[-1].endswith(f"prepare-recovery-bc250 {core.sha256(pin.encode())}"))
+                return
             self.assertTrue(args[-1].endswith(f"deploy-recovery-bc250 {core.sha256(data)} {len(data)}"))
             self.assertEqual(stdin.read(), data)
 
         with (
             patch.object(recovery, "build_iso", return_value=image) as build,
             patch.object(repo, "check_revision"),
+            patch.object(core, "output", return_value=pin),
             patch.object(core, "run", side_effect=ssh) as call,
         ):
             result = recovery.deploy_recovery(REVISION)
         self.assertEqual(build.call_args.args[1], REVISION)
-        call.assert_called_once()
+        self.assertEqual(call.call_count, 2)
         self.assertIn("/dev/nvme0n1p3", result)
+
+    def test_recovery_does_not_build_or_upload_when_host_key_preflight_fails(self):
+        error = subprocess.CalledProcessError(1, ["ssh"])
+        with (
+            patch.object(recovery, "build_iso") as build,
+            patch.object(repo, "check_revision"),
+            patch.object(core, "output", return_value="old pin"),
+            patch.object(core, "run", side_effect=error) as run,
+            self.assertRaisesRegex(core.DeployError, "recovery SSH preflight failed"),
+        ):
+            recovery.deploy_recovery(REVISION)
+        run.assert_called_once()
+        build.assert_not_called()
 
     def test_macos_recovery_build_sends_the_git_flakes_derivation(self):
         flake = f"git+{self.home.as_uri()}?ref=HEAD"
@@ -1465,26 +1485,139 @@ else:
         script = r"""
 set -euo pipefail
 source "$1"
-identity_mount=$2
-findmnt() { printf '%s\n' "$MOUNT_INFO"; }
-matches_recovery_identity "$identity_mount/entry"
+key_dir=$2
+recovery_identity() { [[ $1 == ro ]] && cat "$key_dir/key.pub"; }
+matches_recovery_identity "$2/entry"
 """
-        key = self.home / "ssh_host_ecdsa_key"
+        key = self.home / "key"
         subprocess.run(("ssh-keygen", "-qt", "ecdsa", "-b", "384", "-N", "", "-f", str(key)), check=True)
-        pin = core.sha256(" ".join(key.with_suffix(".pub").read_text().split()[:2]).encode())
-        for mount_info, marker, valid in (
-            ("ext4 ro,nosuid,nodev,norecovery", f"i4.bc250-recovery-ssh={pin}", True),
-            ("ext4 ro,nosuid,nodev,norecovery", "", False),
-            ("ext4 ro,nosuid,nodev,norecovery", f"i4.bc250-recovery-ssh={'0' * 64}", False),
-            ("ext4 rw,nosuid,nodev", f"i4.bc250-recovery-ssh={pin}", False),
+        public = " ".join(key.with_suffix(".pub").read_text().split()[:2])
+        key.with_suffix(".pub").write_text(public + "\n")
+        pin = core.sha256(public.encode())
+        for marker, valid in (
+            (f"i4.bc250-recovery-ssh={pin}", True),
+            ("", False),
+            (f"i4.bc250-recovery-ssh={'0' * 64}", False),
         ):
-            with self.subTest(mount_info=mount_info, marker=marker):
+            with self.subTest(marker=marker):
                 (self.home / "entry").write_text(f"options init=/nix/store/test-system/init root=fstab {marker}\n")
                 result = subprocess.run(
                     ("bash", "-c", script, "--", str(receiver), str(self.home)),
-                    env=dict(os.environ, MOUNT_INFO=mount_info), capture_output=True, text=True,
+                    capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode == 0, valid, result.stderr)
+                if not valid:
+                    self.assertIn("WARNING:", result.stderr)
+                    self.assertIn("constants.nix", result.stderr)
+                    self.assertIn(public, result.stderr)
+
+    def test_recovery_provisions_missing_key_and_reuses_it(self):
+        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        script = r"""
+source "$1"
+key_dir=$2
+check_identity_partition() { :; }
+identity_filesystem() { :; }
+mktemp() {
+    case "$2" in
+        /run/i4-recovery-ssh.*) printf '%s\n' "$key_dir" ;;
+        *) command mktemp "$@" ;;
+    esac
+}
+mount() { echo "$4" >> "$key_dir/mount.log"; }
+umount() { :; }
+rmdir() { :; }
+stat() {
+    # Test files belong to the test process rather than to root.
+    command stat "$@" | sed "s/^$EUID:/0:/"
+}
+recovery_identity rw
+"""
+        key = self.home / "ssh_host_ecdsa_key"
+        public = key.with_suffix(".pub")
+        for action in ("create", "reuse", "repair .pub"):
+            with self.subTest(action=action):
+                if action == "repair .pub":
+                    public.unlink()
+                (self.home / "mount.log").write_text("")
+                result = subprocess.run(("bash", "-c", script, "--", str(receiver), str(self.home)),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(public.read_text(), result.stdout)
+                self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+                mounts = (self.home / "mount.log").read_text().splitlines()
+                self.assertEqual(mounts, ["ro,noload,nosuid,nodev,noexec"] + (
+                    [] if action == "reuse" else ["rw,nosuid,nodev,noexec"]
+                ))
+                if action == "create":
+                    original = key.read_bytes()
+                else:
+                    self.assertEqual(key.read_bytes(), original)
+
+    @unittest.skipUnless(shutil.which("sfdisk"), "sfdisk required to test the GPT write")
+    def test_recovery_creates_p4_only_in_the_free_gap(self):
+        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        script = r"""
+source "$1"
+disk=$2
+identity_device=${disk}4
+lsblk() { echo 137216; }
+partx() { :; }
+udevadm() { :; }
+create_identity_partition
+"""
+        disk = self.home / "disk"
+        for length in (2048, 4096):
+            with self.subTest(overlap=length == 4096):
+                with disk.open("wb") as stream:
+                    stream.truncate(160 * 1024**2)
+                subprocess.run(("sfdisk", "--quiet", str(disk)), check=True, text=True,
+                               input=f"label: gpt\nstart=2048,size=2048\nstart=4096,size={length}\nstart=137216,size=8192\n")
+                def dump():
+                    return subprocess.check_output(("sfdisk", "--dump", str(disk)), text=True)
+                before = dump()
+                args = ("bash", "-c", script, "--", str(receiver), str(disk))
+                result = subprocess.run(args, capture_output=True, text=True)
+                after = dump()
+                if length == 2048:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue(after.startswith(before))
+                    self.assertIn('name="BC250 recovery SSH"', after.removeprefix(before))
+                    self.assertNotEqual(subprocess.run(args, capture_output=True).returncode, 0)
+                    self.assertEqual(dump(), after)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(after, before)
+
+    def test_recovery_formats_only_an_unrecognized_blank_partition(self):
+        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        script = r"""
+source "$1"
+identity_device=$2
+check_identity_partition() { :; }
+blkid() {
+    case "${3:-}:$PROBE" in
+        TYPE:existing) echo ext4 ;;
+        LABEL:existing) echo bc250-recovery ;;
+        TYPE:foreign) echo btrfs ;;
+        LABEL:foreign) echo data ;;
+        TYPE:ambiguous) return 8 ;;
+        TYPE:signature) return 2 ;;
+        :signature) return 0 ;;
+        *) return 2 ;;
+    esac
+}
+mkfs.ext4() { echo formatted >&2; }
+ensure_identity_partition
+"""
+        disk = self.home / "p4"
+        disk.touch()
+        for probe in ("blank", "existing", "foreign", "ambiguous", "signature"):
+            with self.subTest(probe=probe):
+                result = subprocess.run(("bash", "-c", script, "--", str(receiver), str(disk)),
+                                        env=dict(os.environ, PROBE=probe), capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, probe in ("blank", "existing"), result.stderr)
+                self.assertEqual("formatted" in result.stderr, probe == "blank")
 
     def test_recovery_receiver_uses_matching_kernel_initrd_and_boot_options(self):
         receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
@@ -1585,6 +1718,18 @@ class BC250ReceiverTest(unittest.TestCase):
         self.assertEqual([call.args[0] for call in run.call_args_list], [
             [r.SYSTEMCTL, "daemon-reload"],
             [r.SYSTEMCTL, "is-active", "--quiet", r.TT_GOVERNOR],
+        ])
+
+    def test_system_apply_unmounts_the_legacy_recovery_ssh_partition(self):
+        r = self.receiver
+        with (
+            patch.object(Path, "is_mount", lambda path: path == self.root / r.RECOVERY_MOUNT),
+            patch.object(r.subprocess, "run") as run,
+        ):
+            r.apply(self.root, "system", {}, [])
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            [r.SYSTEMCTL, "daemon-reload"],
+            ["/usr/bin/umount", "--", str(self.root / r.RECOVERY_MOUNT)],
         ])
 
     def test_unmanaged_tt_is_neither_checked_nor_started(self):

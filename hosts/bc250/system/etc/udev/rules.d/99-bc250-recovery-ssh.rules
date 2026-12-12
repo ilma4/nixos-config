@@ -1,0 +1,2 @@
+# This partition belongs to the recovery OS, not the CachyOS desktop.
+SUBSYSTEM=="block", ENV{ID_PART_ENTRY_UUID}=="f7feeb78-9e57-4361-b03a-ae9d4a8bb19b", ENV{UDISKS_IGNORE}="1"

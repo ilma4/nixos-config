@@ -9,5 +9,3 @@ UUID=E41D-831F                            /boot          vfat    defaults,umask=
 UUID=d8fa2f2d-551b-4411-bfc3-93ce85dc3895 /              btrfs   defaults,noatime,compress=zstd:1 0 0
 tmpfs                                     /tmp           tmpfs   defaults,noatime,mode=1777 0 0
 /swapfile none swap defaults 0 0
-
-PARTUUID=f7feeb78-9e57-4361-b03a-ae9d4a8bb19b /var/lib/bc250-recovery-ssh ext4 ro,noload,nosuid,nodev,noexec,nofail,x-systemd.device-timeout=5s 0 0
