@@ -21,8 +21,8 @@ in {
       IdentitiesOnly = true;
     };
     # IdentityFile is additive, so the general TPM key must not match GitHub.
-    "* !github.com".IdentityFile = "~/.ssh/id_ecdsa_msi_tpm.pub";
-    "github.com".IdentityFile = "~/.ssh/id_ecdsa_msi_github_tpm.pub";
+    "* !github.com".IdentityFile = "~/.ssh/id_ecdsa_msi_tpm_p384.pub";
+    "github.com".IdentityFile = "~/.ssh/id_ecdsa_msi_github_tpm_p384.pub";
   };
 
   systemd.user.sockets.ssh-tpm-agent = {

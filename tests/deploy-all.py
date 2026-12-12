@@ -233,6 +233,30 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(entry["inputs"], {"revision": REVISION})
             self.assertRegex(entry["deployed_at"], r"^\d{4}-\d{2}-\d{2}T.*\+00:00$")
 
+    def test_nas_probe_falls_back_to_overlay_host(self):
+        lan = (*deploy.PROBE_SSH, "ilma4@nas.local")
+        overlay = (*deploy.PROBE_SSH, "ilma4@nas")
+        with patch.object(deploy, "probe", side_effect=[
+            deploy.TargetUnavailable("Connection refused"), SimpleNamespace(stdout=REVISION + "\n"),
+        ]) as probe:
+            self.assertEqual(deploy.nas_probe(deploy.REVISION), (overlay, REVISION))
+        self.assertEqual([call.args for call in probe.call_args_list], [
+            (*lan, deploy.REVISION), (*overlay, deploy.REVISION),
+        ])
+
+    def test_nas_deploy_reports_both_ssh_errors_without_switching(self):
+        with (
+            patch.object(deploy, "probe", side_effect=[
+                deploy.TargetUnavailable("Permission denied"), deploy.TargetUnavailable("Connection refused"),
+            ]),
+            patch.object(deploy, "run") as run,
+        ):
+            with self.assertRaisesRegex(
+                deploy.TargetUnavailable, r"nas\.local: Permission denied; nas: Connection refused",
+            ):
+                deploy.deploy_host("nas", REVISION)
+        run.assert_not_called()
+
     def test_nas_waits_only_for_a_reachable_selected_builder(self):
         laptop = "local:msi-modern"
         jobs = [deploy.Job(name, {}, lambda: None) for name in (laptop, "nas")]

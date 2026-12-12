@@ -128,6 +128,17 @@ def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=None, env=
     return result
 
 
+def nas_probe(command):
+    errors = []
+    for host in ("nas.local", "nas"):
+        ssh = (*PROBE_SSH, f"ilma4@{host}")
+        try:
+            return ssh, probe(*ssh, command).stdout.strip()
+        except TargetUnavailable as error:
+            errors.append(f"{host}: {error}")
+    raise TargetUnavailable("NAS SSH failed: " + "; ".join(errors))
+
+
 def jj(*args):
     return output("jj", *args)
 
@@ -251,12 +262,7 @@ def switch_host(name, revision, flake):
         if name == "quicksilver":
             ssh = QUICKSILVER_SSH
         else:
-            probe = subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "ilma4@nas.local", "true"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-            target = "nas.local" if probe.returncode == 0 else "nas"
-            ssh = ("ssh", "-o", "BatchMode=yes", f"ilma4@{target}")
+            ssh, _ = nas_probe("true")
         command = (*ssh, UPDATE)
 
     for attempt in range(1, 4):
@@ -1119,10 +1125,7 @@ def live_host(job, entry):
     elif job.name == "quicksilver":
         actual = quicksilver_revision()
     else:
-        try:
-            actual = probe(*PROBE_SSH, "ilma4@nas.local", REVISION).stdout.strip()
-        except DeployError:
-            actual = probe(*PROBE_SSH, "ilma4@nas", REVISION).stdout.strip()
+        _, actual = nas_probe(REVISION)
     if not REV_RE.fullmatch(actual):
         raise DeployError("active system did not report a Git revision")
     return ("deployed" if actual == job.desired["revision"] else "pending", f"running {actual[:12]}")

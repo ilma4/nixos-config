@@ -65,5 +65,10 @@ ssh-copy-id -i /path/to/new-key.pub ilma4@amd-bc-250
 
 - Rebuild and switch nix-managed hosts, then confirm you can SSH into each of
   them with the new key.
+- Update client `IdentityFile` settings that still point to the retiring key.
+  On `msi-modern`, Home Manager selects separate keys for general SSH and
+  GitHub in `hosts/msi-modern/ssh-tpm.nix`. With `IdentitiesOnly yes`, loading
+  the new key into the agent is not enough. After applying the client config,
+  test without `-i`, using `BatchMode=yes` for deployment targets.
 - Confirm SSH access to each non-Nix device with the new
   key before retiring any old one.
