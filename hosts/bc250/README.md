@@ -42,6 +42,11 @@ Nix on either end, doesn't push, and doesn't install a deployment daemon.
   unpacked from the [shared XZ archive](../msi-modern/Dell_U2725QE_DisplayP3_v2.icm.xz) by the
   deployment script, not duplicated in `home/`. SSH keys and Codex
   credentials are not included.
+- CachyOS SSH uses its existing RSA, ECDSA and hybrid ML-DSA/Ed25519 host
+  keys, not the retired standalone Ed25519 key. `sshdgenkeys.service` is
+  masked so the vendor's `ssh-keygen -A` doesn't recreate the retired key.
+  Provision replacement keys explicitly if reinstalling. The recovery
+  P-384 key is separate and is not offered by CachyOS.
 - [`sources/`](sources/) includes the two local Rust helpers. Deploy builds
   them when the source, build settings, or installed artifact differs,
   including on the first deploy to establish a build stamp. Before compiling,
