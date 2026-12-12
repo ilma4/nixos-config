@@ -22,16 +22,23 @@ in {
       }
     ];
 
-    # Keep the existing file-backed HostKey entries and their key generation.
-    # Only the public half of the TPM key is passed to OpenSSH.
-    services.openssh.extraConfig = ''
-      HostKeyAgent ${socket}
-      HostKey ${publicKey}
-    '';
+    services.openssh = {
+      hostKeys = lib.mkForce [];
+      generateHostKeys = false;
+      # Use only the declarative per-user keys: the main keys and the
+      # explicitly command-restricted service keys.
+      authorizedKeysInHomedir = false;
+      settings.AuthenticationMethods = "publickey";
+      # Only the public half of the TPM key is passed to OpenSSH.
+      extraConfig = ''
+        HostKeyAgent ${socket}
+        HostKey ${publicKey}
+      '';
+    };
 
     systemd.services.${sshdUnit} = {
-      # TPM failure must not prevent startup with the existing host key.
-      wants = ["${name}.service"];
+      # Without a working TPM key there is no SSH host identity.
+      requires = ["${name}.service"];
       after = ["${name}.service"];
     };
 
@@ -74,6 +81,9 @@ in {
         until [[ -S "${socket}" ]]; do sleep 0.1; done
         SSH_AUTH_SOCK="${socket}" ssh-add -T "${publicKey}.pending"
         mv "${publicKey}.pending" "${publicKey}"
+
+        # Retire the stage-2 file-backed keys only after TPM signing works.
+        rm -f -- /etc/ssh/ssh_host_{ed25519,rsa}_key{,.pub}
       '';
     };
   };

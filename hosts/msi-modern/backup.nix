@@ -35,7 +35,7 @@ in {
   sops.secrets.${backup-password-secret} = secretPermissions;
   sops.secrets.${backup-private-secret} = secretPermissions;
 
-  programs.ssh.knownHosts.${nasHost}.publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA3lID2CiaqCRMV4DhOQbAAftwO8NbCJqiLbRSm9qbtc";
+  programs.ssh.knownHosts.${nasHost}.publicKey = constants.nas.host-public-key;
 
   i4.backup = {
     enable = true;

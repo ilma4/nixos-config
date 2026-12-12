@@ -19,6 +19,7 @@ in {
   ];
   msi-modern-github-p384-pub-key = msiModernGithubP384Key;
   msi-modern-builder-user = "nix-builder";
+  msi-modern-host-public-key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBBdK60+9LCxUSoxeQqkp2Etvy/WzdeJOB6eLGI/i7gyDfc+fpa19oVXhKPKYZVQpUjkFI9VQbVuFirnJBpKu0fs+l8r+ZPUTI8TWCwUnnMGvi++/loSaXF1ikxNrsgXGEg==";
 
   gsettings-desktop-schema-data-dir = package: "${package}/share/gsettings-schemas/${package.name}";
 
@@ -94,6 +95,7 @@ in {
 
   nas = {
     lan-ip = "192.168.1.33";
+    host-public-key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBL4B1QTJ2fuEMR0IEjrBnwnVfXYME0O7ldiyAz+XdFVgRl+Llg/X0skKND75ndDT76HSWD+AS6Lu1YQor0Nv3t9ohjwiFpw+w5gagwRIHw/KWYrQboVmcYExHVKp8NpH2g==";
     pihole = {
       lan-ip = "192.168.1.200";
       host-subnet = "10.78.0.0/30";

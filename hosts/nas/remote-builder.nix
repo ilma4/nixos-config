@@ -26,7 +26,7 @@ in {
   };
 
   programs.ssh = {
-    knownHosts.${host}.publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFHSSO6t04no626YFiUiacMOHA7Yu33G7KsJVjXtd/b";
+    knownHosts.${host}.publicKey = constants.msi-modern-host-public-key;
     extraConfig = ''
       Host ${host}
         AddressFamily inet

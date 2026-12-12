@@ -1,38 +1,45 @@
 # TPM-backed SSH host keys
 
-On `msi-modern` and `nas`, the stage-2 SSH daemon offers an ECDSA P-384
-host key in addition to its existing Ed25519 key. Initrd SSH is unchanged.
+On `msi-modern` and `nas`, the stage-2 SSH daemon offers only its
+TPM-backed ECDSA P-384 host key. It uses public-key authentication and
+ignores home-directory `authorized_keys` files. Interactive login uses
+`constants.main-pub-keys`; the command-restricted backup and remote
+builder keys still work. Initrd SSH is unchanged.
 
 On first start, `ssh-tpm-host-key.service` generates
 `/var/lib/ssh-tpm-host-key/host.tpm` using the host TPM. Keep this file
 across reinstalls on the same TPM if you want to keep the host identity;
 the file cannot be used with a different or cleared TPM. The agent's
-socket is root-only, and OpenSSH receives only the public key. If the
-TPM key cannot sign at startup, SSH still starts with Ed25519.
+socket is root-only, and OpenSSH receives only the public key. Once
+signing is verified, the service deletes the legacy Ed25519 and RSA host
+key pairs from `/etc/ssh`. If TPM signing fails, SSH does not start.
 
-## Verify after deploying
+## Verify before and after deploying
 
-1. Keep your existing SSH session open. Over a trusted session or the
-   console, check the service and record the TPM key's fingerprint:
+1. Keep your existing SSH session open and have console access available.
+   Over a trusted session or the console, check the service and read the
+   TPM public key and its fingerprint:
 
    ```sh
    sudo systemctl status ssh-tpm-host-key.service
+   sudo cat /run/ssh-tpm-host-key/host.pub
    sudo ssh-keygen -lf /run/ssh-tpm-host-key/host.pub
    ```
 
-2. From a client, force P-384 and verify that the fingerprint matches
-   before trusting the new key:
+2. Pin the verified public key for each hostname you use. Replace any
+   stale Ed25519 entries for those hosts (including aliases or IPs).
+   The configured backup and remote-builder clients use pins from
+   `constants.nix`. Deploy the client pin updates as part of the cutover.
+
+3. Before closing the existing session, confirm a fresh login with a
+   main key and strict host-key checking:
 
    ```sh
-   ssh -o HostKeyAlgorithms=ecdsa-sha2-nistp384 HOST
+   ssh -o HostKeyAlgorithms=ecdsa-sha2-nistp384 -o StrictHostKeyChecking=yes HOST
    ```
 
-3. Keep the existing Ed25519 entry in `known_hosts` during migration. To
-   connect explicitly with the existing key, use
-   `ssh -o HostKeyAlgorithms=ssh-ed25519 HOST`.
-
-If P-384 is unavailable, inspect
+If P-384 is unavailable, use the console to inspect
 `sudo journalctl -u ssh-tpm-host-key.service -b`. After fixing the issue,
-start the agent successfully and then restart `sshd.service` so it loads
-the public key if it was absent at startup. Do not delete `host.tpm`
-unless you intend to change the host identity.
+restart `ssh-tpm-host-key.service` and then `sshd.service`. Do not delete
+`host.tpm` unless you intend to change the host identity. Rolling back
+the configuration does not restore the deleted file-backed keys.

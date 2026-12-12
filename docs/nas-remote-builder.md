@@ -12,8 +12,9 @@ sudo nix store info --store 'ssh-ng://nix-builder@msi-modern.local?ssh-key=/run/
 ```
 
 The laptop pins this account to the NAS's LAN IPv4 address and the dedicated
-key. The NAS pins the laptop's SSH host key. If the laptop is reinstalled,
-verify its new host key locally before updating `hosts/nas/remote-builder.nix`.
+key. The NAS pins the laptop's TPM-backed SSH host key. If the laptop's host
+key changes, verify the new key locally before updating
+`msi-modern-host-public-key` in `constants.nix`.
 To rotate the client key, remove `nas-msi-modern-builder-ssh-key` from SOPS
 with `i4-sops-sudo unset`, run `scripts/nix-builder/create-secrets.sh`, and
 install the printed public key in `hosts/msi-modern/remote-builder.nix`.
