@@ -28,15 +28,11 @@ while :; do
         --arg hdr "${hdr:-HDR: N/A}" \
         --arg keychron "$keychron" \
         --arg keychron_color "$keychron_color" \
-        --arg s3 "$("$HOME/.local/bin/bc250-s3-status" --bar)" \
         --arg kernel "$(/usr/local/libexec/bc250-hibernate bar)" \
         --arg clock "$(date +'%Y-%m-%d %H:%M')" \
         '"," + ([
             {name: "hdr", full_text: $hdr},
             {name: "keychron", full_text: $keychron, color: $keychron_color},
-            (if $s3 != "" then
-                {name: "bc250-s3", full_text: $s3, color: "#f9e2af"}
-            else empty end),
             (if $kernel != "" then
                 {name: "bc250-kernel-update", full_text: $kernel, color: "#f9e2af"}
             else empty end),

@@ -49,10 +49,14 @@ Nix on either end, doesn't push, and doesn't install a deployment daemon.
   the pinned, minimal toolchain into `~/.local/state/bc250-deploy/rustup/`
   if needed. It compiles as `ilma4` without changing the login user's
   default toolchain, then installs the built helpers as root.
-  The snapshot of `bc250-sleep` is from [superkeka/bc250-sleep at
-  `9f1b0d2`](https://github.com/superkeka/bc250-sleep/tree/9f1b0d2d48b0498d4e3406b0ec409189f09ac78c)
-  with this machine's configuration. Kernel modules and other build outputs
-  aren't checked in.
+
+## Suspend policy
+
+ACPI S3 is disabled. Normal suspend uses the native `s2idle` mode;
+the separate `bc250-hibernate` helper and Wake-on-LAN remain configured.
+Do not install the BC-250 S3 SSDT or add `nvme.poll_queues=1` to the normal
+boot entries. Keep `acpi_override` in mkinitcpio for the unrelated CPU,
+P-state, and stub tables.
 
 ## Applying and restoring
 

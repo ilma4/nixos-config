@@ -5,7 +5,7 @@ off. On Btrfs, create the uncompressed swapfile with
 `btrfs filesystem mkswapfile`; the helper gets the resume offset with
 `btrfs inspect-internal map-swapfile -r` rather than `filefrag`.
 Use the power button or Wake-on-LAN to start the machine again.
-S3 suspend keeps its existing configuration.
+ACPI S3 is disabled; normal suspend uses native suspend-to-idle.
 
 The pacman hooks in `/etc/pacman.d/hooks` snapshot the running CachyOS
 BC-250 or LTS kernel before replacing that kernel package. They keep the
@@ -25,12 +25,7 @@ OS with the same filesystem while a hibernation image exists.
 On this board use ACPI platform hibernation, unbind HPET before saving
 the image, and keep AMDGPU and NVMe polling off in the resume
 bootstrap kernel only. The restored desktop still uses AMDGPU and the
-original NVMe settings. If S3 has left CPUs offline, reboot before
-hibernating.
-
-Use `systemctl hibernate` rather than switching the existing BC-250 S3
-helper to its own hibernation mode: that mode calls the image writer
-directly and does not select the preserved kernel.
+normal NVMe settings.
 
 The swaybar tile is hidden unless the installed kernel image differs
 from the running boot's saved image. A hibernation resume retains that

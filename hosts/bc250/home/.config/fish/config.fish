@@ -8,7 +8,6 @@ if status is-interactive
     else
         printf '%s\n' 'Keychron Link polling workaround is inactive.'
     end
-    command "$HOME/.local/bin/bc250-s3-status"
 end
 
 # overwrite greeting
