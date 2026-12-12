@@ -263,8 +263,6 @@
         default = pkgs.mkShell {
           packages =
             [
-              pkgs.bun
-              pkgs.typescript
               pkgs.jujutsu
               (pkgs.python3.withPackages (ps: [ps.pyyaml ps.ruamel-yaml]))
             ]
