@@ -47,6 +47,7 @@
   # environment.
   home.packages = with pkgs; [
     brave
+    iamb
     libreoffice
 
     (writers.writePython3Bin "set-power" {
