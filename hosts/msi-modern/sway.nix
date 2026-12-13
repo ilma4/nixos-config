@@ -92,19 +92,21 @@
         ${paths}
       </svg>
     '';
-  moonPath = ''<path d="M20 15a8.5 8.5 0 0 1-11-11 8.5 8.5 0 1 0 11 11Z"/>'';
+  cupPath = ''
+    <path d="M4 8h13v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4zM17 9h2a2.5 2.5 0 0 1 0 5h-2M3 21h16M8 3v2m5-2v2"/>
+  '';
   sleepControl = let
     signal = 9;
     displayIcon = sleepIcon "display-awake" ''
       <rect x="3" y="7" width="18" height="12" rx="2"/>
       <path d="M9 22h6m-3-3v3M7 3l1 1m4-2v2m5-1-1 1"/>
     '';
-    systemIcon = sleepIcon "sleep-blocked" ''
-      ${moonPath}
+    systemIcon = sleepIcon "sleep-blocked" cupPath;
+    normalIcon = sleepIcon "sleep-allowed" ''
+      ${cupPath}
       <path d="m4 4 16 16" stroke="#2d3436" stroke-width="5"/>
       <path d="m4 4 16 16"/>
     '';
-    normalIcon = sleepIcon "sleep-allowed" moonPath;
     command = pkgs.writeShellScript "waybar-sleep-mode" ''
       set -euo pipefail
       case "$1" in
