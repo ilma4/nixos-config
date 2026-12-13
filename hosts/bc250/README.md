@@ -14,6 +14,9 @@ helpers with the selected checkout and checks whether the TT governor is
 running. The explicit BC250 command doesn't need
 Nix on either end, doesn't push, and doesn't install a deployment daemon.
 
+For manual firmware updates, see [BC250 BIOS flashing](BIOS.md).
+Normal deployment does not stage or flash firmware.
+
 ## What is managed
 
 - [`system/`](system/) maps to `/`. This includes the live
@@ -57,11 +60,36 @@ Nix on either end, doesn't push, and doesn't install a deployment daemon.
 
 ## Suspend policy
 
-ACPI S3 is disabled. Normal suspend uses the native `s2idle` mode;
-the separate `bc250-hibernate` helper and Wake-on-LAN remain configured.
-Do not install the BC-250 S3 SSDT or add `nvme.poll_queues=1` to the normal
-boot entries. Keep `acpi_override` in mkinitcpio for the unrelated CPU,
-P-state, and stub tables.
+Normal suspend uses ACPI S3 via the vendored
+[bc250-sleep](https://github.com/superkeka/bc250-sleep/tree/9f1b0d2d48b0498d4e3406b0ec409189f09ac78c) 1.2.3.
+The regular deploy manages [config](system/etc/bc250-sleep/config) and
+the sleep policy. Installation and updates of the kernel modules, suspend
+override and S3 table are separate. Before rebooting, ensure the guarded
+and normal CachyOS entries in `/boot/loader/entries/` have
+`nvme.poll_queues=1` on their `options` line. The regular deploy updates
+the command-line templates, not these entries. On BC250, from a copy of this directory:
+
+```sh
+sudo install -Dm644 system/etc/bc250-sleep/config /etc/bc250-sleep/config
+sudo ./bc250-sleep/install.sh
+sudo /etc/bc250-sleep/bc250-sleep shutdown default
+sudo reboot
+# After reboot:
+sudo /etc/bc250-sleep/bc250-sleep status
+```
+
+The installer rebuilds the initramfs and enables a boot check that sets
+CPU DC BTC to 690 mV on BIOS P3.00. If AC power loss resets that setting,
+reboot again after the check restores it. Keep the existing `acpi_override`
+hook and other SSDTs. The config selects threads to park by boot topology.
+A stock boot gives 12 threads before S3 and 8 after. A temporary eight-core
+boot gives 16 before S3 and **12 after (six cores)**. See the
+[tested procedure](S3.md#six-cores-after-s3) before trying it. Deployment
+does not enable the unlock. Avoid hibernating after S3 until reboot.
+Normal power-off is unchanged.
+
+See [S3 resume problems and workarounds](S3.md) for the failed and
+successful tests, recovery notes, and verification commands.
 
 ## Applying and restoring
 
