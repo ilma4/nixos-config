@@ -295,6 +295,38 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(entry["inputs"], {"revision": REVISION})
             self.assertRegex(entry["deployed_at"], r"^\d{4}-\d{2}-\d{2}T.*\+00:00$")
 
+    def test_hosts_yes_deploys_nas_without_revision_reporter(self):
+        probe = core.probe
+        ssh = (*core.PROBE_SSH, "ilma4@nas.local")
+
+        def fake_ssh_probe(*args):
+            self.assertEqual(args[:-1], ssh)
+            return probe("sh", "-c", args[-1])
+
+        with (
+            patch.object(hosts, "REVISION", str(self.home / "missing i4-revision")),
+            patch.object(core, "probe", side_effect=fake_ssh_probe),
+            patch.object(repo, "clean_revision", return_value=REVISION),
+            patch.object(repo, "prepare_publish"),
+            patch.object(repo, "publish", return_value=REVISION),
+            patch.object(hosts, "deploy_host", return_value=REVISION) as host,
+        ):
+            self.assertEqual(deploy.deploy(
+                "hosts", self.cache_file, {}, yes=True, selected_hosts=("nas",),
+            ), 0)
+        host.assert_called_once_with("nas", REVISION)
+        self.assertEqual(storage.load_cache(self.cache_file)["nas"]["inputs"], {"revision": REVISION})
+
+    def test_live_quicksilver_treats_invalid_revision_as_pending_but_propagates_ssh_failure(self):
+        job = targets.target_job("quicksilver", REVISION)
+        with patch.object(hosts, "quicksilver_probe", return_value="invalid") as probe:
+            self.assertEqual(targets.live_status(job, {}), (
+                "pending", "active system did not report a valid Git revision",
+            ))
+            probe.side_effect = core.TargetUnavailable("Connection refused")
+            with self.assertRaises(core.TargetUnavailable):
+                targets.live_status(job, {})
+
     def test_nas_probe_falls_back_to_overlay_host(self):
         lan = (*core.PROBE_SSH, "ilma4@nas.local")
         overlay = (*core.PROBE_SSH, "ilma4@nas")
@@ -1349,8 +1381,7 @@ else:
             with patch.object(hosts, "current_generation", return_value="/nix/store/deployed"):
                 self.assertEqual(targets.live_status(job, entry)[0], "deployed")
             with patch.object(hosts, "current_generation", return_value="/nix/store/other"):
-                with self.assertRaises(core.DeployError):
-                    targets.live_status(job, entry)
+                self.assertEqual(targets.live_status(job, entry)[0], "pending")
 
     def test_live_tailscale_plan_exit_two_means_pending(self):
         job = targets.Job("tailscale", {}, lambda: None)

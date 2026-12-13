@@ -44,9 +44,10 @@ saves the results. It then asks about pending targets individually, with
 key cleanup targets, and individual key removals default to **No**. Target
 selection, per-key removal review, and approval of the exact saved Terraform
 plan all happen before pushing or deploying anything. Up-to-date and
-unreachable targets are skipped. A
-local host whose running revision is unknown can still be selected to
-establish a deployment baseline. Without a terminal, use `hosts --yes` for
+unreachable targets are skipped. A reachable Nix host that reports no
+valid revision is considered pending. A local host whose revision check
+fails can still be selected to establish a deployment baseline.
+Without a terminal, use `hosts --yes` for
 an unattended host rollout. Repeat `--host` with `hosts` to limit both checks
 and deployment to specific hosts. Use `local` or the current machine's short
 hostname for a local rebuild; selecting `nas` on NAS or `quicksilver` on

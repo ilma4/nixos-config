@@ -122,25 +122,30 @@ def quicksilver_probe(remote_command):
                     os.killpg(proc.pid, signal.SIGKILL)
 
 
+def revision_probe_command():
+    # Older systems may not have i4-revision. Treat absence as an empty
+    # revision, but still propagate failures when the reporter exists.
+    path = shlex.quote(REVISION)
+    return f"if [ -e {path} ]; then {path}; fi"
+
+
 def quicksilver_revision():
-    return quicksilver_probe(REVISION)
+    return quicksilver_probe(revision_probe_command())
 
 
 def live_host(job, entry):
     if job.name == cfg.LOCAL:
-        actual = core.probe(REVISION).stdout.strip()
+        actual = core.probe("sh", "-c", revision_probe_command()).stdout.strip()
         if actual == "null":
             generation = current_generation()
             if entry and generation and entry.get("generation") == generation:
                 actual = entry["inputs"].get("revision", "")
-            else:
-                raise core.DeployError("active system has no Git revision or matching recorded generation")
     elif job.name == "quicksilver":
         actual = quicksilver_revision()
     else:
-        _, actual = nas_probe(REVISION)
+        _, actual = nas_probe(revision_probe_command())
     if not cfg.REV_RE.fullmatch(actual):
-        raise core.DeployError("active system did not report a Git revision")
+        return "pending", "active system did not report a valid Git revision"
     return ("deployed" if actual == job.desired["revision"] else "pending", f"running {actual[:12]}")
 
 
