@@ -39,7 +39,7 @@ STATE_STYLE = {
     "pending": ("Pending", "~", 33),
     "failed": ("Failed", "x", 31),
     "unknown": ("Unknown", "?", 31),
-    "unavailable": ("Unavailable", "!", 208),
+    "unavailable": ("Unavailable", "[offline]", 208),
     "blocked": ("Blocked", "-", 35),
     "skipped": ("Skipped", "-", 37),
     "unrecorded": ("Unrecorded", ".", 37),
@@ -411,7 +411,8 @@ def draw_log(canvas, pane, offset, y, x, height, width, targets, link_style):
 
 
 def sidebar_width(names, width):
-    return min(max(17, max(map(len, names)) + 6), width // 3)
+    # Reserve room for the offline badge and part of the job name even at MIN_WIDTH.
+    return min(max(19, max(map(len, names)) + 15), max(19, width // 3))
 
 
 def draw(screen, names, panes, deps, history, selected, exit_in, offset, styles, now, groups=None):
