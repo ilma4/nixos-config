@@ -15,20 +15,29 @@
     vim.opt.clipboard = "unnamedplus"
 
     local conform = require("conform")
+    local formatters_by_ft = {
+      bash = {"shfmt"},
+      json = {"prettier"},
+      markdown = {"prettier"},
+      nix = {"alejandra"},
+      python = {"ruff_format"},
+      rust = {"rustfmt"},
+      sh = {"shfmt"},
+      toml = {"taplo"},
+      yaml = {"prettier"},
+    }
+
     conform.setup({
-      formatters_by_ft = {
-        sh = {"shfmt"},
-        bash = {"shfmt"},
-      },
+      formatters_by_ft = formatters_by_ft,
       format_on_save = true,
     })
 
     vim.api.nvim_create_autocmd("FileType", {
-      pattern = {"sh", "bash"},
+      pattern = vim.tbl_keys(formatters_by_ft),
       callback = function(event)
         vim.keymap.set("n", "<leader>f", function()
           conform.format({bufnr = event.buf})
-        end, {buffer = event.buf, desc = "Format shell script"})
+        end, {buffer = event.buf, desc = "Format buffer"})
       end,
     })
 
@@ -69,7 +78,14 @@ in {
       enable = true;
       withPython3 = false;
       withRuby = false;
-      extraPackages = [pkgs.shfmt];
+      extraPackages = with pkgs; [
+        alejandra
+        prettier
+        ruff
+        rustfmt
+        shfmt
+        taplo
+      ];
       initLua = baseExtraConfigLua;
       plugins = basePlugins;
     };
