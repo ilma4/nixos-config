@@ -38,7 +38,9 @@
       xz -dc ${./Dell_U2725QE_DisplayP3_v2.icm.xz} > "$out"
     '';
   keyboardLayouts = "us,ru";
-  swappedAltWin = "grp:alt_space_toggle,caps:escape,altwin:swap_alt_win";
+  keyboardOptions = "grp:alt_space_toggle,caps:escape,compose:ralt";
+  # Swap only the left-hand keys so Right Alt stays dedicated to Compose.
+  swappedAltWin = "${keyboardOptions},altwin:swap_lalt_lwin";
   waybar = "${pkgs.waybar}/bin/waybar";
   nm-applet = "${pkgs.networkmanagerapplet}/bin/nm-applet --indicator";
   modifier = config.wayland.windowManager.sway.config.modifier;
@@ -733,7 +735,7 @@ in {
 
       "type:keyboard" = {
         xkb_layout = keyboardLayouts;
-        xkb_options = "grp:alt_space_toggle,caps:escape,compose:ralt";
+        xkb_options = keyboardOptions;
       };
 
       "13364:2616:Keychron_Keychron_K3_Max".xkb_options = swappedAltWin;
