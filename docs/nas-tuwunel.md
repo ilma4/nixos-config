@@ -10,7 +10,7 @@ disabled. Keep the hostname stable; it is part of every Matrix user and room ID.
 Before switching from Zulip, run `sudo systemctl start zulip-db-dump.service`
 and verify that a NAS backup includes the fresh dump and `/srv/zulip/data`.
 The switch does not import Zulip accounts or history, or remove its stored data
-or encrypted secrets. Alertmanager continues to notify via ntfy only.
+or encrypted secrets.
 
 After applying the NAS configuration, check the endpoints:
 
@@ -41,6 +41,24 @@ Home Manager configures iamb with a default `nas` profile for
 After applying the laptop configuration, run `iamb`, then press `p` on first
 launch to sign in with the Matrix password. No password is stored in the Nix
 configuration.
+
+## Alertmanager notifications
+
+Alertmanager sends notifications to both ntfy and the private
+`#alerts:matrix.ilma4.home.arpa` room. The room is invite-only and not
+end-to-end encrypted. The regular Matrix account
+`@alertmanager:matrix.ilma4.home.arpa` posts alerts. `@admin:matrix.ilma4.home.arpa`
+owns the room and administers the homeserver; `ilma4` is the daily-use account.
+
+Each alert occurrence (fingerprint and start time) starts a separate thread.
+Changes and resolutions are replies in that thread, and identical repeats are
+skipped. Keep `/var/lib/alertmanager-matrix` on the NAS to preserve thread
+associations across restarts. The bridge only listens on NAS loopback.
+
+The bridge's access token is stored in SOPS, not in the service configuration.
+To rotate it, obtain a new Matrix login token for `alertmanager`, pipe it into
+`hosts/nas/prometheus/create-secrets.sh` from a checkout with SOPS key access,
+apply the NAS configuration, and revoke the old Matrix session.
 
 ## Backups
 

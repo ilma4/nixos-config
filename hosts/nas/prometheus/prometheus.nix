@@ -7,6 +7,9 @@
 }: let
   port = "9090";
   ntfyWebhookUrl = "${constants.ntfy.local-base-url}/${constants.ntfy.topic}?template=alertmanager";
+  matrixWebhookPort = "9095";
+  matrixRoom = "!d9AOJ5hdYrSEKzxstZvTjBqIebW1rkkm5rMa69627c0";
+  matrixToken = config.sops.secrets."alertmanager_matrix/token";
 in let
   alertmanagerUidGid = "${toString config.users.users.alertmanager.uid}:${toString config.users.groups.alertmanager.gid}";
   alertmanagerConfig = pkgs.writeText "alertmanager.yml" ''
@@ -25,6 +28,8 @@ in let
       - name: ntfy
         webhook_configs:
           - url: "${ntfyWebhookUrl}"
+            send_resolved: true
+          - url: "http://127.0.0.1:${matrixWebhookPort}/alerts"
             send_resolved: true
   '';
   prometheusCompose = ''
@@ -67,6 +72,28 @@ in let
         restart: unless-stopped
   '';
 in {
+  sops.secrets."alertmanager_matrix/token" = {
+    sopsFile = ../../../secrets/alertmanager-matrix.yaml;
+    restartUnits = ["alertmanager-matrix.service"];
+  };
+
+  systemd.services.alertmanager-matrix = {
+    description = "Forward Alertmanager notifications to Matrix threads";
+    wantedBy = ["multi-user.target"];
+    wants = ["network-online.target"];
+    after = ["network-online.target"];
+    serviceConfig = {
+      DynamicUser = true;
+      StateDirectory = "alertmanager-matrix";
+      StateDirectoryMode = "0700";
+      LoadCredential = "matrix-token:${matrixToken.path}";
+      ExecStart = "${pkgs.python3}/bin/python3 ${./matrix-webhook.py} https://${constants.nas.matrix-host} ${matrixRoom} ${matrixWebhookPort} ${../../../certs/wildcard-ec.crt}";
+      Restart = "on-failure";
+      NoNewPrivileges = true;
+      PrivateTmp = true;
+    };
+  };
+
   services.prometheus.exporters.snmp = {
     enable = true;
     listenAddress = "127.0.0.1";
