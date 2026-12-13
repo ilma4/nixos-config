@@ -33,6 +33,15 @@ sudo podman run --rm --network reverse_proxy --volumes-from tuwunel \
 sudo podman start tuwunel
 ```
 
+## iamb on msi-modern
+
+Home Manager configures iamb with a default `nas` profile for
+`@ilma4:matrix.ilma4.home.arpa`. If this account doesn't exist yet, create
+`ilma4` using the account instructions above (`alice` is only an example).
+After applying the laptop configuration, run `iamb`, then press `p` on first
+launch to sign in with the Matrix password. No password is stored in the Nix
+configuration.
+
 ## Backups
 
 `tuwunel-checkpoint.service` takes an online RocksDB checkpoint before each NAS

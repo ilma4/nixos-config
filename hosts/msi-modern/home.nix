@@ -22,6 +22,17 @@
   i4.dev.nix.enable = true;
   i4.dev.jjSigningKey = constants.msi-modern-github-p384-pub-key;
 
+  programs.iamb = {
+    enable = true;
+    settings = {
+      default_profile = "nas";
+      profiles.nas = {
+        user_id = "@ilma4:${constants.nas.matrix-host}";
+        url = "https://${constants.nas.matrix-host}";
+      };
+    };
+  };
+
   programs.ssh.settings.keenetic = {
     HostName = "192.168.1.1";
     User = "admin";
@@ -47,7 +58,6 @@
   # environment.
   home.packages = with pkgs; [
     brave
-    iamb
     libreoffice
 
     (writers.writePython3Bin "set-power" {
