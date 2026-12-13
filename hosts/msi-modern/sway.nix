@@ -37,10 +37,18 @@
       set -euo pipefail
       xz -dc ${./Dell_U2725QE_DisplayP3_v2.icm.xz} > "$out"
     '';
-  keyboardLayouts = "us,ru";
-  keyboardOptions = "grp:alt_space_toggle,caps:escape,compose:ralt";
-  # Swap only the left-hand keys so Right Alt stays dedicated to Compose.
-  swappedAltWin = "${keyboardOptions},altwin:swap_lalt_lwin";
+  keychronKeymap = pkgs.writeText "keychron.xkb" ''
+    xkb_keymap {
+      xkb_keycodes { include "evdev+aliases(qwerty)" };
+      xkb_types { include "complete" };
+      xkb_compat { include "complete" };
+      xkb_symbols {
+        include "pc+us+ru:2+inet(evdev)+group(alt_space_toggle):1+group(alt_space_toggle):2+altwin(swap_alt_win)+capslock(escape)+compose(rwin)"
+        // The swap adds Right Win to Mod1; Compose should not act as Alt.
+        modifier_map None { <RWIN> };
+      };
+    };
+  '';
   waybar = "${pkgs.waybar}/bin/waybar";
   nm-applet = "${pkgs.networkmanagerapplet}/bin/nm-applet --indicator";
   modifier = config.wayland.windowManager.sway.config.modifier;
@@ -734,16 +742,13 @@ in {
       };
 
       "type:keyboard" = {
-        xkb_layout = keyboardLayouts;
-        xkb_options = keyboardOptions;
+        xkb_layout = "us,ru";
+        xkb_options = "grp:alt_space_toggle,caps:escape,compose:ralt";
       };
 
-      "13364:2616:Keychron_Keychron_K3_Max".xkb_options = swappedAltWin;
-      "13364:2616:Keychron_Keychron_K3_Max_Keyboard".xkb_options = swappedAltWin;
-      "13364:53296:Keychron__Keychron_Link__Keyboard" = {
-        xkb_layout = keyboardLayouts;
-        xkb_options = swappedAltWin;
-      };
+      "13364:2616:Keychron_Keychron_K3_Max".xkb_file = "${keychronKeymap}";
+      "13364:2616:Keychron_Keychron_K3_Max_Keyboard".xkb_file = "${keychronKeymap}";
+      "13364:53296:Keychron__Keychron_Link__Keyboard".xkb_file = "${keychronKeymap}";
     };
 
     # TODO: get rid of `env` hack
