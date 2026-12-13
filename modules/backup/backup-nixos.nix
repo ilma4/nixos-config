@@ -38,6 +38,17 @@
     // extraConfig;
 in {
   config = myLib.unifiedModules.enableForConfigurations ["isNixos"] (mkIf cfg.enable {
+    programs.fuse.enable = true;
+
+    # Restic looks for fusermount, but NixOS provides a privileged fusermount3.
+    environment.systemPackages = [
+      (pkgs.writeShellScriptBin "fusermount" ''
+        set -euo pipefail
+
+        exec ${lib.escapeShellArg "${config.security.wrapperDir}/fusermount3"} "$@"
+      '')
+    ];
+
     systemd.tmpfiles.rules = [
       "d ${cfg.localRepo.location} 0750 ${cfg.backupUser} ${cfg.backupGroup} -"
     ];
