@@ -5,6 +5,7 @@
   ...
 }: let
   basePlugins = with pkgs.vimPlugins; [
+    conform-nvim
     vim-suda
   ];
   baseExtraConfigLua = ''
@@ -12,6 +13,24 @@
     vim.opt.number = true
     vim.g.clipboard = vim.fn.has("mac") == 1 and "pbcopy" or "osc52"
     vim.opt.clipboard = "unnamedplus"
+
+    local conform = require("conform")
+    conform.setup({
+      formatters_by_ft = {
+        sh = {"shfmt"},
+        bash = {"shfmt"},
+      },
+      format_on_save = true,
+    })
+
+    vim.api.nvim_create_autocmd("FileType", {
+      pattern = {"sh", "bash"},
+      callback = function(event)
+        vim.keymap.set("n", "<leader>f", function()
+          conform.format({bufnr = event.buf})
+        end, {buffer = event.buf, desc = "Format shell script"})
+      end,
+    })
 
     local function is_suda_buffer(bufnr)
       local name = vim.api.nvim_buf_get_name(bufnr)
@@ -34,7 +53,10 @@
       end)
     end
 
-    vim.api.nvim_create_autocmd({"FocusLost", "InsertLeave", "TextChanged"}, {callback = autosave})
+    vim.api.nvim_create_autocmd({"FocusLost", "InsertLeave", "TextChanged"}, {
+      callback = autosave,
+      nested = true, -- Let autosave trigger format-on-save.
+    })
     vim.fn.timer_start(10000, autosave, {["repeat"] = -1})
   '';
 in {
@@ -47,6 +69,7 @@ in {
       enable = true;
       withPython3 = false;
       withRuby = false;
+      extraPackages = [pkgs.shfmt];
       initLua = baseExtraConfigLua;
       plugins = basePlugins;
     };
