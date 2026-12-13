@@ -1,9 +1,18 @@
 # Tuwunel on the NAS
 
-Use `https://matrix.ilma4.home.arpa` as the homeserver in your Matrix client.
-Clients need the NAS's local DNS and must trust its Traefik certificate.
+On the tailnet, enter `https://nas.tail09544e.ts.net:8443` as the homeserver
+URL. Tailscale Serve supplies a publicly trusted certificate, but the endpoint
+is private to the tailnet. Enable Tailscale DNS on the client so this name
+resolves to the NAS's Tailscale IP. Obsidian LiveSync keeps port 443.
+
+The LAN endpoint remains `https://matrix.ilma4.home.arpa`; clients using it
+need the NAS's local DNS and must trust its Traefik certificate. Some TLS
+clients, including iamb, reject this self-signed certificate. Use the Tailscale
+URL for those clients without disabling TLS verification.
+
 This is a private homeserver: federation and self-service registration are
-disabled. Keep the hostname stable; it is part of every Matrix user and room ID.
+disabled. The Matrix server name remains `matrix.ilma4.home.arpa` on both
+endpoints; user and room IDs do not change.
 
 ## Cutover and accounts
 
@@ -17,6 +26,7 @@ After applying the NAS configuration, check the endpoints:
 ```sh
 curl -fsS https://matrix.ilma4.home.arpa/_matrix/client/versions
 curl -fsS https://matrix.ilma4.home.arpa/.well-known/matrix/client
+curl -fsS https://nas.tail09544e.ts.net:8443/_matrix/client/versions
 ```
 
 To create the first user, stop the container briefly and run the admin command
@@ -35,12 +45,19 @@ sudo podman start tuwunel
 
 ## iamb on msi-modern
 
-Home Manager configures iamb with a default `nas` profile for
-`@ilma4:matrix.ilma4.home.arpa`. If this account doesn't exist yet, create
+Home Manager configures iamb to use the Tailscale URL in the default `nas`
+profile for `@ilma4:matrix.ilma4.home.arpa`. Existing sessions still work.
+If this account doesn't exist yet, create
 `ilma4` using the account instructions above (`alice` is only an example).
 After applying the laptop configuration, run `iamb`, then press `p` on first
 launch to sign in with the Matrix password. No password is stored in the Nix
 configuration.
+
+On the NAS, `tuwunel-tailscale.service` forwards to Tuwunel's loopback-only
+port 18008. To verify the foreground Serve route, run
+`sudo tailscale serve status --json` and check the HTTPS endpoint
+from a tailnet client. If the service cannot start, confirm that HTTPS
+Certificates and MagicDNS are enabled in the tailnet. Do not enable Funnel.
 
 ## Alertmanager notifications
 

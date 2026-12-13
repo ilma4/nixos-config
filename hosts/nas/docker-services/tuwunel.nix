@@ -1,4 +1,5 @@
 {
+  config,
   constants,
   pkgs,
   ...
@@ -7,6 +8,7 @@
   stateDir = "/srv/tuwunel";
   containerDir = "/var/lib/tuwunel";
   port = 8008;
+  serveBackendPort = 18008;
   configFile = pkgs.writeText "tuwunel.toml" ''
     [global]
     server_name = "${host}"
@@ -48,6 +50,8 @@ in {
         volumes:
           - "${stateDir}:${containerDir}"
           - "${configFile}:/etc/tuwunel.toml:ro"
+        ports:
+          - "127.0.0.1:${toString serveBackendPort}:${toString port}"
         networks:
           - reverse_proxy
         labels:
@@ -64,6 +68,22 @@ in {
   '';
 
   systemd.services.tuwunel.serviceConfig.TimeoutStopSec = "31min";
+
+  systemd.services.tuwunel-tailscale = {
+    description = "Serve Tuwunel over HTTPS inside the tailnet";
+    wantedBy = ["multi-user.target"];
+    requires = ["tailscaled.service"];
+    wants = ["tuwunel.service"];
+    after = ["tailscaled.service" "tuwunel.service"];
+    partOf = ["tailscaled.service"];
+    serviceConfig = {
+      # Use a foreground Serve session so stopping this unit removes its route.
+      # Port 443 on the same hostname is used by Obsidian LiveSync.
+      ExecStart = "${config.services.tailscale.package}/bin/tailscale serve --yes --https=${toString constants.nas.matrix-tailscale-port} http://127.0.0.1:${toString serveBackendPort}";
+      Restart = "always";
+      RestartSec = "10s";
+    };
+  };
 
   systemd.tmpfiles.rules = [
     "d ${stateDir} 0700 root root -"

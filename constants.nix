@@ -1,4 +1,6 @@
 let
+  nasTailscaleHost = "nas.tail09544e.ts.net";
+
   # msi-modern TPM2 P-384 GitHub authentication and signing key
   msiModernGithubP384Key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBKUmqLLrQQ0L5PLVXheC/1zX+1L9EwrJg0vp9Bt75QQCl1gctaQEt0GpmcqxrhxPE2PqUF7B8aB7YA5kx0RX+Mn/cHhTZ7CVw5qLpUUPaLKWTbfeze/7o8Ayz/ltyYogyQ== ilma4@msi-modern | GitHub SSH authentication and signing | TPM 2.0 ECDSA P-384";
 in {
@@ -107,8 +109,10 @@ in {
     traefik-ip = "10.20.0.2";
     traefik-certs-dir = "/var/lib/nginx-reverse-proxy/certs";
     matrix-host = "matrix.ilma4.home.arpa";
+    tailscale-host = nasTailscaleHost;
+    matrix-tailscale-port = 8443;
     obsidian-livesync = {
-      host = "nas.tail09544e.ts.net";
+      host = nasTailscaleHost;
       ip = "10.20.0.3";
       port = 5984;
     };

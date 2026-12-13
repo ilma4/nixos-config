@@ -28,7 +28,7 @@
       default_profile = "nas";
       profiles.nas = {
         user_id = "@ilma4:${constants.nas.matrix-host}";
-        url = "https://${constants.nas.matrix-host}";
+        url = "https://${constants.nas.tailscale-host}:${toString constants.nas.matrix-tailscale-port}";
       };
     };
   };
