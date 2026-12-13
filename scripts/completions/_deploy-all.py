@@ -19,6 +19,11 @@ _deploy-all.py() {
   local context state state_descr line word target
   local -A opt_args
   local -a specs targets
+  local -a host_choices=(nas quicksilver bc250 local)
+  local local_host=${HOST%%.*}
+  if [[ -n $local_host && $local_host != (nas|quicksilver|bc250|local) ]]; then
+    host_choices+=("$local_host")
+  fi
   local -a refresh_targets=(
     'status:show deployment status'
     'deploy:check all targets and deploy approved changes in parallel'
@@ -37,7 +42,7 @@ _deploy-all.py() {
     'github-keys-remove-extra:review extra SSH registrations on GitHub for removal'
   )
 
-  # Options may precede the target. Skip the separate value of --revision.
+  # Options may precede the target. Skip separate option values.
   local -i skip=0 endopts=0
   for word in "${(@)words[2,CURRENT-1]}"; do
     if (( skip )); then
@@ -47,7 +52,7 @@ _deploy-all.py() {
       break
     else
       case $word in
-        --revision) skip=1 ;;
+        --revision|--host) skip=1 ;;
         --) endopts=1 ;;
         -*) ;;
         *) target=$word; break ;;
@@ -61,16 +66,21 @@ _deploy-all.py() {
     '(--revision)--parent[use the parent revision (@-)]'
   )
   case $target in
-    ''|status|deploy) specs+=('(--yes)--refresh[check live status or force a live Tailscale preflight check]') ;;
+    ''|status|deploy) specs+=('(--yes --host)--refresh[check live status or force a live Tailscale preflight check]') ;;
   esac
   case $target in
     ''|hosts|keys|bc250-keys|keenetic-keys|hetzner-keys|github-keys|keys-remove-extra|*-keys-remove-extra)
       specs+=('(--refresh)--yes[skip host plan prompts; key removals still require approval]') ;;
   esac
+  case $target in
+    ''|hosts) specs+=('(--refresh)*--host=[select a host for the host-only plan]:host:($host_choices)') ;;
+  esac
 
   _arguments -C -S "${specs[@]}" '1:deployment target:->target' && return
   if [[ $state == target ]]; then
-    if (( ${+opt_args[--refresh]} )); then
+    if (( ${+opt_args[--host]} )); then
+      targets=("${yes_targets[1]}")
+    elif (( ${+opt_args[--refresh]} )); then
       targets=("${refresh_targets[@]}")
     elif (( ${+opt_args[--yes]} )); then
       targets=("${yes_targets[@]}")

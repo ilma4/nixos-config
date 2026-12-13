@@ -10,6 +10,8 @@ SSH access used for the previous Bash script:
 ./utils/deploy-all.py deploy --refresh # force a fresh Tailscale check during preflight
 ./utils/deploy-all.py hosts    # check and approve host updates only
 ./utils/deploy-all.py hosts --yes  # deploy pending hosts without asking
+./utils/deploy-all.py hosts --host nas  # check and approve NAS updates only
+./utils/deploy-all.py hosts --host nas --host quicksilver --yes  # deploy pending updates on these two hosts
 ./utils/deploy-all.py bc250    # deploy CachyOS files without a Nix rebuild
 ./utils/deploy-all.py status --refresh --revision main@origin
 ./utils/deploy-all.py github-keys --parent
@@ -45,7 +47,10 @@ plan all happen before pushing or deploying anything. Up-to-date and
 unreachable targets are skipped. A
 local host whose running revision is unknown can still be selected to
 establish a deployment baseline. Without a terminal, use `hosts --yes` for
-an unattended host rollout.
+an unattended host rollout. Repeat `--host` with `hosts` to limit both checks
+and deployment to specific hosts. Use `local` or the current machine's short
+hostname for a local rebuild; selecting `nas` on NAS or `quicksilver` on
+Quicksilver also rebuilds locally rather than connecting over SSH.
 
 If GitHub key deployment was selected, the script attempts it before pushing
 so the new keys can be used for authentication and signature verification.

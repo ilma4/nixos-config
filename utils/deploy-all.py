@@ -223,10 +223,10 @@ def apply_job(name, desired, revision, path, cache, review):
     return detail
 
 
-def deploy(selection, path, cache, *, yes=False, refresh=False):
+def deploy(selection, path, cache, *, yes=False, refresh=False, selected_hosts=None):
     summary = []
     try:
-        return deploy_targets(selection, path, cache, yes, summary, refresh=refresh)
+        return deploy_targets(selection, path, cache, yes, summary, refresh=refresh, selected_hosts=selected_hosts)
     except core.COMMAND_ERRORS as error:
         summary.append(("deployment", "unavailable" if core.target_unavailable(error) else "failed", str(error)))
         raise
@@ -246,10 +246,13 @@ def deploy(selection, path, cache, *, yes=False, refresh=False):
             print("  Nothing deployed.", flush=True)
 
 
-def deploy_targets(selection, path, cache, yes, summary, *, refresh=False):
+def deploy_targets(selection, path, cache, yes, summary, *, refresh=False, selected_hosts=None):
     revision = repo.clean_revision()
     if selection in (None, "deploy", "hosts"):
-        names = cfg.HOSTS if selection == "hosts" else (*cfg.HOSTS, *cfg.EXTRAS, *inventory.audit_targets(cfg.AUDIT_APPS))
+        if selection == "hosts":
+            names = cfg.HOSTS if selected_hosts is None else selected_hosts
+        else:
+            names = (*cfg.HOSTS, *cfg.EXTRAS, *inventory.audit_targets(cfg.AUDIT_APPS))
         # Don't start a second switch via SSH when running on that host.
         local_host = cfg.LOCAL.removeprefix("local:").split(".")[0]
         names = [name for name in names if name not in cfg.NIX_HOSTS or name != local_host]
@@ -370,9 +373,16 @@ def worker(plan, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    local_host = cfg.LOCAL.removeprefix("local:").split(".")[0]
+    host_choices = {name: name for name in cfg.HOSTS if name != cfg.LOCAL}
+    if local_host != cfg.BC250_JOB:
+        host_choices[local_host] = cfg.LOCAL
+    host_choices["local"] = cfg.LOCAL
     parser.add_argument("target", nargs="?",
                         choices=("status", "deploy", "hosts", cfg.BC250_JOB, *cfg.KEY_SELECTIONS, *cfg.EXTRAS, *cfg.AUDIT_APPS),
                         help="use 'deploy' or omit to check all targets; audit commands are read-only")
+    parser.add_argument("--host", action="append", choices=host_choices,
+                        help="with 'hosts', check and deploy only this host (repeatable)")
     parser.add_argument("--refresh", action="store_true",
                         help="check live status or force a live Tailscale check during deployment preflight")
     parser.add_argument("--yes", action="store_true",
@@ -384,6 +394,9 @@ def main():
                           help="alias for --revision @-")
     args = parser.parse_args()
     selection = args.target
+    if args.host and selection != "hosts":
+        parser.error("--host requires the hosts target")
+    selected_hosts = tuple(dict.fromkeys(host_choices[name] for name in args.host)) if args.host else None
     if args.refresh and selection not in (None, "status", "deploy"):
         parser.error("--refresh is only supported with status or deploy")
     if args.yes and selection not in ("hosts", *cfg.KEY_SELECTIONS, *cfg.ALL_KEY_JOBS):
@@ -404,7 +417,8 @@ def main():
                     return show_status(path, storage.load_cache(path), refresh=args.refresh)
                 if selection in cfg.AUDIT_APPS:
                     return show_status(path, storage.load_cache(path), refresh=True, audit=selection)
-                return deploy(selection, path, storage.load_cache(path), yes=args.yes, refresh=args.refresh)
+                return deploy(selection, path, storage.load_cache(path), yes=args.yes, refresh=args.refresh,
+                              selected_hosts=selected_hosts)
     except core.COMMAND_ERRORS as error:
         print(error, file=sys.stderr)
         return 1

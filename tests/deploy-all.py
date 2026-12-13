@@ -149,7 +149,51 @@ class DeploymentTest(unittest.TestCase):
                 patch.object(deploy, "deploy", return_value=0) as rollout,
             ):
                 self.assertEqual(deploy.main(), 0)
-                rollout.assert_called_once_with(selection, self.cache_file, {}, yes=False, refresh=True)
+                rollout.assert_called_once_with(selection, self.cache_file, {}, yes=False, refresh=True,
+                                                selected_hosts=None)
+
+    def test_selected_hosts_are_the_only_ones_checked_and_deployed(self):
+        for local, host_args, expected in (
+            ("local:msi-modern", ["nas"], ["nas"]),
+            ("local:msi-modern", ["nas", "quicksilver", "nas"], ["nas", "quicksilver"]),
+            ("local:nas.example", ["nas", "local"], ["local:nas.example"]),
+        ):
+            names = (local, "nas", "quicksilver")
+            args = ["deploy-all.py", "hosts", "--yes"]
+            for name in host_args:
+                args.extend(("--host", name))
+            self.cache_file.unlink(missing_ok=True)
+            with (
+                self.subTest(local=local, host_args=host_args),
+                patch.object(sys, "argv", args),
+                patch.object(cfg, "LOCAL", local),
+                patch.object(cfg, "NIX_HOSTS", names),
+                patch.object(cfg, "HOSTS", (*names, cfg.BC250_JOB)),
+                patch.object(storage, "cache_file", return_value=self.cache_file),
+                patch.object(repo, "clean_revision", return_value=REVISION),
+                patch.object(repo, "prepare_publish"),
+                patch.object(repo, "publish", return_value=REVISION) as publish,
+                patch.object(targets, "live_status", return_value=("pending", "old")) as status,
+                patch.object(hosts, "deploy_host", return_value=REVISION) as switch,
+            ):
+                self.assertEqual(deploy.main(), 0)
+                self.assertEqual([call.args[0].name for call in status.call_args_list], expected)
+                self.assertEqual([call.args[0] for call in switch.call_args_list], expected)
+                publish.assert_called_once_with(REVISION)
+                self.assertEqual(set(storage.load_cache(self.cache_file)), set(expected))
+
+    def test_invalid_host_filters_are_rejected_before_deployment(self):
+        for args in (["deploy", "--host", "nas"], ["hosts", "--host", "unknown-host"]):
+            with (
+                self.subTest(args=args),
+                patch.object(sys, "argv", ["deploy-all.py", *args]),
+                patch.object(sys, "stderr", new_callable=io.StringIO),
+                patch.object(storage, "cache_file") as cache_file,
+                self.assertRaises(SystemExit) as error,
+            ):
+                deploy.main()
+            self.assertEqual(error.exception.code, 2)
+            cache_file.assert_not_called()
 
     def test_local_deployment_uses_git_worktree_head_and_reports_running_revision(self):
         (self.home / ".git").mkdir()
