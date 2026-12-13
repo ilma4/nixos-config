@@ -1,0 +1,49 @@
+# Tuwunel on the NAS
+
+Use `https://matrix.ilma4.home.arpa` as the homeserver in your Matrix client.
+Clients need the NAS's local DNS and must trust its Traefik certificate.
+This is a private homeserver: federation and self-service registration are
+disabled. Keep the hostname stable; it is part of every Matrix user and room ID.
+
+## Cutover and accounts
+
+Before switching from Zulip, run `sudo systemctl start zulip-db-dump.service`
+and verify that a NAS backup includes the fresh dump and `/srv/zulip/data`.
+The switch does not import Zulip accounts or history, or remove its stored data
+or encrypted secrets. Alertmanager continues to notify via ntfy only.
+
+After applying the NAS configuration, check the endpoints:
+
+```sh
+curl -fsS https://matrix.ilma4.home.arpa/_matrix/client/versions
+curl -fsS https://matrix.ilma4.home.arpa/.well-known/matrix/client
+```
+
+To create the first user, stop the container briefly and run the admin command
+against the same data and configuration. It prints a generated password; keep it
+private. The first user becomes an admin. For further users, use
+`!admin users create-user <username>` in the Matrix admin room.
+
+```sh
+sudo podman stop tuwunel
+sudo podman run --rm --network reverse_proxy --volumes-from tuwunel \
+  -e TUWUNEL_CONFIG=/etc/tuwunel.toml \
+  "$(sudo podman inspect --format '{{.Image}}' tuwunel)" \
+  --maintenance --execute 'users create-user alice' --execute 'server shutdown'
+sudo podman start tuwunel
+```
+
+## Backups
+
+`tuwunel-checkpoint.service` takes an online RocksDB checkpoint before each NAS
+Restic run. Restic copies `/srv/tuwunel/checkpoint` and `/srv/tuwunel/media`,
+not the live database. If checkpointing fails, Restic still runs and keeps the
+last available checkpoint. Check the checkpoint unit's journal and the
+checkpoint's modification time to confirm freshness.
+
+For recovery, stop Tuwunel and preserve the current data. Restore the checkpoint
+as `/srv/tuwunel/db` and restore the corresponding media directory. Before
+starting the regular container, use the same one-off invocation as for account
+creation, replacing the account command with
+`--execute 'users clear-one-time-keys'`. This prevents clients from receiving
+already-used encryption keys after a restore.

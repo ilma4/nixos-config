@@ -106,7 +106,7 @@ in {
     reverse-proxy-gateway = "10.20.0.1";
     traefik-ip = "10.20.0.2";
     traefik-certs-dir = "/var/lib/nginx-reverse-proxy/certs";
-    zulip-host = "zulip.ilma4.home.arpa";
+    matrix-host = "matrix.ilma4.home.arpa";
     obsidian-livesync = {
       host = "nas.tail09544e.ts.net";
       ip = "10.20.0.3";
