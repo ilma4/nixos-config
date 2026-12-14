@@ -39,6 +39,29 @@ curl -fL 'https://github.com/pbatard/UEFI-Shell/releases/download/26H2/shellx64.
 curl -fL 'https://gitlab.com/TuxThePenguin0/bc250-bios/-/raw/main/BC250_3.00_CHIPSETMENU.ROM' -o stock.rom
 ```
 
+### Reproduce the S3 AP-order trial image offline
+
+The [builder](sources/sleep/build-s3-rom.py) is specific to the
+CHIPSETMENU distribution image, **not** to a live SPI backup. From
+a private directory, use Python 3.12+, GCC and GNU binutils, with
+`bc250` set to the absolute path of this checkout's `hosts/bc250`:
+
+```sh
+curl -fL 'https://codeload.github.com/LongSoft/UEFITool/tar.gz/refs/tags/0.28.0' -o uefitool028.tar.gz
+python3 "$bc250/sources/sleep/build-s3-rom.py" stock.rom uefitool028.tar.gz candidate.rom
+echo 'eae1c598723a93127ade95ef4460b7039579a022c70ce1ca28af741a08a06b32  candidate.rom' | sha256sum -c -
+```
+
+The builder pins its inputs, requires bit-exact recompression of
+the original LZMA stream and writes a new file only. It never
+accesses hardware. The independent engineering review applies to
+that exact digest only. This file does not include board-specific
+settings. See the [trial notes](S3.md#offline-ap-order-candidate)
+and recovery requirements above. Do not write a distribution image
+over the complete live chip.
+
+### Stage the EFI tools
+
 Choose **one** command. The output directory must not exist. For custom
 firmware supply the trusted lowercase SHA-256 of a reviewed, board-compatible
 16 MiB raw ROM. Size and digest alone do not prove compatibility.

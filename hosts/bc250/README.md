@@ -69,6 +69,12 @@ and normal CachyOS entries in `/boot/loader/entries/` have
 `nvme.poll_queues=1` on their `options` line. The regular deploy updates
 the command-line templates, not these entries. On BC250, from a copy of this directory:
 
+**Check the firmware first.** The host config now assumes the
+[P3.00 AP-order correction](S3.md#hardware-trial). On unmodified
+six-core P3.00, set `BC250_SPARE_CPUS="8 9 10 11"` instead before
+enabling S3. Both builds report P3.00; the version string is not
+enough to tell them apart.
+
 ```sh
 sudo install -Dm644 system/etc/bc250-sleep/config /etc/bc250-sleep/config
 sudo ./bc250-sleep/install.sh
@@ -81,11 +87,10 @@ sudo /etc/bc250-sleep/bc250-sleep status
 The installer rebuilds the initramfs and enables a boot check that sets
 CPU DC BTC to 690 mV on BIOS P3.00. If AC power loss resets that setting,
 reboot again after the check restores it. Keep the existing `acpi_override`
-hook and other SSDTs. The config selects threads to park by boot topology.
-A stock boot gives 12 threads before S3 and 8 after. A temporary eight-core
-boot gives 16 before S3 and **12 after (six cores)**. See the
-[tested procedure](S3.md#six-cores-after-s3) before trying it. Deployment
-does not enable the unlock. Avoid hibernating after S3 until reboot.
+hook and other SSDTs. With the corrected firmware and `auto`, all
+12 threads resume without an unlock. Deployment does not flash the
+firmware or enable an unlock. See the [topology comparison](S3.md#six-cores-after-s3).
+Avoid hibernating after S3 until reboot.
 Normal power-off is unchanged.
 
 See [S3 resume problems and workarounds](S3.md) for the failed and

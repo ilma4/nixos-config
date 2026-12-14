@@ -1,12 +1,8 @@
 BC250_USER=ilma4
-# Use the boot topology, not the online count: after an unlocked S3
-# there are 12 online threads but still 16 configured. Upstream auto
-# parks 6,7,14,15 on that layout. Stock P3.00 needs a different mask.
-if [ "$(nproc --all)" = 16 ]; then
-    BC250_SPARE_CPUS=auto
-else
-    BC250_SPARE_CPUS="8 9 10 11"
-fi
+# P3.00 with the S3 AP-order fix: keep all 12 threads. Before reverting
+# to unmodified six-core P3.00, restore BC250_SPARE_CPUS="8 9 10 11".
+# Upstream auto still parks 6,7,14,15 on an unlocked 16-thread boot.
+BC250_SPARE_CPUS=auto
 BC250_STOP_UNITS="cyan-skillfish-governor.service thinkfan.service"
 BC250_STOP_USER_UNITS=""
 # With gfxcsb the driver stays bound. The packaged thinkfan sleep hook
