@@ -64,16 +64,20 @@ Normal suspend uses ACPI S3 via the vendored
 [bc250-sleep](https://github.com/superkeka/bc250-sleep/tree/9f1b0d2d48b0498d4e3406b0ec409189f09ac78c) 1.2.3.
 The regular deploy manages [config](system/etc/bc250-sleep/config) and
 the sleep policy. Installation and updates of the kernel modules, suspend
-override and S3 table are separate. Before rebooting, ensure the guarded
-and normal CachyOS entries in `/boot/loader/entries/` have
-`nvme.poll_queues=1` on their `options` line. The regular deploy updates
-the command-line templates, not these entries. On BC250, from a copy of this directory:
+override and S3 table are separate. The corrected six-core BIOS
+[resumes without NVMe polling](S3.md#one-boot-test-without-nvme-polling).
+When parking threads, restore `nvme.poll_queues=1` in the boot
+templates and the CachyOS entries in `/boot/loader/entries/`.
+The regular deploy updates the command-line templates, not these entries.
 
 **Check the firmware first.** The host config now assumes the
 [P3.00 AP-order correction](S3.md#hardware-trial). On unmodified
 six-core P3.00, set `BC250_SPARE_CPUS="8 9 10 11"` instead before
 enabling S3. Both builds report P3.00; the version string is not
-enough to tell them apart.
+enough to tell them apart. If reverting, also verify that all CachyOS boot
+entries have `nvme.poll_queues=1` before rebooting.
+
+On BC250, from a copy of this directory:
 
 ```sh
 sudo install -Dm644 system/etc/bc250-sleep/config /etc/bc250-sleep/config
