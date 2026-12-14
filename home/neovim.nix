@@ -27,9 +27,15 @@
       yaml = {"prettier"},
     }
 
+    local autosaving = {}
+
     conform.setup({
       formatters_by_ft = formatters_by_ft,
-      format_on_save = true,
+      format_on_save = function(bufnr)
+        if not autosaving[bufnr] then
+          return {}
+        end
+      end,
     })
 
     vim.api.nvim_create_autocmd("FileType", {
@@ -48,7 +54,8 @@
 
     local function autosave()
       local bufnr = vim.api.nvim_get_current_buf()
-      if not vim.api.nvim_buf_is_valid(bufnr)
+      if autosaving[bufnr]
+          or not vim.api.nvim_buf_is_valid(bufnr)
           or vim.bo[bufnr].buftype ~= ""
           or vim.bo[bufnr].readonly
           or not vim.bo[bufnr].modified
@@ -58,13 +65,18 @@
       end
 
       vim.api.nvim_buf_call(bufnr, function()
-        vim.cmd("silent! update")
+        autosaving[bufnr] = true
+        local ok, err = pcall(vim.cmd, "silent! update")
+        autosaving[bufnr] = nil
+        if not ok then
+          error(err)
+        end
       end)
     end
 
     vim.api.nvim_create_autocmd({"FocusLost", "InsertLeave", "TextChanged"}, {
       callback = autosave,
-      nested = true, -- Let autosave trigger format-on-save.
+      nested = true, -- Keep write autocmds active during autosave.
     })
     vim.fn.timer_start(10000, autosave, {["repeat"] = -1})
   '';
