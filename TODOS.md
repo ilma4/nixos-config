@@ -1,18 +1,19 @@
+# Fix for gamescope on bc250
+
+https://github.com/ValveSoftware/gamescope/issues/2253
+
 # more stuff into deploy-all.py
 
 - zed extensions (not covered by config)
 - zed language serveres / formanters
 
-
 - pi extensions
 - maybe some configs
-
 
 # Secure boot on msi-modern
 
 - secure boot
 - decrypt root volume with tmp2
-
 
 # extract.nix
 
@@ -43,7 +44,6 @@ use openweather prescription map to check if I can go to the office without rain
 - collect data from multiple machines
 - lightveight (can run on cheap VPS)
 - simple configuration (preferrably declarative)
-
 
 - wire backups to prometheus
   - get report if snapshot size increased more than 10%
@@ -82,6 +82,7 @@ Define more constants to simplify secrets/path/locations etc. management
 - wakeup-on-lan and autosleep
 
 # Better neovim config
+
 - make `neovim` to run simple neovim with minimal config
 
 - make `nvim-ide` to run with heavy config
@@ -92,4 +93,3 @@ Define more constants to simplify secrets/path/locations etc. management
 - search text in files
 - comments
 - folding
-
