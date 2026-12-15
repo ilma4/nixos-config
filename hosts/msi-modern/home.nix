@@ -22,6 +22,8 @@
   i4.dev.nix.enable = true;
   i4.dev.jjSigningKey = constants.msi-modern-github-p384-pub-key;
 
+  services.udiskie.enable = true;
+
   programs.iamb = {
     enable = true;
     settings = {

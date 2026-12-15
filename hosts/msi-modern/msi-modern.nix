@@ -214,6 +214,7 @@
   # };
 
   programs.sway.enable = true;
+  services.udisks2.enable = true;
   programs.steam.enable = true;
   hardware.graphics.extraPackages = with pkgs; [
     intel-media-driver
