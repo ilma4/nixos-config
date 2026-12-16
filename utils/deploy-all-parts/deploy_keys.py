@@ -26,10 +26,17 @@ def protected_keys(name):
     value = json.loads(core.output("nix", "eval", "--json", "--file", "constants.nix", "protected-ssh-keys"))
     if not isinstance(value, dict) or not set(value) <= set(cfg.KEY_JOBS) - {cfg.GITHUB_KEY_JOB}:
         raise core.DeployError("Expected protected SSH keys by device target in constants.nix:protected-ssh-keys.")
-    keys = value.get(name, [])
-    if not isinstance(keys, list):
+    lines = value.get(name, [])
+    if not isinstance(lines, list):
         raise core.DeployError(f"Expected a list of protected SSH keys for {name}.")
-    return parse_public_keys(keys)
+    keys = {}
+    for line in lines:
+        entries = list(authorized_key_entries(line)) if isinstance(line, str) and len(line.splitlines()) == 1 else []
+        if len(entries) != 1 or not entries[0].options or entries[0].key in keys or line != line.strip():
+            raise core.DeployError(f"Expected unique, restricted authorized_keys entries for {name}.")
+        entry = entries[0]
+        keys[entry.key] = entry
+    return keys
 
 
 def parse_public_keys(value):
@@ -140,6 +147,60 @@ def authorized_key_entries(text):
                 break
 
 
+# Hetzner's install-ssh-key adds a second, unrestricted RFC4716 representation.
+RFC4716_KEY = re.compile(
+    r"^---- BEGIN SSH2 PUBLIC KEY ----[ \t]*\r?\n"
+    r"(?P<body>(?:(?!---- END SSH2 PUBLIC KEY ----)[^\n]*\n)*)"
+    r"---- END SSH2 PUBLIC KEY ----[ \t]*(?:\r?\n|$)", re.MULTILINE
+)
+
+
+def rfc4716_blob(body):
+    payload = []
+    continuation = False
+    for line in body.splitlines():
+        if continuation or re.match(r"[A-Za-z0-9-]+:", line):
+            continuation = line.endswith("\\")
+        else:
+            payload.append(line.strip())
+    return "".join(payload)
+
+
+def protected_key_plan(before, protected):
+    if not protected:
+        return before, set()
+    blobs = {key.split()[1]: key for key in protected}
+    updates = set()
+
+    def remove_unrestricted_block(match):
+        key = blobs.get(rfc4716_blob(match["body"]))
+        if key is None:
+            return match[0]
+        updates.add(key)
+        return ""
+
+    before = RFC4716_KEY.sub(remove_unrestricted_block, before)
+    kept = set()
+    after = []
+    for line in before.splitlines(keepends=True):
+        entry = next(authorized_key_entries(line), None)
+        if entry is not None and entry.key in protected:
+            if not entry.options:
+                updates.add(entry.key)
+                continue
+            if entry.options != protected[entry.key].options:
+                raise core.DeployError(f"Protected key has different SSH options: {entry.label()}; refusing to replace it.")
+            kept.add(entry.key)
+        after.append(line)
+    result = "".join(after)
+    missing = protected.keys() - kept
+    if missing:
+        if result and not result.endswith("\n"):
+            result += "\n"
+        result += "".join(f"{protected[key].line}\n" for key in sorted(missing))
+    return result, updates | missing
+
+
 REPLACE_AUTHORIZED_KEYS = r"""
 set -eu
 umask 077
@@ -196,24 +257,27 @@ def replace_authorized_keys(name, target, port, before, after):
             raise
 
 
-def authorized_key_report(target, keys, before, entries, missing, protected):
+def authorized_key_report(target, keys, before, entries, missing, protected, updates):
     restricted = {entry.key for entry in entries if entry.options}
     lines = [f"SSH keys on {target}:"]
     for key in sorted(missing):
         state = "missing unrestricted entry" if key in restricted else "missing"
         lines.append(f"  {state}: {key_label(key, keys[key])}")
+    for key in sorted(updates):
+        lines.append(f"  needs restricted installation: {protected[key].label()}")
     for entry in entries:
         if entry.key in protected:
-            state = "protected"
+            state = "protected" if entry.options else "unrestricted service key"
         elif entry.key in keys:
             state = "restricted" if entry.options else "present"
         else:
             state = "extra"
-        lines.append(f"  {state}: {entry.label(keys.get(entry.key) or protected.get(entry.key, ''))}")
+        comment = protected[entry.key].comment if entry.key in protected else keys.get(entry.key, "")
+        lines.append(f"  {state}: {entry.label(comment)}")
     noncomment = sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in before.splitlines())
     unparsed = noncomment - len(entries)
     if unparsed:
-        lines.append(f"  {unparsed} unrecognized line(s) left unchanged.")
+        lines.append(f"  {unparsed} line(s) not parsed as OpenSSH keys in the current file.")
     return "\n".join(lines)
 
 
@@ -225,12 +289,13 @@ def extra_key_entries(keys, protected, entries):
     return [entry for entry in entries if entry.key not in keys and entry.key not in protected]
 
 
-def review_keys(name, target, keys, *, protected=None):
+def review_keys(name, target, keys, *, protected, remove_extra=False):
     before = live_authorized_keys(name)
     entries = list(authorized_key_entries(before))
     missing = missing_authorized_keys(keys, entries)
-    print(authorized_key_report(target, keys, before, entries, missing, protected or {}), flush=True)
-    if protected is not None:
+    _, updates = protected_key_plan(before, protected)
+    print(authorized_key_report(target, keys, before, entries, missing, protected, updates), flush=True)
+    if remove_extra:
         extra = extra_key_entries(keys, protected, entries)
         approved = [entry.line.rstrip("\r\n") for entry in extra
                     if core.confirm(f"Remove extra key from {target}: {entry.label()}?")]
@@ -240,12 +305,18 @@ def review_keys(name, target, keys, *, protected=None):
     return {"before": core.sha256(before.encode())}
 
 
-def deploy_keys(name, target, port, keys, review=None):
-    review = review or review_keys(name, target, keys)
+def deploy_keys(name, target, port, keys, review=None, *, protected):
+    review = review or review_keys(name, target, keys, protected=protected)
     before = live_authorized_keys(name)
     if core.sha256(before.encode()) != review["before"]:
         raise core.DeployError("authorized_keys changed since review; review a new plan.")
-    missing = missing_authorized_keys(keys, authorized_key_entries(before))
+    entries = list(authorized_key_entries(before))
+    missing = missing_authorized_keys(keys, entries)
+    if any(entry.options and entry.key in missing for entry in entries):
+        raise core.DeployError("Refusing to add an unrestricted copy of a key with SSH options.")
+    after, updates = protected_key_plan(before, protected)
+    if updates:
+        replace_authorized_keys(name, target, port, before, after)
     endpoint = ssh_target(target, port)
     if name == "hetzner-keys":
         for key in sorted(missing):
@@ -254,16 +325,18 @@ def deploy_keys(name, target, port, keys, review=None):
     elif missing:
         core.run(*core.STRICT_SSH, *endpoint, ssh_command(ADD_KEYS),
             input="".join(f"{key}\n" for key in sorted(missing)), text=True)
-    return f"added {len(missing)} key(s)"
+    detail = f"added {len(missing)} main key(s)"
+    return f"{detail}, installed {len(updates)} restricted service key(s)" if updates else detail
 
 
 def remove_extra_keys(name, target, port, keys, review=None, *, protected):
-    review = review or review_keys(name, target, keys, protected=protected)
+    review = review or review_keys(name, target, keys, protected=protected, remove_extra=True)
     approved = review["remove"]
     if approved:
         before = live_authorized_keys(name)
         entries = list(authorized_key_entries(before))
-        if missing_authorized_keys(keys, entries):
+        _, updates = protected_key_plan(before, protected)
+        if missing_authorized_keys(keys, entries) or updates:
             raise core.DeployError("Could not verify the configured keys; no extra keys were removed.")
         # A preceding deploy may have added configured keys. The reviewed extra
         # lines, including any duplicates, must still be exactly the same.
@@ -319,16 +392,20 @@ def storage_sftp(target, port, commands):
 
 def live_keys(key_job, job, remove_extra):
     keys = public_keys()
-    protected = protected_keys(key_job) if remove_extra else {}
+    protected = protected_keys(key_job)
     before = live_authorized_keys(key_job)
     entries = list(authorized_key_entries(before))
     missing = missing_authorized_keys(keys, entries)
+    _, updates = protected_key_plan(before, protected)
     if remove_extra:
         extras = len(extra_key_entries(keys, protected, entries))
         detail = f"{extras} extra key(s) available for review" if extras else ""
     else:
-        detail = f"{len(missing)} main key(s) missing" if missing else ""
+        detail = ", ".join(part for part in (
+            f"{len(missing)} main key(s) missing" if missing else "",
+            f"{len(updates)} service key(s) need restricted installation" if updates else "",
+        ) if part)
     if detail:
-        print(authorized_key_report(job.desired["destination"], keys, before, entries, missing, protected), flush=True)
+        print(authorized_key_report(job.desired["destination"], keys, before, entries, missing, protected, updates), flush=True)
         return "pending", detail
     return "deployed", ""

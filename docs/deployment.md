@@ -198,7 +198,8 @@ verify that the active generation matches the one that was deployed.
 ./utils/deploy-all.py bc250-keys-remove-extra # review extras on one target (same suffix for the others)
 ```
 
-BC250, Keenetic, and Hetzner use `constants.nix:main-pub-keys`.
+BC250, Keenetic, and Hetzner use `constants.nix:main-pub-keys` plus any
+service keys under `constants.nix:protected-ssh-keys.<target>`.
 BC250 uses `ilma4@bc250`;
 Keenetic uses `admin@192.168.1.1` on port `2222` and
 `~/.ssh/authorized_keys`. To override the router destination, set
@@ -213,10 +214,13 @@ by OpenSSH fingerprint. Run `status --refresh` to replace cached checks
 from before the split.
 
 Extra means installed but not listed as a main or protected key for the device
-in the selected revision (or as a GitHub key for GitHub). Device service keys
-listed under `constants.nix:protected-ssh-keys.<target>` are preserved by
-cleanup, even if they have SSH options, but are not installed by key
-deployment. For example, the NAS backup relay key is protected only on Hetzner.
+in the selected revision (or as a GitHub key for GitHub). Key deployment
+installs missing service keys only on their designated target. An existing
+unrestricted copy is replaced with the configured restricted entry; a copy
+that already has different SSH options requires manual review. On Hetzner,
+service entries are written via SFTP instead of `install-ssh-key`, which
+would add an unrestricted RFC4716 copy. The NAS relay key can only run the
+append-only restic endpoint on the Storage Box.
 Each extra entry requires its own confirmation, with **No** as the default. Neither
 `--yes` nor a noninteractive run can approve removals. When both actions
 are selected, cleanup waits for successful deployment on that target.

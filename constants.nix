@@ -1,5 +1,6 @@
 let
   nasTailscaleHost = "nas.tail09544e.ts.net";
+  hetznerResticRepo = "/home/restic";
   nasToHetznerStoragePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIRQBAjkq3ZCygIdMaOzz0mn81oBqMuldBrCgSK0NSaP nas-to-hetzer-storage-backup";
 
   # msi-modern TPM2 P-384 GitHub authentication and signing key
@@ -61,7 +62,7 @@ in {
   };
 
   hetzer-restic = rec {
-    repo = "/home/restic";
+    repo = hetznerResticRepo;
     password-secret = "restic_password/hetzer_storage_box";
     password-file = "/run/secrets/${password-secret}";
     old-password-secret = null;
@@ -87,8 +88,10 @@ in {
     };
   };
 
-  # Preserve these service keys on their target without deploying them as main keys.
-  protected-ssh-keys.hetzner-keys = [nasToHetznerStoragePublicKey];
+  # Install and preserve restricted authorized_keys entries on their designated target.
+  protected-ssh-keys.hetzner-keys = [
+    ''restrict,command="rclone serve restic --stdio --append-only ${hetznerResticRepo}" ${nasToHetznerStoragePublicKey}''
+  ];
 
   bc250 = {
     lan-ip = "192.168.1.101";
