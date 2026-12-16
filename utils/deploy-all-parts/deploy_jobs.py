@@ -51,9 +51,14 @@ def extra_job(name, revision):
         return Job(name, desired, lambda: recovery.deploy_recovery(revision))
     target, port = ssh_keys.key_target(key_job)
     desired.update(action=action, destination=f"{target}:{port}" if key_job == "keenetic-keys" and port else target)
-    apply = ssh_keys.remove_extra_keys if remove_extra else ssh_keys.deploy_keys
-    return Job(name, desired, lambda review=None: apply(key_job, target, port, keys, review),
-               lambda: ssh_keys.review_keys(key_job, target, keys, remove_extra=remove_extra))
+    if remove_extra:
+        protected = ssh_keys.protected_keys(key_job)
+        desired["protected"] = ssh_keys.key_fingerprint(protected)
+        return Job(name, desired,
+                   lambda review=None: ssh_keys.remove_extra_keys(key_job, target, port, keys, review, protected=protected),
+                   lambda: ssh_keys.review_keys(key_job, target, keys, protected=protected))
+    return Job(name, desired, lambda review=None: ssh_keys.deploy_keys(key_job, target, port, keys, review),
+               lambda: ssh_keys.review_keys(key_job, target, keys))
 
 
 def live_status(job, entry):

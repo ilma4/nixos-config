@@ -212,8 +212,12 @@ the deploy target and extras on the removal target; both show key details
 by OpenSSH fingerprint. Run `status --refresh` to replace cached checks
 from before the split.
 
-Extra means installed but not listed in the selected revision. Each extra
-entry requires its own confirmation, with **No** as the default. Neither
+Extra means installed but not listed as a main or protected key for the device
+in the selected revision (or as a GitHub key for GitHub). Device service keys
+listed under `constants.nix:protected-ssh-keys.<target>` are preserved by
+cleanup, even if they have SSH options, but are not installed by key
+deployment. For example, the NAS backup relay key is protected only on Hetzner.
+Each extra entry requires its own confirmation, with **No** as the default. Neither
 `--yes` nor a noninteractive run can approve removals. When both actions
 are selected, cleanup waits for successful deployment on that target.
 Cleanup verifies that all configured keys are present before removing any.

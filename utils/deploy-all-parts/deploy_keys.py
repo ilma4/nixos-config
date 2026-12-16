@@ -19,6 +19,20 @@ def public_keys(attribute="main-pub-keys"):
     value = json.loads(core.output("nix", "eval", "--json", "--file", "constants.nix", attribute))
     if not isinstance(value, list) or not value:
         raise core.DeployError(f"Expected a non-empty list of public SSH keys in constants.nix:{attribute}.")
+    return parse_public_keys(value)
+
+
+def protected_keys(name):
+    value = json.loads(core.output("nix", "eval", "--json", "--file", "constants.nix", "protected-ssh-keys"))
+    if not isinstance(value, dict) or not set(value) <= set(cfg.KEY_JOBS) - {cfg.GITHUB_KEY_JOB}:
+        raise core.DeployError("Expected protected SSH keys by device target in constants.nix:protected-ssh-keys.")
+    keys = value.get(name, [])
+    if not isinstance(keys, list):
+        raise core.DeployError(f"Expected a list of protected SSH keys for {name}.")
+    return parse_public_keys(keys)
+
+
+def parse_public_keys(value):
     keys = {}
     for line in value:
         parts = line.strip().split(maxsplit=2) if isinstance(line, str) else []
@@ -182,15 +196,20 @@ def replace_authorized_keys(name, target, port, before, after):
             raise
 
 
-def authorized_key_report(target, keys, before, entries, missing):
+def authorized_key_report(target, keys, before, entries, missing, protected):
     restricted = {entry.key for entry in entries if entry.options}
     lines = [f"SSH keys on {target}:"]
     for key in sorted(missing):
         state = "missing unrestricted entry" if key in restricted else "missing"
         lines.append(f"  {state}: {key_label(key, keys[key])}")
     for entry in entries:
-        state = ("restricted" if entry.options else "present") if entry.key in keys else "extra"
-        lines.append(f"  {state}: {entry.label(keys.get(entry.key, ''))}")
+        if entry.key in protected:
+            state = "protected"
+        elif entry.key in keys:
+            state = "restricted" if entry.options else "present"
+        else:
+            state = "extra"
+        lines.append(f"  {state}: {entry.label(keys.get(entry.key) or protected.get(entry.key, ''))}")
     noncomment = sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in before.splitlines())
     unparsed = noncomment - len(entries)
     if unparsed:
@@ -202,20 +221,20 @@ def missing_authorized_keys(keys, entries):
     return keys.keys() - {entry.key for entry in entries if not entry.options}
 
 
-def extra_key_lines(keys, entries):
-    return [entry.line.rstrip("\r\n") for entry in entries if entry.key not in keys]
+def extra_key_entries(keys, protected, entries):
+    return [entry for entry in entries if entry.key not in keys and entry.key not in protected]
 
 
-def review_keys(name, target, keys, *, remove_extra=False):
+def review_keys(name, target, keys, *, protected=None):
     before = live_authorized_keys(name)
     entries = list(authorized_key_entries(before))
     missing = missing_authorized_keys(keys, entries)
-    print(authorized_key_report(target, keys, before, entries, missing), flush=True)
-    if remove_extra:
-        extra = [entry for entry in entries if entry.key not in keys]
+    print(authorized_key_report(target, keys, before, entries, missing, protected or {}), flush=True)
+    if protected is not None:
+        extra = extra_key_entries(keys, protected, entries)
         approved = [entry.line.rstrip("\r\n") for entry in extra
                     if core.confirm(f"Remove extra key from {target}: {entry.label()}?")]
-        return {"extras": extra_key_lines(keys, entries), "remove": approved}
+        return {"extras": [entry.line.rstrip("\r\n") for entry in extra], "remove": approved}
     if any(entry.options and entry.key in missing for entry in entries):
         raise core.DeployError("Refusing to add an unrestricted copy of a key with SSH options.")
     return {"before": core.sha256(before.encode())}
@@ -238,8 +257,8 @@ def deploy_keys(name, target, port, keys, review=None):
     return f"added {len(missing)} key(s)"
 
 
-def remove_extra_keys(name, target, port, keys, review=None):
-    review = review or review_keys(name, target, keys, remove_extra=True)
+def remove_extra_keys(name, target, port, keys, review=None, *, protected):
+    review = review or review_keys(name, target, keys, protected=protected)
     approved = review["remove"]
     if approved:
         before = live_authorized_keys(name)
@@ -248,9 +267,12 @@ def remove_extra_keys(name, target, port, keys, review=None):
             raise core.DeployError("Could not verify the configured keys; no extra keys were removed.")
         # A preceding deploy may have added configured keys. The reviewed extra
         # lines, including any duplicates, must still be exactly the same.
-        if extra_key_lines(keys, entries) != review["extras"]:
+        extra = [entry.line.rstrip("\r\n") for entry in extra_key_entries(keys, protected, entries)]
+        if extra != review["extras"]:
             raise core.DeployError("Extra key entries changed since review; no extra keys were removed.")
         remaining = Counter(approved)
+        if remaining - Counter(extra):
+            raise core.DeployError("Review includes a non-extra key; no extra keys were removed.")
         after = []
         for line in before.splitlines(keepends=True):
             text = line.rstrip("\r\n")
@@ -297,15 +319,16 @@ def storage_sftp(target, port, commands):
 
 def live_keys(key_job, job, remove_extra):
     keys = public_keys()
+    protected = protected_keys(key_job) if remove_extra else {}
     before = live_authorized_keys(key_job)
     entries = list(authorized_key_entries(before))
     missing = missing_authorized_keys(keys, entries)
     if remove_extra:
-        extras = sum(entry.key not in keys for entry in entries)
+        extras = len(extra_key_entries(keys, protected, entries))
         detail = f"{extras} extra key(s) available for review" if extras else ""
     else:
         detail = f"{len(missing)} main key(s) missing" if missing else ""
     if detail:
-        print(authorized_key_report(job.desired["destination"], keys, before, entries, missing), flush=True)
+        print(authorized_key_report(job.desired["destination"], keys, before, entries, missing, protected), flush=True)
         return "pending", detail
     return "deployed", ""

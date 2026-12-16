@@ -1,5 +1,6 @@
 let
   nasTailscaleHost = "nas.tail09544e.ts.net";
+  nasToHetznerStoragePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIRQBAjkq3ZCygIdMaOzz0mn81oBqMuldBrCgSK0NSaP nas-to-hetzer-storage-backup";
 
   # msi-modern TPM2 P-384 GitHub authentication and signing key
   msiModernGithubP384Key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBKUmqLLrQQ0L5PLVXheC/1zX+1L9EwrJg0vp9Bt75QQCl1gctaQEt0GpmcqxrhxPE2PqUF7B8aB7YA5kx0RX+Mn/cHhTZ7CVw5qLpUUPaLKWTbfeze/7o8Ayz/ltyYogyQ== ilma4@msi-modern | GitHub SSH authentication and signing | TPM 2.0 ECDSA P-384";
@@ -82,8 +83,12 @@ in {
     nas-to-hetzer-storage = {
       private-secret = "backup_ssh/nas_to_hetzer_storage/private_key";
       public-secret = "backup_ssh/nas_to_hetzer_storage/public_key";
+      public-key = nasToHetznerStoragePublicKey;
     };
   };
+
+  # Preserve these service keys on their target without deploying them as main keys.
+  protected-ssh-keys.hetzner-keys = [nasToHetznerStoragePublicKey];
 
   bc250 = {
     lan-ip = "192.168.1.101";
