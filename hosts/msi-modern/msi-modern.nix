@@ -185,6 +185,12 @@
 
   # Configure network connections interactively with nmcli or nmtui.
   networking.networkmanager.enable = true;
+  networking.networkmanager.settings.connectivity = {
+    enabled = true;
+    # Plain HTTP allows captive portals to intercept the probe.
+    uri = "http://nmcheck.gnome.org/check_network_status.txt";
+    response = "NetworkManager is online";
+  };
   users.users.ilma4.extraGroups = ["networkmanager"];
 
   # Let btop read Intel i915 performance counters without relaxing perf access system-wide.
