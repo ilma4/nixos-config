@@ -18,6 +18,7 @@
     ${pkgs.util-linux}/bin/setterm \
       --term linux \
       --blank poke \
+      </dev/tty1 \
       >/dev/tty1
 
     # --powersave uses an ioctl on stdin. Open tty1 directly rather than
@@ -31,14 +32,17 @@
       >/dev/tty1
   '';
 
-  textConsoleActive = pkgs.writeCBin "text-console-active" ''
+  consoleDisplayState = pkgs.writeCBin "console-display-state" ''
     #include <fcntl.h>
     #include <linux/kd.h>
+    #include <linux/tiocl.h>
+    #include <stdio.h>
     #include <sys/ioctl.h>
     #include <unistd.h>
 
     int main(void) {
       int mode = 0;
+      unsigned char query = TIOCL_BLANKEDSCREEN;
       int tty_fd = open("/dev/tty0", O_RDONLY | O_NOCTTY);
 
       if (tty_fd < 0) {
@@ -50,8 +54,19 @@
         return 2;
       }
 
+      if (mode != KD_TEXT) {
+        close(tty_fd);
+        puts("graphics");
+        return 0;
+      }
+
+      int blanked = ioctl(tty_fd, TIOCLINUX, &query);
       close(tty_fd);
-      return mode == KD_TEXT ? 0 : 1;
+      if (blanked < 0)
+        return 2;
+
+      puts(blanked ? "blanked" : "unblanked");
+      return 0;
     }
   '';
 
@@ -72,16 +87,21 @@
       done
     }
 
-    trap 'if ${textConsoleActive}/bin/text-console-active; then restore_backlights; fi' EXIT
+    trap 'case "$(${consoleDisplayState}/bin/console-display-state)" in
+      blanked|unblanked) restore_backlights ;;
+    esac' EXIT
     trap 'exit 0' INT TERM
 
     while true; do
       # In graphics mode the compositor owns the outputs. In particular,
       # i915 keeps bl_power at 4 when the compositor disables the panel.
-      if ${textConsoleActive}/bin/text-console-active; then
-        if [[ -r /sys/class/graphics/fb0/blank ]] \
-          && IFS= read -r blank_state </sys/class/graphics/fb0/blank; then
-          if [[ "$blank_state" == 4 ]]; then
+      case "$(${consoleDisplayState}/bin/console-display-state)" in
+        blanked)
+          # A modeset can leave fb0/blank at 4 even with a visible text VT.
+          # Only power off when the VT itself also reports being blanked.
+          if [[ -r /sys/class/graphics/fb0/blank ]] \
+            && IFS= read -r blank_state </sys/class/graphics/fb0/blank \
+            && [[ "$blank_state" == 4 ]]; then
             for power_file in /sys/class/backlight/*/bl_power; do
               [[ -w "$power_file" ]] || continue
 
@@ -91,15 +111,17 @@
                 printf 'Synchronizing %s to framebuffer power state 4\n' "$power_file" >&2
               fi
             done
-          else
-            restore_backlights
           fi
-        fi
-      elif [[ $? == 1 ]]; then
-        # A graphics VT takes over via DRM/KMS, so forget our console state.
-        # Keep it on a failed mode query, but don't write in that case either.
-        blanked_by_us=()
-      fi
+          ;;
+        unblanked)
+          restore_backlights
+          ;;
+        graphics)
+          # A graphics VT takes over via DRM/KMS, so forget our console state.
+          blanked_by_us=()
+          ;;
+        # A failed query produces no state: leave the backlights alone.
+      esac
 
       ${pkgs.coreutils}/bin/sleep 1
     done
