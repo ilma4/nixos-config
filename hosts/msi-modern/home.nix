@@ -41,6 +41,11 @@
     Port = 2222;
   };
 
+  programs.ssh.settings.quicksilver = {
+    HostName = "quicksilver";
+    User = "malakhov";
+  };
+
   programs.zsh.initContent = lib.mkOrder 350 ''
     # Replace the tty1 login shell before prompt setup starts the Git/JJ worker.
     if [[ -o login && $TTY == /dev/tty1 && -z ''${SSH_CONNECTION:-} &&
