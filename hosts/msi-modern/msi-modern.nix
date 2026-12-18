@@ -221,7 +221,12 @@
   # };
 
   programs.sway.enable = true;
-  virtualisation.waydroid.enable = true;
+  virtualisation.waydroid = {
+    enable = true;
+    # Waydroid prefers iptables-legacy, which this host's kernel does not provide.
+    # Use nftables for Waydroid without changing the host firewall backend.
+    package = pkgs.waydroid-nftables;
+  };
   # Keep the container service available without starting it at boot.
   systemd.services.waydroid-container.wantedBy = lib.mkForce [];
   services.udisks2.enable = true;
