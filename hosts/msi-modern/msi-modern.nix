@@ -15,6 +15,7 @@
     inputs.disko.nixosModules.disko
 
     "${modules}/sops.nix"
+    "${modules}/android-emulator.nix"
     "${modules}/apps.nix"
     "${modules}/desktop-fonts.nix"
     "${modules}/ssh-tpm-host-key.nix"
