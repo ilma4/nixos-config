@@ -60,12 +60,13 @@ in {
       ".config/**/Code Cache"
       ".config/**/GPUCache"
       ".thunderbird/*/ImapMail"
-      ".android/avd"
-      ".cargo/registry"
-      ".cargo/git"
-      ".npm/_cacache"
-      ".ollama/models"
+      ".cargo"
+      ".npm"
+      ".bun"
+      ".ollama"
       ".pi/agent/npm/node_modules"
+      ".android"
+      ".steam"
     ];
     keepWithin = "7d";
     localRepo = {
