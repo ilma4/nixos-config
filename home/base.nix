@@ -166,6 +166,35 @@ in {
         witr
         python3
 
+        (pkgs.writeShellScriptBin "copypath" ''
+          set -euo pipefail
+          if [[ $# -ne 1 ]]; then
+            printf 'Usage: copypath PATH\n' >&2
+            exit 2
+          fi
+
+          # Read a NUL-delimited path so even trailing newlines are preserved.
+          IFS= read -r -d "" path < <(${lib.getExe' pkgs.coreutils "realpath"} -ez -- "$1") || exit 1
+
+          # In SSH, send the path to the client terminal, not the remote desktop.
+          if [[ -z "''${SSH_CONNECTION:-}''${SSH_CLIENT:-}''${SSH_TTY:-}" ]]; then
+            if printf '%s' "$path" | ${
+            if isDarwin
+            then "/usr/bin/pbcopy"
+            else "${lib.getExe' pkgs.wl-clipboard "wl-copy"} --type 'text/plain;charset=utf-8'"
+          } 2>/dev/null; then
+              exit 0
+            fi
+          fi
+
+          # OSC 52 also works in local headless terminals that support it.
+          if ! ( : >/dev/tty ) 2>/dev/null; then
+            printf 'copypath: no clipboard or terminal available (for SSH, use ssh -t)\n' >&2
+            exit 1
+          fi
+          printf '%s' "$path" | ${lib.getExe pkgs.osc} copy
+        '')
+
         (pkgs.writeShellScriptBin "nix-rebuild" ''
           set -euo pipefail
           export PATH="${lib.makeBinPath [pkgs.coreutils config.programs.git.package pkgs.rsync]}:$PATH"
