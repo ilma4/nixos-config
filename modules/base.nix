@@ -106,6 +106,9 @@ in {
     system.configurationRevision = mkDefault (inputs.self.rev or inputs.self.dirtyRev or "null");
 
     security.rtkit.enable = mkDefault (!config.boot.isContainer); # realtime privileges
+    security.sudo.extraConfig = ''
+      Defaults pwfeedback
+    '';
 
     users.users.ilma4 = lib.mkIf config.i4.user-ilma4.enable {
       isNormalUser = true;
