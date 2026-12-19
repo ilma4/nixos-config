@@ -192,6 +192,35 @@
     uri = "http://nmcheck.gnome.org/check_network_status.txt";
     response = "NetworkManager is online";
   };
+  networking.networkmanager.dispatcherScripts = let
+    nmcli = lib.getExe' config.networking.networkmanager.package "nmcli";
+  in [
+    {
+      source = pkgs.writeShellScript "prefer-wired-over-keenetic" ''
+        set -euo pipefail
+        export LC_ALL=C
+        wired=4597d55c-1a4a-35d7-8b0b-c8a6d867fdd5 # Wired connection 1
+        wifi=f65a6921-df5f-4503-bc7e-b50cd06e8f0b # Keenetic-2593-5G
+        event="''${CONNECTION_UUID:-}:$2"
+
+        # Also catch Wi-Fi coming up after Ethernet, e.g. during boot.
+        case "$event" in
+          "$wired:up"|"$wired:down"|"$wifi:up") ;;
+          *) exit 0 ;;
+        esac
+
+        # Dispatcher events can be queued; use the current activation state.
+        active=$'\n'"$("${nmcli}" -t -f UUID,STATE connection show --active)"$'\n'
+        if [[ $active == *$'\n'"$wired:activated"$'\n'* ]]; then
+          if [[ $active == *$'\n'"$wifi:"* ]]; then
+            "${nmcli}" --wait 5 connection down uuid "$wifi"
+          fi
+        elif [[ $event == "$wired:down" && $active != *$'\n'"$wifi:"* ]]; then
+          "${nmcli}" --wait 20 connection up uuid "$wifi"
+        fi
+      '';
+    }
+  ];
   users.users.ilma4.extraGroups = ["networkmanager"];
 
   # Let btop read Intel i915 performance counters without relaxing perf access system-wide.
