@@ -54,6 +54,7 @@ in {
       ".local/share/containers"
       ".local/share/flatpak"
       ".local/share/junie"
+      ".local/share/waydroid"
       ".local/share/zed"
       ".local/share/TelegramDesktop/tdata/user_data/media_cache"
       ".config/**/Cache"
