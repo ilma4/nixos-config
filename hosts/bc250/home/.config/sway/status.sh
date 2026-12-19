@@ -24,6 +24,7 @@ while :; do
         keychron_color='#f38ba8'
     fi
 
+    # When swaybar closes the pipe, jq gets SIGPIPE, not this shell.
     jq -cnr \
         --arg hdr "${hdr:-HDR: N/A}" \
         --arg keychron "$keychron" \
@@ -37,6 +38,6 @@ while :; do
                 {name: "bc250-kernel-update", full_text: $kernel, color: "#f9e2af"}
             else empty end),
             {name: "clock", full_text: $clock}
-        ] | tojson)'
+        ] | tojson)' || exit
     sleep 1
 done
