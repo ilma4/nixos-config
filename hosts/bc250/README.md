@@ -86,41 +86,42 @@ PSS apportions shared pages, including those shared with the production
 OpenSSH daemon still running during the test. These are process footprint
 estimates, not changes in whole-system free memory.
 
-## WirePlumber memory use
+## Headphone-only audio
 
-BC250 uses HDMI stereo and USB audio. Two user drop-ins reduce the memory
-WirePlumber spends probing unused devices and codecs:
+WirePlumber and pipewire-pulse are masked for this user. The only route is
+mono/stereo playback → Sony WH-1000XM5 EQ → KT USB Audio (48 kHz stereo).
+Use native PipeWire or ALSA through PipeWire. Select stereo in games;
+there's no surround downmix, microphone, HDMI fallback or Bluetooth audio.
+PulseAudio-only clients and clients that need a session manager may not work.
 
-- [90-no-a52.conf](home/.config/systemd/user/wireplumber.service.d/90-no-a52.conf)
-  masks the ALSA A52 encoder configuration with `/dev/null` only inside
-  WirePlumber's mount namespace. This avoids loading FFmpeg during profile
-  probing. WirePlumber loses software AC-3 surround encoding, but other
-  applications still see the system ALSA configuration.
-- [90-bc250.conf](home/.config/wireplumber/wireplumber.conf.d/90-bc250.conf)
-  disables Bluetooth audio and camera discovery in the main profile. It
-  leaves ALSA hotplug enabled and does not disable Bluetooth gamepads.
+- [kt-headphones.path](home/.config/systemd/user/kt-headphones.path) watches
+  the adapter's stable ALSA by-id link. [kt-headphones](home/.local/bin/kt-headphones)
+  resolves its current card number, restores the hardware mixer and builds
+  [kt-route.c](home/.config/pipewire/kt-route.c) into `$XDG_RUNTIME_DIR` on
+  first use or source change. Requires cc, pkg-config, libpipewire headers,
+  amixer and flock. If replacing the DAC, update the path in both files.
+- The router owns the ALSA sink and links. It connects existing and new
+  streams, duplicates mono to both channels and uses passive EQ output links
+  so the DAC closes when idle. Removing the USB link stops the router.
+- Sway's volume and mute keys adjust the DAC's Headphone mixer directly,
+  one hardware step per press. The initial setting is 11/100 (−44.5 dB);
+  subsequent settings persist in `~/.local/state/kt-headphones`.
 
-Before tuning, idle WirePlumber used 26.5 MiB PSS. Libraries loaded by the
-A52 probe accounted for 11.4 MiB of that footprint. Disabling Bluetooth
-and camera monitoring saved another 3 MiB PSS in an isolated test with
-ALSA monitoring off. These are not measured whole-system savings.
-
-After deployment, log out and back in or run the following as `ilma4` on
-BC250 when a brief audio interruption is acceptable:
+After deployment, reboot or start a fresh user session. To check routing
+while playing audio:
 
 ```sh
-systemctl --user daemon-reload
-systemctl --user restart wireplumber.service
-wpctl status
-pid=$(systemctl --user show -p MainPID --value wireplumber.service)
-grep -E '^(Rss|Pss|Pss_Anon):' "/proc/$pid/smaps_rollup"
-grep -E 'pcm_a52|libavcodec|bluez5|v4l2|libcamera' "/proc/$pid/maps"
+systemctl --user status kt-headphones.path kt-headphones.service
+pw-link -l
 ```
 
-Check the HDMI sink and USB audio after reconnecting it. The last command
-should print nothing. To restore a feature, remove the corresponding
-drop-in or setting from both the checkout and the host, then reload and
-restart as above.
+Look for application outputs linked to `sony_wh1000xm5_eq`, and
+`sony_wh1000xm5_eq_output` linked to `kt_headphones`. The service should
+be inactive without the DAC. The old WirePlumber tuning drop-ins are inert
+while masked. To roll back, restore the previous checkout and redeploy,
+then remove the new user mask, path enablement link and
+`~/.config/pipewire/client.conf.d/90-headphones.conf` on the host
+(deploy does not prune files) before rebooting.
 
 ## Suspend policy
 

@@ -1,0 +1,10 @@
+[Unit]
+Description=Route playback through the Sony EQ to KT USB Audio
+Requires=pipewire.service
+After=pipewire.service
+PartOf=pipewire.service
+
+[Service]
+ExecStart=%h/.local/bin/kt-headphones start
+Restart=on-failure
+RestartSec=2

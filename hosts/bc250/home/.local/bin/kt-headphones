@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+device=/dev/snd/by-id/usb-KTMicro_KT_USB_Audio_2021-06-07-0000-0000-0000--00
+control=$(readlink -e "$device") || exit 0
+[[ $control =~ ^/dev/snd/controlC([0-9]+)$ ]] || exit 1
+card=${BASH_REMATCH[1]}
+state=${XDG_STATE_HOME:-$HOME/.local/state}/kt-headphones
+
+lock_mixer() {
+    exec 9>"$XDG_RUNTIME_DIR/kt-volume.lock"
+    flock 9
+    [[ $(readlink -e "$device") == "$control" ]] || exit 0
+}
+
+case ${1:-} in
+    start)
+        source=$HOME/.config/pipewire/kt-route.c
+        router=$XDG_RUNTIME_DIR/kt-route
+        if [[ ! -x $router || $source -nt $router ]]; then
+            cc -O2 -Wall -Wextra "$source" -o "$router.tmp" $(pkg-config --cflags --libs libpipewire-0.3)
+            mv "$router.tmp" "$router"
+        fi
+        # Never start at the DAC's potentially full-scale USB reset volume.
+        lock_mixer
+        level=11
+        switch=on
+        if [[ -f $state ]]; then
+            read -r level switch < "$state"
+            [[ $level =~ ^([0-9]{1,2}|100)$ && $switch =~ ^(on|off)$ ]]
+        fi
+        amixer -q -c "$card" sset Headphone "$level" "$switch"
+        exec "$router" "$card" "$device" 9>&-
+        ;;
+    1+|1-|toggle)
+        mkdir -p "$(dirname "$state")"
+        lock_mixer
+        result=$(LC_ALL=C amixer -c "$card" sset Headphone "$1")
+        [[ $result =~ Front\ Left:\ Playback\ ([0-9]+).*\[(on|off)\] ]]
+        echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}" > "$state.tmp"
+        mv "$state.tmp" "$state"
+        ;;
+    *) exit 2 ;;
+esac

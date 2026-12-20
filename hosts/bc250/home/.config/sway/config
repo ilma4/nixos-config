@@ -218,13 +218,10 @@ bindsym $mod+r mode "resize"
 #
 # Utilities:
 #
-    # Use WirePlumber directly. Both pipewire-pulse user units are masked to
-    # keep Steam from starting the compatibility server and using extra RAM.
-    # PulseAudio-only clients may have no sound.
-    bindsym --locked XF86AudioMute exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
-    bindsym --locked XF86AudioLowerVolume exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 1%-
-    bindsym --locked XF86AudioRaiseVolume exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 1%+
-    bindsym --locked XF86AudioMicMute exec wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
+    # Adjust the USB DAC after EQ, independently of PipeWire session policy.
+    bindsym --locked XF86AudioMute exec ~/.local/bin/kt-headphones toggle
+    bindsym --locked XF86AudioLowerVolume exec ~/.local/bin/kt-headphones 1-
+    bindsym --locked XF86AudioRaiseVolume exec ~/.local/bin/kt-headphones 1+
 
     # Special keys to control media via playerctl
     bindsym --locked XF86AudioPlay exec playerctl play-pause

@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for the KT USB headphone adapter
+
+[Path]
+PathExists=/dev/snd/by-id/usb-KTMicro_KT_USB_Audio_2021-06-07-0000-0000-0000--00
+
+[Install]
+WantedBy=default.target
