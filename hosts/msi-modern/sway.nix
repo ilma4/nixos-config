@@ -623,7 +623,8 @@ in {
               status = "enable";
               mode = "3840x2160@120Hz";
               scale = 2.0;
-              adaptiveSync = true;
+              # VRR caused rapid brightness flicker on the Dell U2725QE at 4K/120 Hz.
+              adaptiveSync = false;
               position = "0,0";
             }
             {
