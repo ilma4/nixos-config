@@ -1,0 +1,41 @@
+# Based on Arch Linux's wlroots0.20 package (Robin Candau).
+pkgname=wlroots0.20-shared-blend
+pkgver=0.20.3
+pkgrel=1
+pkgdesc="Wayland compositor library with opt-in shared Vulkan blend images"
+arch=('x86_64' 'x86_64_v3')
+url="https://gitlab.freedesktop.org/wlroots/wlroots"
+license=('MIT')
+depends=('glibc' 'libdisplay-info.so' 'libdrm' 'libglvnd' 'libinput'
+         'liblcms2.so' 'libliftoff.so' 'libpixman-1.so' 'libseat.so'
+         'libudev.so' 'libvulkan.so' 'libwayland-client.so' 'libwayland-server.so'
+         'libxcb' 'libxkbcommon.so' 'wayland-protocols' 'opengl-driver'
+         'xcb-util-errors' 'xcb-util-renderutil' 'xcb-util-wm')
+makedepends=('glslang' 'meson' 'ninja' 'systemd' 'vulkan-headers' 'xorg-xwayland')
+optdepends=('xorg-xwayland: Xwayland support'
+            'vulkan-validation-layers: Vulkan renderer diagnostics')
+provides=("wlroots0.20=$pkgver" 'libwlroots-0.20.so')
+conflicts=('wlroots0.20')
+source=("$url/-/archive/$pkgver/wlroots-$pkgver.tar.gz"
+        "libinput_1.33_support.patch::$url/-/commit/34faf7a8f48513729856b505324b9dcefc5247c9.patch"
+        'wlroots-shared-blend.patch')
+sha256sums=('5824878b5fde4092656406ff9aa95057329ad4ab62b8e3b346e7afbe6137379f'
+            '2593618feeabf2471130cc58d4951c30d8c6251733407d4be25dadb21cd208c4'
+            'dcce9cad8ebf9e5f111caf7641b4cd6aa93d572950c68524a4beb7cd7e1af1cf')
+
+prepare() {
+    cd "wlroots-$pkgver"
+    patch -Np1 --fuzz=0 -i "$srcdir/libinput_1.33_support.patch"
+    patch -Np1 --fuzz=0 -i "$srcdir/wlroots-shared-blend.patch"
+}
+
+build() {
+    arch-meson "wlroots-$pkgver" build -Dexamples=false \
+        -Drenderers=gles2,vulkan -Dcolor-management=enabled
+    ninja -C build
+}
+
+package() {
+    DESTDIR="$pkgdir" ninja -C build install
+    install -Dm644 "wlroots-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

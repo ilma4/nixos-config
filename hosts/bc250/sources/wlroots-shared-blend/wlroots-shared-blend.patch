@@ -1,0 +1,631 @@
+--- a/include/render/vulkan.h
++++ b/include/render/vulkan.h
+@@ -203,6 +203,7 @@
+ 	struct wl_list link; // wlr_vk_renderer.render_format_setups
+ 	const struct wlr_vk_format *render_format; // used in renderpass
+ 	bool use_blending_buffer;
++	bool scratch;
+ 	bool use_srgb;
+ 	VkRenderPass render_pass;
+ 
+@@ -224,9 +225,19 @@
+ 	bool transitioned;
+ };
+ 
++// Framebuffers hold references until their queue work has completed.
++struct wlr_vk_blend_image {
++	VkImage image;
++	VkDeviceMemory memory;
++	size_t refs;
++};
++
+ // Renderer-internal representation of an wlr_buffer imported for rendering.
+ struct wlr_vk_render_buffer {
+ 	struct wlr_buffer *wlr_buffer;
++	struct wl_signal *scene_destroy;
++	struct wl_listener scene_destroy_listener;
++	size_t recording_passes;
+ 	struct wlr_addon addon;
+ 	struct wlr_vk_renderer *renderer;
+ 	struct wl_list link; // wlr_vk_renderer.buffers
+@@ -257,9 +268,8 @@
+ 		struct wlr_vk_render_buffer_out out;
+ 		struct wlr_vk_render_format_setup *render_setup;
+ 
+-		VkImage blend_image;
++		struct wlr_vk_blend_image *blend;
+ 		VkImageView blend_image_view;
+-		VkDeviceMemory blend_memory;
+ 		VkDescriptorSet blend_descriptor_set;
+ 		struct wlr_vk_descriptor_pool *blend_attachment_pool;
+ 		bool blend_transitioned;
+@@ -423,6 +433,7 @@
+ 	struct wlr_vk_render_format_setup *render_setup;
+ 	struct wlr_vk_command_buffer *command_buffer;
+ 	struct rect_union updated_region;
++	const pixman_region32_t *scene_damage;
+ 	VkPipeline bound_pipeline;
+ 	float projection[9];
+ 	bool failed;
+--- a/include/render/wlr_renderer.h
++++ b/include/render/wlr_renderer.h
+@@ -14,4 +14,10 @@
+ const struct wlr_drm_format_set *wlr_renderer_get_render_formats(
+ 	struct wlr_renderer *renderer);
+ 
++// Private Vulkan path: the scene repaints every pixel of damage. The region
++// is populated after begin and remains live through submission.
++struct wlr_render_pass *vulkan_begin_scene_pass(struct wlr_renderer *renderer,
++		struct wlr_buffer *buffer, const struct wlr_buffer_pass_options *options,
++		struct wl_signal *scene_destroy, const pixman_region32_t *damage);
++
+ #endif
+--- a/include/wlr/types/wlr_scene.h
++++ b/include/wlr/types/wlr_scene.h
+@@ -251,6 +251,8 @@
+ 		bool prev_scanout;
+ 
+ 		bool gamma_lut_changed;
++		bool shared_blend;
++		bool retry_pending;
+ 		struct wlr_gamma_control_v1 *gamma_lut;
+ 		struct wlr_color_transform *gamma_lut_color_transform;
+ 
+--- a/render/vulkan/pass.c
++++ b/render/vulkan/pass.c
+@@ -42,7 +42,9 @@
+ 		const pixman_region32_t *in, pixman_region32_t *out) {
+ 	if (in != NULL) {
+ 		pixman_region32_init(out);
+-		pixman_region32_copy(out, in);
++		if (!pixman_region32_copy(out, in)) {
++			pass->failed = true;
++		}
+ 	} else {
+ 		struct wlr_buffer *buffer = pass->render_buffer->wlr_buffer;
+ 		pixman_region32_init_rect(out, 0, 0, buffer->width, buffer->height);
+@@ -327,7 +329,10 @@
+ 			VK_PIPELINE_BIND_POINT_GRAPHICS, renderer->output_pipe_layout,
+ 			0, ds_len, ds, 0, NULL);
+ 
+-		const pixman_region32_t *clip = rect_union_evaluate(&pass->updated_region);
++		// A bounding-box fallback could sample unpainted gaps. Borrow the
++		// scene's exact buffer-space damage instead of rebuilding its union.
++		const pixman_region32_t *clip = pass->scene_damage ? pass->scene_damage :
++			rect_union_evaluate(&pass->updated_region);
+ 		int clip_rects_len;
+ 		const pixman_box32_t *clip_rects = pixman_region32_rectangles(
+ 			clip, &clip_rects_len);
+@@ -463,7 +468,7 @@
+ 		// color attachment to read only, so on each frame, before
+ 		// the render pass starts, we change it back
+ 		VkImageLayout blend_src_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+-		if (!render_buffer->two_pass.blend_transitioned) {
++		if (pass->scene_damage || !render_buffer->two_pass.blend_transitioned) {
+ 			blend_src_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+ 			render_buffer->two_pass.blend_transitioned = true;
+ 		}
+@@ -472,18 +477,22 @@
+ 			.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+ 			.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+ 			.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+-			.image = render_buffer->two_pass.blend_image,
++			.image = render_buffer->two_pass.blend->image,
+ 			.oldLayout = blend_src_layout,
+ 			.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+-			.srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+-			.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
++			.srcAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT |
++				VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
++			.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
++				VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+ 			.subresourceRange = {
+ 				.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+ 				.layerCount = 1,
+ 				.levelCount = 1,
+ 			},
+ 		};
+-		vkCmdPipelineBarrier(stage_cb->vk, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++		// Discarding contents doesn't remove the previous frame's hazards.
++		vkCmdPipelineBarrier(stage_cb->vk, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
++			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+ 			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+ 			0, 0, NULL, 0, NULL, 1, &blend_acq_barrier);
+ 	}
+@@ -648,6 +657,7 @@
+ 		wlr_log(WLR_ERROR, "Failed to sync render buffer");
+ 	}
+ 
++	render_buffer->recording_passes--;
+ 	render_pass_destroy(pass);
+ 	wlr_buffer_unlock(render_buffer->wlr_buffer);
+ 	return true;
+@@ -656,6 +666,7 @@
+ 	free(render_wait);
+ 	vulkan_reset_command_buffer(stage_cb);
+ 	vulkan_reset_command_buffer(render_cb);
++	render_buffer->recording_passes--;
+ 	wlr_buffer_unlock(render_buffer->wlr_buffer);
+ 	render_pass_destroy(pass);
+ 
+@@ -668,7 +679,7 @@
+ 
+ static void render_pass_mark_box_updated(struct wlr_vk_render_pass *pass,
+ 		const struct wlr_box *box) {
+-	if (!pass->two_pass) {
++	if (!pass->two_pass || pass->scene_damage) {
+ 		return;
+ 	}
+ 
+@@ -1332,7 +1343,8 @@
+ 	VkRenderPassBeginInfo rp_info = {
+ 		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+ 		.renderArea = rect,
+-		.clearValueCount = 0,
++		.clearValueCount = render_setup->scratch ? 1 : 0,
++		.pClearValues = &(VkClearValue){ .color.float32 = { 0, 0, 0, 1 } },
+ 		.renderPass = render_setup->render_pass,
+ 		.framebuffer = buffer_out->framebuffer,
+ 	};
+--- a/render/vulkan/renderer.c
++++ b/render/vulkan/renderer.c
+@@ -22,6 +22,7 @@
+ #include "render/dmabuf.h"
+ #include "render/pixel_format.h"
+ #include "render/vulkan.h"
++#include "render/wlr_renderer.h"
+ #include "render/vulkan/shaders/common.vert.h"
+ #include "render/vulkan/shaders/texture.frag.h"
+ #include "render/vulkan/shaders/quad.frag.h"
+@@ -58,7 +59,7 @@
+ 
+ static struct wlr_vk_render_format_setup *find_or_create_render_setup(
+ 		struct wlr_vk_renderer *renderer, const struct wlr_vk_format *format,
+-		bool has_blending_buffer, bool srgb);
++		bool has_blending_buffer, bool srgb, bool scratch);
+ 
+ static struct wlr_vk_descriptor_pool *alloc_ds(
+ 		struct wlr_vk_renderer *renderer, VkDescriptorSet *ds,
+@@ -614,6 +615,9 @@
+ 
+ static void destroy_render_buffer(struct wlr_vk_render_buffer *buffer) {
+ 	wl_list_remove(&buffer->link);
++	if (buffer->scene_destroy) {
++		wl_list_remove(&buffer->scene_destroy_listener.link);
++	}
+ 	wlr_addon_finish(&buffer->addon);
+ 
+ 	VkDevice dev = buffer->renderer->dev->dev;
+@@ -629,9 +633,13 @@
+ 	finish_render_buffer_out(&buffer->srgb.out, dev);
+ 
+ 	finish_render_buffer_out(&buffer->two_pass.out, dev);
+-	vkDestroyImage(dev, buffer->two_pass.blend_image, NULL);
+-	vkFreeMemory(dev, buffer->two_pass.blend_memory, NULL);
+ 	vkDestroyImageView(dev, buffer->two_pass.blend_image_view, NULL);
++	struct wlr_vk_blend_image *blend = buffer->two_pass.blend;
++	if (blend && --blend->refs == 0) {
++		vkDestroyImage(dev, blend->image, NULL);
++		vkFreeMemory(dev, blend->memory, NULL);
++		free(blend);
++	}
+ 	if (buffer->two_pass.blend_attachment_pool) {
+ 		vulkan_free_ds(buffer->renderer, buffer->two_pass.blend_attachment_pool,
+ 			buffer->two_pass.blend_descriptor_set);
+@@ -655,46 +663,34 @@
+ 	.destroy = handle_render_buffer_destroy,
+ };
+ 
+-bool vulkan_setup_two_pass_framebuffer(struct wlr_vk_render_buffer *buffer,
++static bool acquire_blend_image(struct wlr_vk_render_buffer *buffer,
+ 		const struct wlr_dmabuf_attributes *dmabuf) {
+ 	struct wlr_vk_renderer *renderer = buffer->renderer;
+-	VkResult res;
+-	VkDevice dev = renderer->dev->dev;
+-
+-	const struct wlr_vk_format_props *fmt = vulkan_format_props_from_drm(
+-		renderer->dev, dmabuf->format);
+-	assert(fmt);
+-
+-	VkImageViewCreateInfo view_info = {
+-		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+-		.image = buffer->image,
+-		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+-		.format = fmt->format.vk,
+-		.components.r = VK_COMPONENT_SWIZZLE_IDENTITY,
+-		.components.g = VK_COMPONENT_SWIZZLE_IDENTITY,
+-		.components.b = VK_COMPONENT_SWIZZLE_IDENTITY,
+-		.components.a = VK_COMPONENT_SWIZZLE_IDENTITY,
+-		.subresourceRange = (VkImageSubresourceRange) {
+-			.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+-			.baseMipLevel = 0,
+-			.levelCount = 1,
+-			.baseArrayLayer = 0,
+-			.layerCount = 1,
+-		},
+-	};
+-
+-	res = vkCreateImageView(dev, &view_info, NULL, &buffer->two_pass.out.image_view);
+-	if (res != VK_SUCCESS) {
+-		wlr_vk_error("vkCreateImageView failed", res);
+-		goto error;
++	if (buffer->scene_destroy) {
++		// Only scene passes replace all damaged pixels. Never share with a
++		// capture target, a generic pass, or another same-size output.
++		struct wlr_vk_render_buffer *peer;
++		wl_list_for_each(peer, &renderer->render_buffers, link) {
++			if (peer->scene_destroy == buffer->scene_destroy &&
++					peer->wlr_buffer->width == dmabuf->width &&
++					peer->wlr_buffer->height == dmabuf->height &&
++					peer->two_pass.out.framebuffer) {
++				buffer->two_pass.blend = peer->two_pass.blend;
++				buffer->two_pass.blend->refs++;
++				return true;
++			}
++		}
+ 	}
+ 
+-	buffer->two_pass.render_setup = find_or_create_render_setup(
+-		renderer, &fmt->format, true, false);
+-	if (!buffer->two_pass.render_setup) {
+-		goto error;
++	struct wlr_vk_blend_image *blend = calloc(1, sizeof(*blend));
++	if (!blend) {
++		return false;
+ 	}
+-
++	// The render buffer owns this reference even on partial setup failure.
++	buffer->two_pass.blend = blend;
++	blend->refs = 1;
++	VkDevice dev = renderer->dev->dev;
++	VkResult res;
+ 	// Set up an extra 16F buffer on which to do linear blending,
+ 	// and afterwards to render onto the target
+ 	VkImageCreateInfo img_info = {
+@@ -711,20 +707,20 @@
+ 		.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
+ 	};
+ 
+-	res = vkCreateImage(dev, &img_info, NULL, &buffer->two_pass.blend_image);
++	res = vkCreateImage(dev, &img_info, NULL, &blend->image);
+ 	if (res != VK_SUCCESS) {
+ 		wlr_vk_error("vkCreateImage failed", res);
+-		goto error;
++		return false;
+ 	}
+ 
+ 	VkMemoryRequirements mem_reqs;
+-	vkGetImageMemoryRequirements(dev, buffer->two_pass.blend_image, &mem_reqs);
++	vkGetImageMemoryRequirements(dev, blend->image, &mem_reqs);
+ 
+ 	int mem_type_index = vulkan_find_mem_type(renderer->dev,
+ 		VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem_reqs.memoryTypeBits);
+ 	if (mem_type_index == -1) {
+ 		wlr_log(WLR_ERROR, "failed to find suitable vulkan memory type");
+-		goto error;
++		return false;
+ 	}
+ 
+ 	VkMemoryAllocateInfo mem_info = {
+@@ -733,23 +729,70 @@
+ 		.memoryTypeIndex = mem_type_index,
+ 	};
+ 
+-	res = vkAllocateMemory(dev, &mem_info, NULL, &buffer->two_pass.blend_memory);
++	res = vkAllocateMemory(dev, &mem_info, NULL, &blend->memory);
+ 	if (res != VK_SUCCESS) {
+ 		wlr_vk_error("vkAllocatorMemory failed", res);
+-		goto error;
++		return false;
+ 	}
+ 
+-	res = vkBindImageMemory(dev, buffer->two_pass.blend_image, buffer->two_pass.blend_memory, 0);
++	res = vkBindImageMemory(dev, blend->image, blend->memory, 0);
+ 	if (res != VK_SUCCESS) {
+ 		wlr_vk_error("vkBindMemory failed", res);
++		return false;
++	}
++
++	return true;
++}
++
++bool vulkan_setup_two_pass_framebuffer(struct wlr_vk_render_buffer *buffer,
++		const struct wlr_dmabuf_attributes *dmabuf) {
++	struct wlr_vk_renderer *renderer = buffer->renderer;
++	VkResult res;
++	VkDevice dev = renderer->dev->dev;
++
++	const struct wlr_vk_format_props *fmt = vulkan_format_props_from_drm(
++		renderer->dev, dmabuf->format);
++	assert(fmt);
++
++	VkImageViewCreateInfo view_info = {
++		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
++		.image = buffer->image,
++		.viewType = VK_IMAGE_VIEW_TYPE_2D,
++		.format = fmt->format.vk,
++		.components.r = VK_COMPONENT_SWIZZLE_IDENTITY,
++		.components.g = VK_COMPONENT_SWIZZLE_IDENTITY,
++		.components.b = VK_COMPONENT_SWIZZLE_IDENTITY,
++		.components.a = VK_COMPONENT_SWIZZLE_IDENTITY,
++		.subresourceRange = (VkImageSubresourceRange) {
++			.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++			.baseMipLevel = 0,
++			.levelCount = 1,
++			.baseArrayLayer = 0,
++			.layerCount = 1,
++		},
++	};
++
++	res = vkCreateImageView(dev, &view_info, NULL, &buffer->two_pass.out.image_view);
++	if (res != VK_SUCCESS) {
++		wlr_vk_error("vkCreateImageView failed", res);
++		goto error;
++	}
++
++	buffer->two_pass.render_setup = find_or_create_render_setup(
++		renderer, &fmt->format, true, false, buffer->scene_destroy != NULL);
++	if (!buffer->two_pass.render_setup) {
++		goto error;
++	}
++
++	if (!acquire_blend_image(buffer, dmabuf)) {
+ 		goto error;
+ 	}
+ 
+ 	VkImageViewCreateInfo blend_view_info = {
+ 		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+-		.image = buffer->two_pass.blend_image,
++		.image = buffer->two_pass.blend->image,
+ 		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+-		.format = img_info.format,
++		.format = VK_FORMAT_R16G16B16A16_SFLOAT,
+ 		.components.r = VK_COMPONENT_SWIZZLE_IDENTITY,
+ 		.components.g = VK_COMPONENT_SWIZZLE_IDENTITY,
+ 		.components.b = VK_COMPONENT_SWIZZLE_IDENTITY,
+@@ -862,7 +905,7 @@
+ 	}
+ 
+ 	struct wlr_vk_render_format_setup *render_setup =
+-		find_or_create_render_setup(renderer, &fmt->format, false, srgb);
++		find_or_create_render_setup(renderer, &fmt->format, false, srgb, false);
+ 	if (!render_setup) {
+ 		goto error;
+ 	}
+@@ -898,8 +941,16 @@
+ 	return false;
+ }
+ 
++static void handle_scene_destroy(struct wl_listener *listener, void *data) {
++	struct wlr_vk_render_buffer *buffer =
++		wl_container_of(listener, buffer, scene_destroy_listener);
++	wl_list_remove(&listener->link);
++	buffer->scene_destroy = NULL;
++}
++
+ static struct wlr_vk_render_buffer *create_render_buffer(
+-		struct wlr_vk_renderer *renderer, struct wlr_buffer *wlr_buffer) {
++		struct wlr_vk_renderer *renderer, struct wlr_buffer *wlr_buffer,
++		struct wl_signal *scene_destroy) {
+ 	struct wlr_vk_render_buffer *buffer = calloc(1, sizeof(*buffer));
+ 	if (buffer == NULL) {
+ 		wlr_log_errno(WLR_ERROR, "Allocation failed");
+@@ -907,6 +958,11 @@
+ 	}
+ 	buffer->wlr_buffer = wlr_buffer;
+ 	buffer->renderer = renderer;
++	if (scene_destroy) {
++		buffer->scene_destroy = scene_destroy;
++		buffer->scene_destroy_listener.notify = handle_scene_destroy;
++		wl_signal_add(scene_destroy, &buffer->scene_destroy_listener);
++	}
+ 	wlr_addon_init(&buffer->addon, &wlr_buffer->addons, renderer,
+ 		&render_buffer_addon_impl);
+ 	wl_list_insert(&renderer->render_buffers, &buffer->link);
+@@ -1465,24 +1521,49 @@
+ 	return renderer->dev->drm_fd;
+ }
+ 
+-static struct wlr_render_pass *vulkan_begin_buffer_pass(struct wlr_renderer *wlr_renderer,
+-		struct wlr_buffer *buffer, const struct wlr_buffer_pass_options *options) {
++static struct wlr_render_pass *begin_buffer_pass(struct wlr_renderer *wlr_renderer,
++		struct wlr_buffer *buffer, const struct wlr_buffer_pass_options *options,
++		struct wl_signal *scene_destroy, const pixman_region32_t *damage) {
+ 	struct wlr_vk_renderer *renderer = vulkan_get_renderer(wlr_renderer);
+-
+-	struct wlr_vk_render_buffer *render_buffer = get_render_buffer(renderer, buffer);
+-	if (!render_buffer) {
+-		render_buffer = create_render_buffer(renderer, buffer);
+-		if (!render_buffer) {
++	struct wlr_vk_render_buffer *rb = get_render_buffer(renderer, buffer);
++	if (rb && (rb->scene_destroy != scene_destroy ||
++			(!scene_destroy && rb->scene_destroy_listener.notify))) {
++		// A swapchain buffer can outlive its scene or change purpose.
++		// Queue idle only covers submitted work, not passes still recording.
++		if (rb->recording_passes) {
++			return NULL;
++		}
++		destroy_render_buffer(rb);
++		rb = NULL;
++	}
++	if (!rb) {
++		rb = create_render_buffer(renderer, buffer, scene_destroy);
++		if (!rb) {
+ 			return NULL;
+ 		}
+ 	}
+ 
+-	struct wlr_vk_render_pass *render_pass = vulkan_begin_render_pass(
+-		renderer, render_buffer, options);
+-	if (render_pass == NULL) {
++	struct wlr_vk_render_pass *pass = vulkan_begin_render_pass(renderer, rb, options);
++	if (!pass) {
++		if (!rb->recording_passes && rb->two_pass.out.image_view && !rb->two_pass.out.framebuffer) {
++			destroy_render_buffer(rb);
++		}
+ 		return NULL;
+ 	}
+-	return &render_pass->base;
++	rb->recording_passes++;
++	pass->scene_damage = damage;
++	return &pass->base;
++}
++
++struct wlr_render_pass *vulkan_begin_scene_pass(struct wlr_renderer *renderer,
++		struct wlr_buffer *buffer, const struct wlr_buffer_pass_options *options,
++		struct wl_signal *scene_destroy, const pixman_region32_t *damage) {
++	return begin_buffer_pass(renderer, buffer, options, scene_destroy, damage);
++}
++
++static struct wlr_render_pass *vulkan_begin_buffer_pass(struct wlr_renderer *renderer,
++		struct wlr_buffer *buffer, const struct wlr_buffer_pass_options *options) {
++	return begin_buffer_pass(renderer, buffer, options, NULL, NULL);
+ }
+ 
+ static const struct wlr_renderer_impl renderer_impl = {
+@@ -2249,12 +2330,12 @@
+ 
+ static struct wlr_vk_render_format_setup *find_or_create_render_setup(
+ 		struct wlr_vk_renderer *renderer, const struct wlr_vk_format *format,
+-		bool use_blending_buffer, bool srgb) {
++		bool use_blending_buffer, bool srgb, bool scratch) {
+ 	struct wlr_vk_render_format_setup *setup;
+ 	wl_list_for_each(setup, &renderer->render_format_setups, link) {
+ 		if (setup->render_format == format &&
+ 				setup->use_blending_buffer == use_blending_buffer &&
+-				setup->use_srgb == srgb) {
++				setup->scratch == scratch && setup->use_srgb == srgb) {
+ 			return setup;
+ 		}
+ 	}
+@@ -2268,6 +2349,7 @@
+ 	setup->render_format = format;
+ 	setup->use_blending_buffer = use_blending_buffer;
+ 	setup->use_srgb = srgb;
++	setup->scratch = scratch;
+ 	setup->renderer = renderer;
+ 	wl_list_init(&setup->pipelines);
+ 
+@@ -2279,8 +2361,8 @@
+ 			{
+ 				.format = VK_FORMAT_R16G16B16A16_SFLOAT,
+ 				.samples = VK_SAMPLE_COUNT_1_BIT,
+-				.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+-				.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
++				.loadOp = scratch ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
++				.storeOp = scratch ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE,
+ 				.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+ 				.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+ 				.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+@@ -2350,8 +2432,11 @@
+ 				.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+ 				.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+ 				.dstSubpass = 1,
+-				.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+-				.dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
++				// Even a DONT_CARE store can write after the layout transition.
++				.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
++					VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
++				.dstAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT |
++					VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+ 				.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+ 			},
+ 			{
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -16,6 +16,7 @@
+ #include <wlr/util/region.h>
+ #include <wlr/util/transform.h>
+ #include "render/color.h"
++#include "render/wlr_renderer.h"
+ #include "types/wlr_output.h"
+ #include "types/wlr_scene.h"
+ #include "util/array.h"
+@@ -24,6 +25,10 @@
+ 
+ #include <wlr/config.h>
+ 
++#if WLR_HAS_VULKAN_RENDERER
++#include <wlr/render/vulkan.h>
++#endif
++
+ #if WLR_HAS_XWAYLAND
+ #include <wlr/xwayland/xwayland.h>
+ #endif
+@@ -1772,6 +1777,7 @@
+ 
+ 	scene_output->output = output;
+ 	scene_output->scene = scene;
++	scene_output->shared_blend = env_parse_bool("WLR_VK_SHARED_BLEND");
+ 	wlr_addon_init(&scene_output->addon, &output->addons, scene, &output_addon_impl);
+ 
+ 	wlr_damage_ring_init(&scene_output->damage_ring);
+@@ -2522,16 +2528,24 @@
+ 	}
+ 
+ 	scene_output->in_point++;
+-	struct wlr_render_pass *render_pass = wlr_renderer_begin_buffer_pass(output->renderer, buffer,
+-			&(struct wlr_buffer_pass_options){
++	struct wlr_buffer_pass_options pass_options = {
+ 		.timer = timer ? timer->render_timer : NULL,
+ 		.color_transform = scene_output->combined_color_transform,
+ 		.signal_timeline = scene_output->in_timeline,
+ 		.signal_point = scene_output->in_point,
+-	});
++	};
++	struct wlr_render_pass *render_pass;
++#if WLR_HAS_VULKAN_RENDERER
++	if (scene_output->shared_blend && wlr_renderer_is_vk(output->renderer)) {
++		render_pass = vulkan_begin_scene_pass(output->renderer, buffer, &pass_options,
++			&scene_output->events.destroy, &render_data.damage);
++	} else
++#endif
++	{
++		render_pass = wlr_renderer_begin_buffer_pass(output->renderer, buffer, &pass_options);
++	}
+ 	if (render_pass == NULL) {
+-		wlr_buffer_unlock(buffer);
+-		return false;
++		goto render_failed;
+ 	}
+ 
+ 	render_data.render_pass = render_pass;
+@@ -2622,16 +2636,13 @@
+ 	}
+ 
+ 	wlr_output_add_software_cursors_to_render_pass(output, render_pass, &render_data.damage);
++	bool submitted = wlr_render_pass_submit(render_pass);
+ 	pixman_region32_fini(&render_data.damage);
+ 
+-	if (!wlr_render_pass_submit(render_pass)) {
+-		wlr_buffer_unlock(buffer);
+-
+-		// if we failed to render the buffer, it will have undefined contents
+-		// Trash the damage ring
+-		wlr_damage_ring_add_whole(&scene_output->damage_ring);
+-		return false;
++	if (!submitted) {
++		goto render_failed;
+ 	}
++	scene_output->retry_pending = false;
+ 
+ 	wlr_output_state_set_buffer(state, buffer);
+ 	wlr_buffer_unlock(buffer);
+@@ -2649,6 +2660,17 @@
+ 	}
+ 
+ 	return true;
++
++render_failed:
++	wlr_buffer_unlock(buffer);
++	wlr_damage_ring_add_whole(&scene_output->damage_ring);
++	// Invalidation alone doesn't wake a static desktop. Retry only once
++	// until a successful submission, to avoid spinning under memory pressure.
++	if (scene_output->shared_blend && !scene_output->retry_pending) {
++		scene_output->retry_pending = true;
++		wlr_output_schedule_frame(output);
++	}
++	return false;
+ }
+ 
+ int64_t wlr_scene_timer_get_duration_ns(struct wlr_scene_timer *timer) {

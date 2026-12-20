@@ -29,7 +29,7 @@ processes. These are allocation sizes, not a prediction of MemAvailable.
 Use /proc/PID/smaps_rollup for CPU memory and /proc/PID/fdinfo for per-client
 GPU counters, deduplicating by drm-client-id.
 
-## Why stock wlroots is sufficient for fullscreen Sekiro
+## Why the staging-buffer patch was removed
 
 The experimental staging-buffer patch prevented small swaybar updates
 from keeping a large upload buffer alive in a headless desktop test.
@@ -45,3 +45,233 @@ with a third output buffer, another FP16 image and a 31.6 MiB readback
 allocation (~128 MiB total). All three remained after exiting the game.
 Check swapchain slot retention and Vulkan read_pixels_cache in wlroots
 before attributing that memory to the game.
+
+## Shared FP16 intermediate (opt-in, not deployed)
+
+On BC250, sharing a Vulkan blend image reduced two 67,141,632-byte
+allocations to one (**64.0 MiB saved**). Both XR30 output buffers stayed
+allocated. The same reduction was measured in fullscreen Sekiro under
+headless Sway. Direct scanout would bypass this rendering work.
+
+[wlroots-shared-blend.patch](sources/wlroots-shared-blend/wlroots-shared-blend.patch) targets
+wlroots 0.20.3. Apply with `patch -p1 --fuzz=0` from its source directory.
+Enable with `WLR_RENDERER=vulkan WLR_VK_SHARED_BLEND=1` in Sway's environment
+at startup. Unset the second variable to disable sharing. This is a local
+wlroots patch, **not** a stock Sway option. The normal BC250 deploy does
+not install it. Do not replace the live system library for testing.
+
+- FP16 images are reference-counted per renderer, scene output and extent.
+  The existing framebuffer teardown waits for queued work; no new
+  per-frame queue idle is needed. A destroy listener invalidates the
+  scene identity, and buffers that change purpose rebuild their attachments.
+- Only scene passes discard and clear the intermediate to opaque black.
+  Generic passes retain their private images and LOAD/STORE semantics.
+  The XR30 output still preserves undamaged pixels. ICC/PQ shaders are unchanged.
+- The output subpass borrows the scene's exact buffer-space damage through
+  submission instead of allocating a redundant rectangle union. A failed
+  clip copy fails the pass. On begin/submit failure, invalidate the damage
+  ring and schedule at most one retry until a submission succeeds.
+
+### Building on CachyOS
+
+Copy the entire [package directory](sources/wlroots-shared-blend/) to
+BC250. From that directory, run `makepkg -s` as a regular user with
+base-devel installed. The [PKGBUILD](sources/wlroots-shared-blend/PKGBUILD)
+includes Arch's libinput 1.33 compatibility patch and the shared blend
+patch, **not** the headless benchmark changes.
+
+To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-1-x86_64.pkg.tar.zst`
+and accept replacing wlroots0.20. Keep the packaged Sway binary for its
+GPU priority. Set the two environment variables above **before** starting
+a new Sway session; a config reload won't replace the library.
+To revert, run `sudo pacman -S wlroots0.20` and restart Sway. This local
+package needs manual updates when upstream wlroots or its dependencies change.
+
+### Physical display: VRR and Sekiro gameplay
+
+Tested both renderers on a separate VT with the Dell on DP-1, 4K60,
+10-bit ICC SDR, adaptive sync on and tearing off. No headless patch.
+Used a disposable reflink copy of the Wine prefix, restored the same save
+before each run and verified the original save's SHA-256 afterward.
+Each run replayed ~20 s of forward/backward movement at the idol near the
+tunnel, not combat. Native 4K changed both the game's resolution and
+Gamescope's input size. The normal launcher uses 1440p with FSR.
+
+**These first runs used a copied Sway without CAP_SYS_NICE.** This
+changes Vulkan queue priority. See the controlled native 4K retest below
+before interpreting the low flip rates as a limitation of the patch.
+
+| Input | Renderer | GPU busy | 4K buffers/s | DRM flips/s | Median / p95 flip ms |
+|---|---|---:|---:|---:|---:|
+| 1440p FSR | Stock | 78.7% | 59.40 | 58.94 | 16.67 / 16.67 |
+| 1440p FSR | Shared | 79.0% | 59.50 | 59.35 | 16.67 / 16.67 |
+| Native 4K | Stock | 100.0% | 45.27 | 18.58 | 50.00 / 66.67 |
+| Native 4K | Shared | 99.9% | 45.45 | 18.28 | 50.00 / 66.67 |
+
+Both builds logged monotonic times for large Wayland surface buffer
+commits in surface_commit_state and kernel timestamps/sequence numbers in
+handle_page_flip. GPU busy was sampled every 100 ms. Buffer submissions
+aren't necessarily unique game frames or completed flips. At 1440p, 13
+stock and 9 shared flip intervals were ~37.5 ms. At native 4K, Gamescope
+continued submitting far faster than the output flipped on both builds.
+One run per combination cannot resolve small differences.
+
+**VRR control:** The driver reports a 48–120 Hz range; at 60 Hz the
+usable window is about 16.67–20.83 ms. Verified VRR_ENABLED on/off on
+the active CRTC. With the patched compositor, a paced fullscreen Wayland
+client changed a small region of a 4K buffer over 300 submissions per
+pattern. Excluding startup and shutdown, DRM flip intervals were:
+
+| Submitted interval | VRR on | VRR off |
+|---|---|---|
+| 18.519 ms (54 Hz) | 18.518 ms median | 16.67 / 33.33 ms |
+| Repeating 17.5, 20.2, 17.9, 19.4 ms | 17.25–20.32 ms, no skipped refresh | 16.67 / 33.33 ms |
+| 23 ms (~43.5 Hz) | 16.67 / 33.33 ms | 16.67 / 33.33 ms |
+
+VRR followed uneven arrivals inside its window. Below 48 Hz, this
+60 Hz mode cannot double 43.5 Hz to 87 Hz. The controlled 23 ms test
+did **not** reproduce the 50–67 ms native-game stalls: falling below
+the VRR floor alone does not explain that result. Sharing waits on GPU
+dependencies, not a 16.67 ms timer, so late frames do not authorize
+early reuse of FP16. Physical HDR switching and hotplug remain untested.
+
+### Native 4K retest: compositor GPU starvation
+
+The copied Sway logged “Failed to obtain a high-priority device queue”
+and fell back to normal priority. BC250's installed `/usr/bin/sway` has
+`cap_sys_nice=ep`. With it, wlroots successfully created a Vulkan queue
+with `VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT`. The sharing patch doesn't
+change device creation.
+
+Repeated the physical gameplay test using the installed Sway on an
+isolated VT. A transient systemd unit mounted each instrumented library
+read-only over `/usr/lib/libwlroots-0.20.so` **only inside that unit**.
+Verified the mapped inode and effective capability. Logged the selected
+priority after successful device creation. For the normal-priority
+control, skipped the global priority request in render/vulkan/vulkan.c,
+keeping Sway's CPU scheduling permissions and the shared image unchanged.
+
+| Renderer | Vulkan queue | GPU busy | Buffers/s | Flips/s | Submit → fence ms, median / p95 | Flip interval ms, median / p95 |
+|---|---|---:|---:|---:|---:|---:|
+| Shared | High | 99.8% | 44.62 | 44.67 | 10.12 / 15.59 | 16.67 / 33.33 |
+| Shared | Normal | 99.8% | 45.02 | 18.07 | 47.69 / 57.36 | 50.00 / 66.67 |
+| Stock | High | 99.6% | 44.28 | 44.23 | 10.18 / 16.03 | 16.67 / 33.33 |
+| Shared repeat | High | 99.8% | 44.47 | 44.52 | 10.30 / 15.70 | 16.67 / 33.33 |
+
+Timestamped immediately before vkQueueSubmit2KHR with CLOCK_MONOTONIC.
+Duplicated the exported render sync file and read its kernel fence
+timestamp via SYNC_IOC_FILE_INFO on the next submission, without a CPU
+wait. This measures time to completion **including queueing**, not shader
+execution time. At normal priority 98% of submissions took longer than
+16.67 ms to signal, versus 2.7% in the first shared high-priority run.
+Most of the delay was before the render fence, not waiting for scanout.
+Sway's drm-engine-gfx counter advanced by about 0.50 ms per submission
+at normal priority and 0.49 ms in the high-priority repeat (10 s and
+16 s subsamples respectively). The large change in completion latency
+without a comparable change in engine time points to GPU scheduling.
+
+Keep the packaged Sway's queue priority when testing or deploying
+wlroots. No extra priority for Gamescope or the game is needed. The
+64 MiB saving survives at high priority. Native 4K still runs below the
+display's 48 Hz VRR floor on average; 1440p FSR remains preferable for
+steady 60 Hz. Similar flip and submission rates don't prove every
+game frame was displayed.
+
+### Headless Sekiro benchmark on BC250
+
+Four fullscreen title-screen runs with the same sekiro.sh, Gamescope FSR,
+MangoApp, preemptive upscaling off and 4K ICC output. No save loaded.
+Each run measured seconds 40–85 from the first headless output commit
+(2,699 intervals), with validation disabled. Run 2 preceded the final
+recording-lifetime guard and error-path cleanup; run 3 used the final patch.
+
+| Run | FP16 MiB | Commits/s | Median ms | p95 ms | p99 ms | Worst ms |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 stock | 128.1 | 60.00 | 16.642 | 17.226 | 17.663 | 18.234 |
+| 2 shared | 64.0 | 60.00 | 16.646 | 17.252 | 17.658 | 19.087 |
+| 3 shared | 64.0 | 60.00 | 16.667 | 16.908 | 17.265 | 17.755 |
+| 4 stock | 128.1 | 60.00 | 16.657 | 17.292 | 17.707 | 18.400 |
+
+Runs 3 and 4 also sampled Sway's drm-engine-gfx counters by client ID.
+Graphics engine time per commit was approximately 2.16 ms in both.
+There was no clear regression here, but these intervals measure compositor
+submissions, not unique game frames or input latency. The 60 Hz cap and
+light title-screen load can hide costs. See the physical tests above.
+
+### Reproducing the headless test
+
+For benchmarking only, apply
+[wlroots-headless-benchmark.patch](sources/wlroots-headless-benchmark.patch)
+to **both** source trees. It holds the previous frame to force swapchain
+rotation, logs monotonic output commit timestamps and advertises simulated
+BT.2020/PQ. Apply the sharing patch only to the candidate. Never ship
+the benchmark changes. Build each tree with:
+
+```sh
+meson setup build -Dexamples=false -Dbuildtype=release -Dwerror=false
+ninja -C build
+cp /usr/bin/sway build/test-sway
+LD_LIBRARY_PATH="$PWD/build" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
+  WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128 WLR_RENDERER=vulkan \
+  WLR_VK_SHARED_BLEND=1 build/test-sway -c "$PWD/test.conf" 2>commits.log
+```
+
+Use a private working directory. The copied binary avoids the system
+binary's file capabilities, which prevent LD_LIBRARY_PATH overrides.
+This is suitable for allocation checks, not saturated GPU benchmarks.
+Verify the mapped library in /proc/PID/maps. For test.conf use:
+
+```sway
+xwayland disable
+output * mode 3840x2160@60Hz
+output * render_bit_depth 10
+output * color_profile icc /home/ilma4/.local/share/color/icc/Dell_U2725QE_DisplayP3_v2.icm
+```
+
+Point WAYLAND_DISPLAY and SWAYSOCK at the **test** session and clear DISPLAY
+when launching sekiro.sh. Check the game window is on HEADLESS-1. Compare
+COMMIT intervals before screenshots; take captures only after sampling.
+For the separate simulated HDR check replace the ICC line with
+`output * hdr on`. Sway rejected HDR with an active ICC profile.
+
+### Final patch checks
+
+- Khronos synchronization validation reported no hazards in the patched
+  ICC and simulated HDR runs. Eight PPM hashes per mode matched stock:
+  six disjoint moves of a translucent foot window and a round trip from
+  4K to 1080p and back. The ICC comparison also passed without the
+  benchmark backend patch. Captures don't check all 10 bits or HDR signaling.
+- With sharing off, two FP16 allocations remained on one rotating output.
+  With sharing on, two equal-size outputs retained one allocation each.
+- A one-shot injected submit failure on the final move recovered with
+  the stock capture hash. A persistent failure produced two attempts
+  (initial plus one retry), then waited for external damage.
+
+### Why the first prototype needed changes
+
+Ran Khronos validation 1.4.370 with VK_LAYER_VALIDATE_SYNC=1, including
+grim captures and a 4K → 1080p → 4K mode change. The stock renderer
+reported read-after-write on FP16 load and write-after-write on store.
+The first sharing prototype still reported the latter: DONT_CARE is
+not a guarantee that the store performs no write. Adding
+COLOR_ATTACHMENT_OUTPUT / COLOR_ATTACHMENT_WRITE to the destination
+of the subpass 0 → 1 dependency alongside FRAGMENT_SHADER /
+INPUT_ATTACHMENT_READ eliminated the reported hazards. Captures matched
+stock in both ICC and simulated HDR tests. This is not proof of correct
+synchronization under all workloads.
+
+Forced the rectangle-union bounding-box fallback while moving a translucent
+window between disjoint positions. With normal discard on this driver the
+capture still matched. With a diagnostic magenta clear of FP16 before each
+pass, **890,600 pixels differed** from stock with the fallback, zero without.
+This demonstrates reads outside the repainted region, not spontaneous
+corruption on BC250. Avoid sharing across outputs or capture targets:
+stale pixels could come from unrelated content.
+
+Injected one rectangle allocation failure on the last move. Rejecting
+the pass marked the whole output damaged but did not schedule a repaint:
+grim waited about 25 seconds until another move was sent. Explicitly
+scheduling a frame after invalidation recovered without further input
+and matched stock in both modes. Bound retries to avoid a busy loop on
+persistent failure. Prefer reusing exact scene damage over allocating
+a second region that can fail.
