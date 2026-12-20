@@ -1,0 +1,10 @@
+[Unit]
+Description=Return unused udevd heap pages after boot
+Requisite=systemd-udevd.service
+After=systemd-udevd.service systemd-udev-trigger.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/udevadm settle --timeout=30
+# systemd's queued memory-pressure command, delivered only to the manager.
+ExecStart=/usr/bin/systemctl kill --kill-whom=main --kill-value=0x300 --signal=RTMIN+18 systemd-udevd.service

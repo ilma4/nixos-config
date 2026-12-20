@@ -57,7 +57,80 @@ Normal deployment does not stage or flash firmware.
   if needed. It compiles as `ilma4` without changing the login user's
   default toolchain, then installs the built helpers as root.
 
-## ModemManager and udev memory
+## systemd memory
+
+On CachyOS with systemd 262.2-1, Sway idle and Steam stopped, about
+80 minutes after boot, the eight systemd processes used **34.8 MiB PSS**
+including **16.7 MiB anonymous**. Summing RSS gave 89.1 MiB because it
+counts shared mappings repeatedly. Median KiB over nine samples 250 ms
+apart from `/proc/PID/smaps_rollup`:
+
+| Process | PSS | Pss_Anon |
+| --- | ---: | ---: |
+| PID 1 | 7,264 | 4,996 |
+| udevd | 7,073 | 4,256 |
+| journald | 6,318 | 1,304 |
+| User manager | 4,905 | 2,696 |
+| networkd | 4,043 | 1,304 |
+| resolved | 2,652 | 912 |
+| logind | 2,132 | 984 |
+| timesyncd | 1,279 | 672 |
+| Total | 35,666 | 17,124 |
+
+Most of the rest was file-backed and potentially reclaimable, including
+4.9 MiB for journald. The 50 MiB journal limit applies to disk usage in
+`/var/log/journal`, not reserved RAM. Keep the network services: networkd
+configures enp4s0 and `/etc/resolv.conf` points to the resolved stub.
+Replacing both could save at most their 2.2 MiB of anonymous memory
+before accounting for the replacement's own anonymous memory.
+
+Fresh udevd instances in private mount, network and PID namespaces with
+an empty `/run` used 2,356 KiB anonymous versus 2,156 KiB with only
+`40-usb_modeswitch.rules` masked (medians of three starts each). Keep
+USB mode switching for that small difference. Disabling glibc's tcache
+and lowering the trim threshold to 32 KiB saved only about 36 KiB after
+three rule reloads. These tests didn't replay boot device events.
+
+### Returning unused udevd heap pages after boot
+
+Most of the difference between fresh and live udevd was unused heap
+space, not live device state. About 80 minutes after boot, the live
+daemon's 2,924 KiB glibc heap contained about 1,770 KiB in free chunks.
+The exact events that grew the heap weren't traced. BC250 boots with
+`psi=0`, so udevd can't rely on PSI notifications to trigger trimming.
+
+The enabled [bc250-udevd-trim.timer](system/etc/systemd/system/bc250-udevd-trim.timer)
+fires once about two minutes after boot. Its [oneshot service](system/etc/systemd/system/bc250-udevd-trim.service)
+waits up to 30 seconds for the udev queue to drain before requesting a
+trim. A timeout fails the service without sending the signal. Deployment
+doesn't start the timer; it takes effect next boot. Check the result with
+`journalctl -b -u bc250-udevd-trim.service`.
+
+On systemd 262.2-1, with the queue idle, this one-off request returned
+unused pages without restarting udevd or reloading its rules:
+
+```sh
+sudo systemctl kill --kill-whom=main --kill-value=0x300 -s RTMIN+18 systemd-udevd.service
+sudo udevadm control --ping
+```
+
+This is a [systemd control signal](https://github.com/systemd/systemd/blob/v262.2/src/shared/common-signal.h),
+not a generic way to trim arbitrary processes. The [udevd handler registration](https://github.com/systemd/systemd/blob/v262.2/src/udev/udev-manager.c#L1409)
+selects the default trim operation, which releases unused hashmap pools
+and calls `malloc_trim(0)`. Verify handler support before using elsewhere.
+
+| KiB, same PID 406 | Before | After ping |
+| --- | ---: | ---: |
+| Anonymous PSS | 4,256 | 2,884 |
+| Resident heap | 2,828 | 1,456 |
+| Anonymous huge pages | 2,048 | 0 |
+
+The **1,372 KiB** reduction was entirely in the heap. The huge page
+split; its full size isn't an additional saving. About 530 KiB remained
+above a fresh daemon. Future device events can reuse heap space, so
+this is a point-in-time measurement, not a guaranteed saving per boot.
+
+### ModemManager and udev memory
 
 BC250 doesn't use cellular networking. We removed `modemmanager` with
 `sudo pacman -R modemmanager` and kept `usb_modeswitch` explicitly installed.

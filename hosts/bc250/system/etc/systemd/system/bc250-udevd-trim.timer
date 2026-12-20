@@ -1,0 +1,9 @@
+[Unit]
+Description=Trim udevd memory once after boot
+
+[Timer]
+OnBootSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
