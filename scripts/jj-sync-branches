@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: jj-sync-branches <source-revision>
+       jj-sync-branches -h | --help
+
+Pick the linear history unique to the source into the current branch, then
+leave the source on the integrated history. Run from an empty jj working copy.
+The current branch is @-; its local bookmarks advance to the new tip.
+
+The source must resolve to one branch tip. A workspace name (with or without
+the trailing @) also works. Pending changes in that workspace are included,
+and the workspace ends with an empty working copy on the integrated tip.
+Commits are moved, not copied, so their change IDs are preserved. Nothing
+is pushed.
+EOF
+}
+
+die() {
+    printf 'jj-sync-branches: %s\n' "$*" >&2
+    exit 1
+}
+
+if [[ $# == 1 && ( $1 == -h || $1 == --help ) ]]; then
+    usage
+    exit 0
+fi
+if [[ ${1:-} == -- ]]; then
+    shift
+fi
+if [[ $# != 1 || -z $1 ]]; then
+    usage >&2
+    exit 2
+fi
+
+jj_cmd() {
+    jj --no-pager --color=never "$@"
+}
+
+query() {
+    local template='commit_id ++ "\n"'
+    jj_cmd log --no-graph --revision="$1" -T "${2:-$template}"
+}
+
+current=$(query @)
+[[ $(query '@ & empty() & ~conflicts() & ~merges()' 'if(description == "", "yes")') == yes ]] ||
+    die 'the current working copy must be empty and undescribed'
+[[ -z $(query '@+ | (@ & bookmarks())') ]] ||
+    die 'the current working-copy commit must not have descendants or bookmarks'
+base=$(query '@-')
+
+revision=$1
+workspaces=$(jj_cmd workspace list -T 'name ++ "\n"')
+if grep -Fxq -- "$revision" <<< "$workspaces"; then
+    revision+=@
+fi
+source=$(query "$revision")
+[[ $source =~ ^[0-9a-f]{40}$ ]] || die 'the source revision must resolve to exactly one commit'
+[[ $source != "$current" ]] || die 'the source is the current workspace'
+
+source_path=$(query "$source" 'working_copies.map(|w| if(w.root(), w.root().absolute(), "?")).join("\n")')
+if [[ -n $source_path ]]; then
+    [[ $source_path != *$'\n'* && -d $source_path ]] ||
+        die 'the source must have one accessible workspace'
+    # Snapshot pending edits before calculating the range to move.
+    source=$(jj_cmd -R "$source_path" log --no-graph -r @ -T commit_id)
+fi
+
+range="$base..$source"
+if [[ -z $(query "$range") ]]; then
+    printf 'Source is already included in the current branch.\n'
+    exit 0
+fi
+[[ -z $(query "($range) & (merges() | conflicts() | immutable())") ]] ||
+    die 'source-only commits must be linear, conflict-free, and mutable'
+[[ -z $(query "(($range):: ~ ($range)) | (($range) & (working_copies() ~ $source))") ]] ||
+    die 'the source has dependent branches or workspaces; specify a standalone branch tip'
+[[ -z $(jj_cmd bookmark list -r "$base" -T 'if(!remote && conflict, name)') ]] ||
+    die 'resolve conflicting destination bookmarks first'
+
+# An empty workspace commit belongs above the integrated tip, not in history.
+empty_source=
+describe_source=false
+if [[ -n $source_path && $(query "$source" 'if(description == "", "yes")') == yes ]]; then
+    if [[ -n $(query "$source & empty()") ]]; then
+        empty_source=$(query "$source" 'change_id')
+        range="($range) ~ $source"
+        if [[ -n $(query "$source & children($base)") && -z $(query "$range") ]]; then
+            printf 'Source workspace is already based on the current branch.\n'
+            exit 0
+        fi
+    else
+        describe_source=true
+    fi
+fi
+
+if [[ -n $(query "$range") ]]; then
+    # Inserting before @ makes the picked commits the current branch's tip.
+    jj_cmd rebase -r "$range" -B @
+    if [[ -n $(query "($base..@-) & conflicts()") ]]; then
+        die 'picking the source caused conflicts; run jj undo to return to the original branches'
+    fi
+    if $describe_source; then
+        jj_cmd describe -r @- -m "Sync changes from ${source_path##*/}"
+    fi
+    if [[ -n $(query "$base & bookmarks()") ]]; then
+        jj_cmd bookmark move --from "$base" --to @-
+    fi
+fi
+
+if [[ -n $empty_source && -z $(query "$empty_source & children(@-)") ]]; then
+    jj_cmd rebase -r "$empty_source" -o @-
+fi
+if [[ -n $source_path ]]; then
+    jj_cmd --quiet -R "$source_path" workspace update-stale
+    if [[ -z $empty_source ]]; then
+        jj_cmd -R "$source_path" new
+    fi
+fi
