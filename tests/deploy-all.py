@@ -510,7 +510,12 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(shlex.split(home.args[-1])[:3], ["/usr/bin/python", "-I", "-c"])
         self.assertEqual(shlex.split(system.args[-1])[-2:], ["apply", "system"])
         self.assertEqual(shlex.split(home.args[-1])[-2:], ["apply", "home"])
-        files = json.loads(system.kwargs["input"])["files"]
+        receiver = (core.ROOT / "hosts/bc250/receive.py").read_text()
+        system_source, system_payload = system.kwargs["input"].split("\n", 1)
+        home_source, home_payload = home.kwargs["input"].split("\n", 1)
+        self.assertEqual(json.loads(system_source), receiver)
+        self.assertEqual(json.loads(home_source), receiver)
+        files = json.loads(system_payload)["files"]
         self.assertEqual(files["etc/systemd/zram-generator.conf"], {"link": "/dev/null"})
         units = "etc/systemd/system"
         governor = "cyan-skillfish-governor.service"
@@ -520,7 +525,7 @@ class DeploymentTest(unittest.TestCase):
         self.assertIn(b"Conflicts=cyan-skillfish-governor-smu.service",
                       base64.b64decode(drop_in["data"]))
         self.assertIn(b"[bc250-cachyos]", base64.b64decode(files["etc/pacman.conf"]["data"]))
-        home_files = json.loads(home.kwargs["input"])["files"]
+        home_files = json.loads(home_payload)["files"]
         self.assertEqual(home_files[".config/sway/status.sh"]["mode"], 0o755)
         profile = ".local/share/color/icc/Dell_U2725QE_DisplayP3_v2.icm"
         self.assertEqual(home_files[profile]["mode"], 0o600)
@@ -529,7 +534,27 @@ class DeploymentTest(unittest.TestCase):
                          lzma.decompress(archive.read_bytes()))
         entry = storage.load_cache(self.cache_file)["bc250"]
         self.assertEqual(entry["source_revision"], REVISION)
-        self.assertEqual(entry["inputs"]["home"], core.sha256(home.kwargs["input"].encode()))
+        self.assertEqual(entry["inputs"]["home"], core.sha256(home_payload.encode()))
+
+    def test_bc250_streams_large_receiver_and_payload_with_short_ssh_command(self):
+        receiver = "# 漢字 ' \\ " + "x" * 16000 + "\n" + (
+            "import json, sys\n"
+            "if __name__ == '__main__':\n"
+            "    print(json.dumps([sys.argv[1:], json.load(sys.stdin)]))\n"
+        )
+        payload = {"data": "y" * 16000}
+
+        def ssh(*args, input, timeout):
+            command = args[-1]
+            self.assertLess(len(command.encode()), 1024)
+            python, *argv = shlex.split(command)
+            self.assertEqual(python, "/usr/bin/python")
+            return subprocess.run([sys.executable, *argv], input=input, text=True,
+                                  capture_output=True, check=True, timeout=timeout)
+
+        with patch.object(core, "probe", side_effect=ssh):
+            self.assertEqual(bc250.bc250_request("check", "home", receiver, json.dumps(payload)),
+                             [["check", "home"], payload])
 
     def test_bc250_live_status_checks_both_file_trees(self):
         job = targets.target_job(cfg.BC250_JOB, REVISION)

@@ -49,11 +49,17 @@ def bc250_bundle():
 
 
 def bc250_request(action, scope, receiver, payload):
-    python = ("/usr/bin/python", "-I", "-c", receiver, action, scope)
+    # Dropbear limits the SSH command string. Send the receiver as one JSON
+    # line so it can still read the rest of stdin as the deployment payload.
+    bootstrap = ('import json, sys; '
+                 'exec(compile(json.loads(sys.stdin.readline()), "bc250/receive.py", "exec"), '
+                 '{"__name__": "__main__"})')
+    python = ("/usr/bin/python", "-I", "-c", bootstrap, action, scope)
     command = shlex.join(("sudo", "-n", *python) if scope == "system" else python)
     # The system receiver may need to download and unpack the Rust toolchain.
     timeout = (600 if scope == "system" else 180) if action == "apply" else 20
-    result = core.probe(*core.PROBE_SSH, "--", cfg.BC250, command, input=payload, timeout=timeout)
+    result = core.probe(*core.PROBE_SSH, "--", cfg.BC250, command,
+                        input=json.dumps(receiver) + "\n" + payload, timeout=timeout)
     return json.loads(result.stdout)
 
 
