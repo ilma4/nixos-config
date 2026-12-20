@@ -45,11 +45,10 @@ Normal deployment does not stage or flash firmware.
   unpacked from the [shared XZ archive](../msi-modern/Dell_U2725QE_DisplayP3_v2.icm.xz) by the
   deployment script, not duplicated in `home/`. SSH keys and Codex
   credentials are not included.
-- CachyOS SSH uses its existing RSA, ECDSA and hybrid ML-DSA/Ed25519 host
-  keys, not the retired standalone Ed25519 key. `sshdgenkeys.service` is
-  masked so the vendor's `ssh-keygen -A` doesn't recreate the retired key.
-  Provision replacement keys explicitly if reinstalling. The recovery
-  P-384 key is separate and is not offered by CachyOS.
+- Dropbear serves SSH on port 22 with public-key authentication and no
+  root login. Keep OpenSSH installed for SFTP and fallback, but disable
+  `sshd.service` (deploy doesn't prune its enablement link). The boot guard
+  checks for Dropbear listening on port 22.
 - [`sources/`](sources/) includes the two local Rust helpers. Deploy builds
   them when the source, build settings, or installed artifact differs,
   including on the first deploy to establish a build stamp. Before compiling,
@@ -57,6 +56,35 @@ Normal deployment does not stage or flash firmware.
   the pinned, minimal toolchain into `~/.local/state/bc250-deploy/rustup/`
   if needed. It compiles as `ilma4` without changing the login user's
   default toolchain, then installs the built helpers as root.
+
+## SSH provisioning and memory comparison
+
+Before deploying the Dropbear units on a fresh installation, install
+`dropbear` and convert the existing CachyOS keys locally as root:
+
+```sh
+dropbearconvert openssh dropbear /etc/ssh/ssh_host_ecdsa_key /etc/dropbear/dropbear_ecdsa_host_key
+dropbearconvert openssh dropbear /etc/ssh/ssh_host_rsa_key /etc/dropbear/dropbear_rsa_host_key
+```
+
+Keep the converted keys root-only (0600) and repeat conversion after key
+rotation. Dropbear doesn't offer the hybrid ML-DSA/Ed25519 key. The recovery
+P-384 key stays separate, and `sshdgenkeys.service` remains masked to avoid
+regenerating the retired Ed25519 key. Test a new login before disabling
+OpenSSH. If reverting, restore both boot-rearm files as well.
+
+With Steam stopped, two test listeners ran side by side on BC250. Median
+PSS in KiB over nine samples 250 ms apart, summed from
+`/proc/PID/smaps_rollup` for the listener and SSH workers only:
+
+| State | OpenSSH 10.6p2 | Dropbear 2026.95 | Saved |
+| --- | ---: | ---: | ---: |
+| Idle | 2,125 | 764 | 1,361 |
+| One session running `sleep` | 6,910 | 1,230 | 5,680 |
+
+PSS apportions shared pages, including those shared with the production
+OpenSSH daemon still running during the test. These are process footprint
+estimates, not changes in whole-system free memory.
 
 ## Suspend policy
 

@@ -1,8 +1,8 @@
 [Unit]
 Description=Re-arm the guarded CachyOS boot after local filesystems and SSH are ready
 ConditionPathIsMountPoint=/boot
-Requires=local-fs.target sshd.service
-After=local-fs.target sshd.service
+Requires=local-fs.target dropbear.service
+After=local-fs.target dropbear.service
 
 [Service]
 Type=oneshot

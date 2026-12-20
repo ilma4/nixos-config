@@ -1,3 +1,11 @@
+# Dropbear doesn't run pam_systemd. Reuse the local session's user bus.
+if set -q SSH_CONNECTION; and not set -q XDG_RUNTIME_DIR
+    set -l runtime /run/user/(id -u)
+    if test -S "$runtime/bus"
+        set -gx XDG_RUNTIME_DIR "$runtime"
+    end
+end
+
 source /usr/share/cachyos-fish-config/cachyos-config.fish
 
 alias codex 'codex --yolo'

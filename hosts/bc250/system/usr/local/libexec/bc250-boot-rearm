@@ -3,7 +3,12 @@ set -euo pipefail
 [[ $(uname -r) == *-cachyos-bc250 ]] || exit 0
 esp=/boot
 [[ $(findmnt -nro PARTUUID -M "$esp") == 00dd4a68-ef08-42e0-849e-036c2c708ad1 ]]
-systemctl is-active --quiet sshd.service
+systemctl is-active --quiet dropbear.service
+# The vendor unit is Type=simple, so wait for the listener before rearming.
+until ss -Hltpn 'sport = :22' | grep -q '"dropbear"'; do
+  (( SECONDS < 5 )) || exit 1
+  sleep 0.1
+done
 shopt -s nullglob
 stem=$esp/loader/entries/cachyos-bc250-guarded
 entries=("$stem"+*.conf)
