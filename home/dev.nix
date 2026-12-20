@@ -54,6 +54,11 @@
     destination = "/share/zsh/site-functions/_deploy-all.py";
     text = builtins.readFile ../scripts/completions/_deploy-all.py;
   };
+  jjSyncBranchesZshCompletion = pkgs.writeTextFile {
+    name = "jj-sync-branches-zsh-completion";
+    destination = "/share/zsh/site-functions/_jj-sync-branches";
+    text = builtins.readFile ../scripts/completions/_jj-sync-branches;
+  };
   gitBreakLockPackage = pkgs.writeShellScriptBin "git-break-lock" (
     builtins.replaceStrings ["@lsof@"] ["${lib.getExe pkgs.lsof}"] (builtins.readFile ../scripts/git-break-lock.sh)
   );
@@ -123,6 +128,7 @@ in {
         [
           pkgs-unstable.jujutsu
           pkgs-unstable.jjui
+          jjSyncBranchesZshCompletion
 
           # tex-fmt # latex formatting
         ]

@@ -1,0 +1,25 @@
+#compdef jj-sync-branches
+
+_jj_sync_branches_revisions() {
+  (( $+commands[jj] )) || return 1
+
+  local workspaces bookmarks
+  local -a jj_cmd=(jj --ignore-working-copy --no-pager --color=never)
+  local -a expl
+  local -Ua revisions
+
+  # Use the caller's repository, just like the script, without snapshotting.
+  workspaces=$(command "${jj_cmd[@]}" workspace list \
+    -T 'if(!current_workspace, name ++ "\n" ++ name ++ "@\n")' 2>/dev/null) || return 1
+  bookmarks=$(command "${jj_cmd[@]}" bookmark list --all-remotes \
+    -T 'if(present && !conflict, name ++ if(remote, "@" ++ remote) ++ "\n")' 2>/dev/null) || bookmarks=''
+  revisions=("${(@f)workspaces}" "${(@f)bookmarks}")
+  revisions=("${(@)revisions:#}")
+  (( $#revisions )) || return 1
+
+  _wanted revisions expl 'Jujutsu source revision' compadd -a revisions
+}
+
+_arguments -S \
+  '(- 1)'{-h,--help}'[show help and exit]' \
+  '(-)1:source revision:_jj_sync_branches_revisions'
