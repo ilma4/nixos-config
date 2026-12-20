@@ -285,7 +285,7 @@ below don't establish a lasting gaming benefit from patching staging.
 ## Patched Gamescope on CachyOS
 
 The [Gamescope PKGBUILD](sources/gamescope-dmabuf-extent/PKGBUILD) packages
-3.17.1 with the two code changes from BC250's `~/gamescope` (8455369 and
+3.17.3 with the two code changes from BC250's `~/gamescope` (8455369 and
 93ed873). Both composed output and preemptive upscale buffers skip DRM
 modifiers that cannot be sampled at the requested dimensions. This fixes
 black 4K frames without disabling DCC globally.
@@ -295,12 +295,12 @@ packages. For a manual build, copy the package directory to BC250 and run `makep
 regular user with base-devel installed. The package includes the matching
 64-bit Vulkan WSI layer, uses system wlroots0.20 (stock or patched) and
 omits OpenVR like the local build. Install with
-`sudo pacman -U ./gamescope-dmabuf-extent-3.17.1-1-x86_64.pkg.tar.zst`.
+`sudo pacman -U ./gamescope-dmabuf-extent-3.17.3-1-x86_64.pkg.tar.zst`.
 To revert, install the repository package with `sudo pacman -S gamescope`.
 
 The package is still available for other uses; Sekiro no longer invokes it.
 
-Tested the extracted package with vkcube on headless Vulkan Sway with
+Tested the previous 3.17.1 package with vkcube on headless Vulkan Sway with
 shared blending, 4K ICC output and 1440p FSR input. With preemptive
 upscaling both on and off, Gamescope skipped the 2560×2560-limited
 modifier, captures showed rendered content and Sway logged no import errors.

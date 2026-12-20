@@ -23,7 +23,7 @@ index ed1e30b..ad37e1b 100644
  
          virtual bool SupportsExplicitSync() const = 0;
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index d411417..deb3ef2 100644
+index f34b2f7..4f06944 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -129,6 +129,34 @@ uint32_t g_uCompositeDebug = 0u;
@@ -222,7 +222,7 @@ index d411417..deb3ef2 100644
  
  		modifierListInfo = {
  			.sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
-@@ -3436,6 +3510,7 @@ static bool vulkan_make_output_images( VulkanOutput_t *pOutput )
+@@ -3439,6 +3513,7 @@ static bool vulkan_make_output_images( VulkanOutput_t *pOutput )
  	outputImageflags.bTransferSrc = true; // for screenshots
  	outputImageflags.bSampled = true; // for pipewire blits
  	outputImageflags.bOutputImage = true;
@@ -231,10 +231,10 @@ index d411417..deb3ef2 100644
  	pOutput->outputImages.resize(3); // extra image for partial composition.
  	pOutput->outputImagesPartialOverlay.resize(3);
 diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
-index 13df0dc..f67ef6a 100644
+index 538af87..2fb8040 100644
 --- a/src/rendervulkan.hpp
 +++ b/src/rendervulkan.hpp
-@@ -147,6 +147,7 @@ public:
+@@ -148,6 +148,7 @@ public:
  			bExportable = false;
  			bOutputImage = false;
  			bColorAttachment = false;
@@ -242,7 +242,7 @@ index 13df0dc..f67ef6a 100644
  			imageType = VK_IMAGE_TYPE_2D;
  		}
  
-@@ -160,6 +161,7 @@ public:
+@@ -161,6 +162,7 @@ public:
  		bool bExportable : 1;
  		bool bOutputImage : 1;
  		bool bColorAttachment : 1;
@@ -251,10 +251,10 @@ index 13df0dc..f67ef6a 100644
  	};
  
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index f3a3ea3..290f7f4 100644
+index b863d19..6d10b60 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -8641,6 +8641,7 @@ static PooledImage_t *GetTempUpscaleImage( global_focus_t *pFocus, uint32_t uWid
+@@ -9215,6 +9215,7 @@ static PooledImage_t *GetTempUpscaleImage( global_focus_t *pFocus, uint32_t uWid
  	imageFlags.bSampled = true;
  	imageFlags.bStorage = true;
  	imageFlags.bFlippable = true;
