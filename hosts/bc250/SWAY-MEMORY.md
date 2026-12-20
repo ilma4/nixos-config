@@ -1,20 +1,33 @@
 # Sway memory during fullscreen Sekiro
 
-## Direct Xwayland and Sway FSR 1 (0.20.3-4)
+## Native Wayland and Sway FSR 1 (0.20.3-6)
 
-[sekiro.sh](home/.local/bin/sekiro.sh) runs Wine directly with in-game
-MangoHud. Focus the 4K output first. The launcher temporarily sets that
-output's Sway **scale** to 1.5, not its mode. This affects other windows
-on the output too. It restores the previous scale when Wine exits. If
-the launcher is killed with SIGKILL, restore the usual desktop manually
-with `swaymsg output DP-1 scale 1`. Without fractional scaling, fullscreen
-DXVK recreated four **4K** images even with Sekiro configured for 1440p.
+[sekiro.sh](home/.local/bin/sekiro.sh) clears `DISPLAY` for Wine and uses
+`WAYLAND_DISPLAY` from the session or systemd user environment. No prefix
+registry change is needed. Set Sekiro to fullscreen 2560×1440 on the 4K
+output. With Wine 11.23 the Wayland viewport maps the 1440p game buffer
+to the entire 4K surface. Sway still samples the original buffer. Unlike
+Xwayland, this needs no temporary desktop scale change.
+
+On BC250, DXVK chose RGBA8 instead of Xwayland's BGRA8. Version 0.20.3-5
+skipped FSR for that format. The updated eligibility check accepts both:
+Vulkan exposes the same logical color channels to the shader. The direct
+path checks the physical destination rectangle, not the desktop scale.
+Damage expansion already uses the combined viewport and output scale.
+
+**Native gameplay check (0.20.3-6):** With Xwayland disabled in private
+headless Sway, Sekiro loaded `winewayland.drv` and appeared as a fullscreen
+`xdg_shell` window at 3840×2160, scale 1.0. At the Sculptor's Idol the
+four Immediate 1440p images had matching GEM inodes in Sekiro and Sway.
+FSR was active and the 64 MiB blend image was absent. Showing Swaybar
+restored it; after a hide/show/hide it was released 3.02 seconds after
+the last hide. Khronos synchronization validation reported no errors.
 
 The managed tty1 login sets `WLR_VK_FSR=1` for the
 [patched Vulkan renderer](sources/wlroots-shared-blend/wlroots-fsr.patch).
 Restart Sway after installing; reloading the config isn't enough. The
 patch selects by geometry and format, not process name: any opaque,
-unrotated BGRA8 SDR DMA-BUF filling 3840×2160 from an uncropped 2560×1440
+unrotated BGRA8 or RGBA8 SDR DMA-BUF filling 3840×2160 from an uncropped 2560×1440
 source qualifies. Other draws use normal scaling. Unset the variable
 before starting Sway to compare with normal filtering at the same scale.
 
@@ -29,12 +42,12 @@ before starting Sway to compare with normal filtering at the same scale.
 - On BC250 in private headless Sway, four 15,790,080-byte images shared
   the same GEM inodes between Sekiro and Sway. DXVK reported Immediate.
   This removes the three separate 4K Gamescope outputs (**95.6 MiB**)
-  compared with the previous FSR launcher. It does not remove Sway's
-  scanout or FP16 blend allocations. This is a buffer comparison, not
+  compared with the previous FSR launcher. Sway still needs scanout;
+  only the direct path below skips FP16 blending. This is a buffer comparison, not
   a whole-system RAM measurement. Physical VRR, latency, cursor capture
   and combat frame times still need testing.
 
-Verified with the extracted 0.20.3-4 package, the actual launcher and
+The original Xwayland path was verified with the extracted 0.20.3-4 package and
 a disposable copy of the Wine prefix. A capture confirmed gameplay at
 the Sculptor's Idol. The Khronos validation layer reported no Vulkan
 errors. After stopping Wine, the logical desktop returned to 3840×2160
@@ -52,7 +65,7 @@ to XR30. This is GPU composition, not DRM direct scanout. EASU still
 needs its own scratch image.
 
 The scene checks eligibility before each render pass. It requires one
-visible opaque surface covering the output at scale 1.5, the usual FSR
+visible opaque surface covering the output, the usual FSR
 input checks, an initialized FSR pipeline and a cached output LUT.
 Swaybar, notifications, visible software cursors, debug highlights or
 unsupported content automatically use normal composition. Hardware
@@ -426,7 +439,7 @@ includes Arch's libinput 1.33 compatibility patch, shared blending,
 readback cache expiry, swapchain logging and FSR 1, **not** trimming or the
 headless benchmark changes.
 
-To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-5-x86_64.pkg.tar.zst`
+To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-6-x86_64.pkg.tar.zst`
 and accept replacing wlroots0.20. Keep the packaged Sway binary for its
 GPU priority. Set the renderer, shared-blend and FSR variables **before** starting
 a new Sway session; a config reload won't replace the library.
@@ -575,9 +588,8 @@ output * color_profile icc /home/ilma4/.local/share/color/icc/Dell_U2725QE_Displ
 ```
 
 Point WAYLAND_DISPLAY and SWAYSOCK at the **test** session and clear DISPLAY
-when reproducing the old Gamescope tests. For the direct launcher instead
-use `xwayland force`, set DISPLAY to the private Xwayland display and
-start test Sway with `WLR_VK_FSR=1 WLR_VK_FSR_DIRECT=1`.
+for native Wayland. Start test Sway with `WLR_VK_FSR=1 WLR_VK_FSR_DIRECT=1`
+in addition to shared blending. Use a disposable copy of the Wine prefix.
 Check the game is on HEADLESS-1. Compare
 COMMIT intervals before screenshots; take captures only after sampling.
 For the separate simulated HDR check replace the ICC line with

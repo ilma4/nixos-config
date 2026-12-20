@@ -1,7 +1,7 @@
 # Based on Arch Linux's wlroots0.20 package (Robin Candau).
 pkgname=wlroots0.20-shared-blend
 pkgver=0.20.3
-pkgrel=5
+pkgrel=6
 pkgdesc="Wayland compositor library with opt-in shared Vulkan blend images and FSR 1"
 arch=('x86_64' 'x86_64_v3')
 url="https://gitlab.freedesktop.org/wlroots/wlroots"
@@ -32,7 +32,7 @@ sha256sums=('5824878b5fde4092656406ff9aa95057329ad4ab62b8e3b346e7afbe6137379f'
             '1578ff640c60848f5a2fc8bd5c68222957974c93993b0bebf4edc06e8af44506'
             '0d5614c003da38ff11ecbdf31faf5a506a66e78454b0b575bb3d010bd2f55851'
             '86ab05cadfffdbd0d655986e2d275e0c560ac2036618ae192e5dce7663f7f4b5'
-            '26fcb9a8f619df0e0931a220c737117409f3d286d805a763eeb664046631fcd1'
+            'f28acdd0d399f7449277c50ecfa464641dd6525380ef22d6b52e01100754c80e'
             'f60e2722fcd13989523b9164d776ab382b3692791767f3bf8bb19967f763f3fb'
             '93c3922362ea7fc99cbcc698ca30c98de4f8c246d1fbb0b09e015ddef38ce3a5')
 

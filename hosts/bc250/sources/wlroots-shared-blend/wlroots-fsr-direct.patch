@@ -148,7 +148,7 @@
  	render_pass_destroy(pass);
  	wlr_buffer_unlock(render_buffer->wlr_buffer);
  	return true;
-@@ -824,6 +839,38 @@
+@@ -824,6 +839,41 @@
  	pixman_region32_fini(&clip);
  }
  
@@ -164,7 +164,10 @@
 +	if (!tf) {
 +		tf = WLR_COLOR_TRANSFER_FUNCTION_GAMMA22;
 +	}
-+	return texture->dmabuf_imported && texture->format->vk == VK_FORMAT_B8G8R8A8_UNORM &&
++	// DXVK can present RGBA on Wayland and BGRA on X11. Vulkan samples both as RGBA.
++	VkFormat format = texture->format->vk;
++	return texture->dmabuf_imported &&
++		(format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_R8G8B8A8_UNORM) &&
 +		(!texture->has_alpha || options->blend_mode == WLR_RENDER_BLEND_MODE_NONE) &&
 +		alpha == 1 && options->transform == WL_OUTPUT_TRANSFORM_NORMAL &&
 +		(tf == WLR_COLOR_TRANSFER_FUNCTION_SRGB || tf == WLR_COLOR_TRANSFER_FUNCTION_GAMMA22) &&
@@ -187,7 +190,7 @@
  static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
  		const struct wlr_render_texture_options *options) {
  	struct wlr_vk_render_pass *pass = get_render_pass(wlr_pass);
-@@ -913,15 +960,7 @@
+@@ -913,15 +963,7 @@
  	// Only the opaque, uncropped SDR game plane. Use a single immutable
  	// sampler layout for the input and scratch descriptors.
  	bool fsr = renderer->fsr_enabled && !pass->easu_input &&
@@ -204,7 +207,7 @@
  	if (fsr) {
  		struct wlr_vk_pipeline_layout *layout = get_or_create_pipeline_layout(renderer,
  			&(struct wlr_vk_pipeline_layout_key){ .filter_mode = WLR_SCALE_FILTER_BILINEAR });
-@@ -945,6 +984,7 @@
+@@ -945,6 +987,7 @@
  				.filter_mode = fsr ? WLR_SCALE_FILTER_BILINEAR : options->filter_mode,
  			},
  			.rcas = fsr,
@@ -212,7 +215,7 @@
  			.texture_transform = tex_transform,
  			.blend_mode = !texture->has_alpha && alpha == 1.0 ?
  				WLR_RENDER_BLEND_MODE_NONE : options->blend_mode,
-@@ -991,8 +1031,11 @@
+@@ -991,8 +1034,11 @@
  		renderer->fsr_recording++;
  		sampled = vulkan_fsr_output(renderer);
  	}
@@ -225,7 +228,7 @@
  
  	vkCmdPushConstants(cb, pipe->layout->vk,
  		VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(vert_pcr_data), &vert_pcr_data);
-@@ -1287,7 +1330,8 @@
+@@ -1287,7 +1333,8 @@
  };
  
  struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *renderer,
@@ -235,7 +238,7 @@
  	uint32_t inv_eotf;
  	if (options != NULL && options->color_transform != NULL) {
  		if (options->color_transform->type == COLOR_TRANSFORM_INVERSE_EOTF) {
-@@ -1303,7 +1347,10 @@
+@@ -1303,7 +1350,10 @@
  		inv_eotf = WLR_COLOR_TRANSFER_FUNCTION_GAMMA22;
  	}
  
@@ -247,7 +250,7 @@
  	bool using_srgb_pathway = inv_eotf == WLR_COLOR_TRANSFER_FUNCTION_SRGB &&
  		buffer->srgb.out.framebuffer != VK_NULL_HANDLE;
  	bool using_two_pass_pathway = !using_linear_pathway && !using_srgb_pathway;
-@@ -1312,8 +1359,12 @@
+@@ -1312,8 +1362,12 @@
  		struct wlr_dmabuf_attributes attribs;
  		wlr_buffer_get_dmabuf(buffer->wlr_buffer, &attribs);
  		if (!vulkan_setup_one_pass_framebuffer(buffer, &attribs, false)) {
@@ -262,7 +265,7 @@
  		}
  	}
  
-@@ -1360,6 +1411,7 @@
+@@ -1360,6 +1414,7 @@
  	wlr_render_pass_init(&pass->base, &render_pass_impl);
  	pass->renderer = renderer;
  	pass->two_pass = using_two_pass_pathway;
@@ -270,7 +273,7 @@
  	if (options != NULL && options->color_transform != NULL) {
  		pass->color_transform = wlr_color_transform_ref(options->color_transform);
  	}
-@@ -1421,7 +1473,6 @@
+@@ -1421,7 +1476,6 @@
  
  	wlr_buffer_lock(buffer->wlr_buffer);
  	pass->render_buffer = buffer;
@@ -502,7 +505,7 @@
  	out_color = vec4(rgb * alpha, alpha);
 --- a/types/scene/wlr_scene.c
 +++ b/types/scene/wlr_scene.c
-@@ -1458,6 +1458,59 @@
+@@ -1458,6 +1458,61 @@
  	return (dst_lum->reference / src_lum->reference) * (src_lum->max / dst_lum->max);
  }
  
@@ -513,7 +516,7 @@
 +	struct wlr_scene_node *node = entry->node;
 +	if (!data->output->fsr || !data->output->scene->calculate_visibility ||
 +			entry->highlight_transparent_region || node->type != WLR_SCENE_NODE_BUFFER ||
-+			data->transform != WL_OUTPUT_TRANSFORM_NORMAL || data->scale != 1.5f ||
++			data->transform != WL_OUTPUT_TRANSFORM_NORMAL ||
 +			entry->x != data->logical.x || entry->y != data->logical.y) {
 +		return false;
 +	}
@@ -543,6 +546,8 @@
 +		return false;
 +	}
 +
++	// Wine can scale via wp_viewport at desktop scale 1. Check the physical
++	// destination in vulkan_can_fuse_fsr, not the desktop scale.
 +	struct wlr_box dst = {0};
 +	scene_node_get_size(node, &dst.width, &dst.height);
 +	transform_output_box(&dst, data);
@@ -562,7 +567,7 @@
  static void scene_entry_render(struct render_list_entry *entry, const struct render_data *data) {
  	struct wlr_scene_node *node = entry->node;
  
-@@ -2543,8 +2596,10 @@
+@@ -2543,8 +2598,10 @@
  	struct wlr_render_pass *render_pass;
  #if WLR_HAS_VULKAN_RENDERER
  	if (scene_output->shared_blend && wlr_renderer_is_vk(output->renderer)) {
