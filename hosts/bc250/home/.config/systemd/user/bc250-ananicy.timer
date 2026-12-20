@@ -1,0 +1,8 @@
+[Unit]
+Description=Check installed games hourly
+
+[Timer]
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

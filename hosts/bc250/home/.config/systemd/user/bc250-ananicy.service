@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh Ananicy game rules when idle
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/sudo -n /usr/bin/systemctl start bc250-ananicy.service
+
+[Install]
+WantedBy=default.target

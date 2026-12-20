@@ -1,0 +1,13 @@
+[Unit]
+Description=Select installed game rules for Ananicy
+Before=ananicy-cpp.service
+RequiresMountsFor=/home/ilma4
+
+[Service]
+Type=oneshot
+StateDirectory=bc250-ananicy
+ExecStart=/usr/local/libexec/bc250-ananicy
+TimeoutStartSec=45s
+
+[Install]
+WantedBy=multi-user.target

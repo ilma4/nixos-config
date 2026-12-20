@@ -70,6 +70,62 @@ while keeping USB mode switching saved about 604 KiB of anonymous memory
 (`Pss_Anon` in `/proc/PID/smaps_rollup`). Reloading the live daemon after
 removal didn't reduce its footprint: it remained at about 4 MiB.
 
+## Ananicy memory
+
+After about an hour, `ananicy-cpp 1.2.0-1.1` with
+`cachyos-ananicy-rules 1:1.1.50-1` reported 15,818 rules. The live
+daemon's `/proc/PID/smaps_rollup` showed 9,636 KiB anonymous, about
+2,475 KiB file-backed PSS, 16,956 KiB RSS and no swap. Separately,
+the 12 perf event mappings totalled 3,120 KiB (zero reported RSS),
+and the BPF maps reported about 907 KiB of memlock in `/proc/PID/fdinfo`.
+Don't count these kernel allocations as savings from trimming rules.
+The memory cgroup controller is disabled, so the unit's MemoryHigh and
+MemoryMax don't enforce limits here.
+
+Compared five fresh starts per variant in Bubblewrap with private PID,
+IPC and network namespaces and a read-only copy of `/etc/ananicy.d`.
+A temporary preload hook sampled Pss_Anon at entry to
+`bpf_object__load_skeleton` and exited before loading BPF. These are
+startup comparisons, not steady-state measurements during a game.
+
+| Rules under 00-default/Games | Anonymous KiB |
+| --- | ---: |
+| Stock | 9,488–9,492 |
+| Filter both game catalogs by local Steam manifests | 2,564 |
+| Replace wine_proton and linux-native with just the sekiro.exe rule | 2,400–2,404 |
+
+Filtering saved about **6.8 MiB** while keeping the separate Steam,
+Wine, Gamescope and desktop rules. The test kept blank-line-separated
+blocks with no Steam store app URL or at least one ID matching a local
+appmanifest. Only 26 of 44 manifests matched (some are runtimes).
+For example, the filter dropped `sekiro.exe` because there was no local
+manifest for app 814380. Calling `malloc_trim(0)` on the full set saved
+only 24 KiB.
+
+### Installed game rules
+
+The [live filter](system/usr/local/libexec/bc250-ananicy) instead matches
+executable filenames in Steam manifest install directories, `~/Games`
+(including Sekiro) and `~/bloodborne/bbport/out`. A filename shared by
+several games can retain a rule. Games outside these roots won't be
+discovered. It scans as ilma4 and only copies rules from the packaged
+catalogs. Two read-only directory mounts in Ananicy's private namespace
+replace those catalogs without modifying pacman files. On BC250 this
+left 44 catalog rules, 899 total, and **2,500 KiB live Pss_Anon**
+(down 6.97 MiB).
+
+The system `bc250-ananicy.service` runs before Ananicy at boot. The
+same-named user service starts the system job via existing noninteractive
+sudo at user manager startup (login, no lingering) and hourly while
+logged in. It skips detected games (Steam IDs, executable names and
+paths, Wine and emulators), checks again before publishing changes,
+and only restarts a running daemon if the generated rules changed.
+To refresh after an install, run `systemctl --user start bc250-ananicy`.
+Check `journalctl -u bc250-ananicy` and
+`/var/lib/bc250-ananicy/games/installed.rules`. To restore stock rules,
+remove the `ananicy-cpp.service.d/installed-games.conf` override,
+reload the system manager and restart Ananicy.
+
 ## SSH provisioning and memory comparison
 
 Before deploying the Dropbear units on a fresh installation, install

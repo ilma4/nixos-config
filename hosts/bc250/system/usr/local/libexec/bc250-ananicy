@@ -1,0 +1,123 @@
+#!/usr/bin/python3 -I
+"""Select packaged Ananicy rules without exposing user-written rules to root."""
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import subprocess
+import sys
+
+USER = pwd.getpwnam("ilma4")
+HOME = Path(USER.pw_dir)
+CATALOG = Path("/etc/ananicy.d/00-default/Games")
+STATE = Path("/var/lib/bc250-ananicy")
+OUTPUT = STATE / "games/installed.rules"
+
+
+def inventory():
+    steam = HOME / ".local/share/Steam"
+    config = (steam / "steamapps/libraryfolders.vdf").read_text()
+    libraries = {steam, *map(Path, re.findall(r'"path"\s+"([^"]+)"', config))}
+    roots = [HOME / "Games", HOME / "bloodborne/bbport/out"]
+    for library in libraries:
+        apps = library / "steamapps"
+        for manifest in apps.glob("appmanifest_*.acf"):
+            data = manifest.read_text()
+            directory = re.search(r'"installdir"\s+"([^"]+)"', data)
+            if not directory:
+                raise ValueError(f"Missing installdir in {manifest}")
+            root = apps / "common" / directory[1]
+            if root.is_dir():
+                if not root.name.startswith(("Proton ", "SteamLinuxRuntime", "Steamworks ")):
+                    roots.append(root)
+
+    candidates = {name for name, _ in catalog()}
+    names = set()
+    for root in roots:
+        for directory, dirs, files in os.walk(root):
+            if Path(directory).name == "drive_c":
+                dirs[:] = [d for d in dirs if d.lower() != "windows"]
+            for name in files:
+                if name.casefold() not in candidates:
+                    continue
+                path = Path(directory) / name
+                if not path.is_file():
+                    continue
+                if not name.lower().endswith(".exe"):
+                    if not os.access(path, os.X_OK):
+                        continue
+                    with path.open("rb") as f:
+                        if not f.read(4).startswith((b"\x7fELF", b"#!")):
+                            continue
+                names.add(name.casefold())
+    return sorted(names)
+
+
+def game_running(names):
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if proc.stat().st_uid != USER.pw_uid:
+                continue
+            comm = (proc / "comm").read_bytes().decode(errors="replace").strip().casefold()
+            env = (proc / "environ").read_bytes()
+            exe = os.readlink(proc / "exe")
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        if (comm in names or Path(exe).name.casefold() in names
+                or comm in {"bb-probe", "sekiro.exe", "wine-preloader", "wine64-preloader"}
+                or re.search(rb"(?:^|\0)Steam(?:App|Game)Id=[1-9]\d*\0", env)
+                or exe.startswith((f"{HOME}/Games/", f"{HOME}/bloodborne/"))
+                or ("/steamapps/common/" in exe and "/SteamLinuxRuntime" not in exe)):
+            print(f"Skipping Ananicy refresh: {comm} (PID {proc.name})")
+            return True
+    return False
+
+
+def catalog():
+    for folder in ("linux-native", "wine_proton"):
+        paths = sorted((CATALOG / folder).rglob("*.rules"))
+        if not paths:
+            raise ValueError(f"Missing {folder} catalog")
+        for path in paths:
+            for line in path.read_text().splitlines():
+                if line.lstrip().startswith("{"):
+                    # The packaged Dungeon Drafters entry has a trailing '+'.
+                    line = line.rstrip("+")
+                    yield json.loads(line)["name"].casefold(), line
+
+
+def refresh():
+    old = OUTPUT.read_text() if OUTPUT.exists() else ""
+    games = {json.loads(line)["name"].casefold() for line in old.splitlines()}
+    for line in (CATALOG / "emulators.rules").read_text().splitlines():
+        if line.lstrip().startswith("{"):
+            games.add(json.loads(line)["name"].casefold())
+    if game_running(games):
+        return
+    # Only inventory the user's directories with their own privileges.
+    raw = subprocess.check_output([sys.executable, "-I", __file__, "--inventory"],
+                                  user=USER.pw_uid, group=USER.pw_gid, extra_groups=[])
+    names = set(json.loads(raw))
+    new = "".join(line + "\n" for name, line in catalog() if name in names)
+    print(f"{len(new.splitlines())} selected game rules")
+    if OUTPUT.exists() and new == old:
+        print("Rules unchanged")
+        return
+    if game_running(games | names):
+        return
+    OUTPUT.parent.mkdir(exist_ok=True)
+    (STATE / "empty").mkdir(exist_ok=True)
+    tmp = STATE / "installed.tmp"
+    tmp.write_text(new)
+    tmp.replace(OUTPUT)
+    # During boot Ananicy is still queued behind this unit.
+    if subprocess.run(["systemctl", "is-active", "--quiet", "ananicy-cpp"]).returncode == 0:
+        subprocess.run(["systemctl", "--no-block", "try-restart", "ananicy-cpp"], check=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--inventory"]:
+        print(json.dumps(inventory()))
+    else:
+        refresh()
