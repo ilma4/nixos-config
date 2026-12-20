@@ -86,6 +86,42 @@ PSS apportions shared pages, including those shared with the production
 OpenSSH daemon still running during the test. These are process footprint
 estimates, not changes in whole-system free memory.
 
+## WirePlumber memory use
+
+BC250 uses HDMI stereo and USB audio. Two user drop-ins reduce the memory
+WirePlumber spends probing unused devices and codecs:
+
+- [90-no-a52.conf](home/.config/systemd/user/wireplumber.service.d/90-no-a52.conf)
+  masks the ALSA A52 encoder configuration with `/dev/null` only inside
+  WirePlumber's mount namespace. This avoids loading FFmpeg during profile
+  probing. WirePlumber loses software AC-3 surround encoding, but other
+  applications still see the system ALSA configuration.
+- [90-bc250.conf](home/.config/wireplumber/wireplumber.conf.d/90-bc250.conf)
+  disables Bluetooth audio and camera discovery in the main profile. It
+  leaves ALSA hotplug enabled and does not disable Bluetooth gamepads.
+
+Before tuning, idle WirePlumber used 26.5 MiB PSS. Libraries loaded by the
+A52 probe accounted for 11.4 MiB of that footprint. Disabling Bluetooth
+and camera monitoring saved another 3 MiB PSS in an isolated test with
+ALSA monitoring off. These are not measured whole-system savings.
+
+After deployment, log out and back in or run the following as `ilma4` on
+BC250 when a brief audio interruption is acceptable:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user restart wireplumber.service
+wpctl status
+pid=$(systemctl --user show -p MainPID --value wireplumber.service)
+grep -E '^(Rss|Pss|Pss_Anon):' "/proc/$pid/smaps_rollup"
+grep -E 'pcm_a52|libavcodec|bluez5|v4l2|libcamera' "/proc/$pid/maps"
+```
+
+Check the HDMI sink and USB audio after reconnecting it. The last command
+should print nothing. To restore a feature, remove the corresponding
+drop-in or setting from both the checkout and the host, then reload and
+restart as above.
+
 ## Suspend policy
 
 Normal suspend uses ACPI S3 via the vendored
