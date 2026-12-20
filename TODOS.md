@@ -1,6 +1,6 @@
-# Fix for gamescope on bc250
+# RSS for kindle e-reader
 
-https://github.com/ValveSoftware/gamescope/issues/2253
+configure rss to doomscroll using my kindle
 
 # more stuff into deploy-all.py
 
