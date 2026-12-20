@@ -282,6 +282,37 @@ with foot -F the 63.3 MiB buffer was gone by 22 seconds. The desktop
 can retain large uploads, but these tests and the fullscreen results
 below don't establish a lasting gaming benefit from patching staging.
 
+## Swaybar and tray icons (Sway 1.12)
+
+Keep the tray unless losing all tray icons is acceptable. On the live
+desktop with an empty tray, Swaybar used 13.5 MiB PSS: 4.7 anonymous,
+8.7 file-backed and 0.2 shared (rounded). The separate
+[status script](home/.config/sway/status.sh) shell used 1.2 MiB PSS,
+0.36 anonymous, excluding its children.
+
+To isolate the tray cost, run fresh 3840×2160 headless Sway sessions
+with Pixman, Xwayland disabled, a private D-Bus session and the managed
+[bar block](home/.config/sway/config). Register a temporary KDE
+StatusNotifierItem with `IconName=steam`, then disconnect it. This
+exercises PNG loading without running Steam. Sample Swaybar's
+`/proc/PID/smaps_rollup` in KiB:
+
+| Bar configuration | PSS | Anonymous PSS |
+|---|---:|---:|
+| Default, before first icon | 7,442 | 3,808 |
+| Default, after icon removed | 10,086 | 4,428 |
+| Then set `mode invisible` | 10,102 | 4,444 |
+| `tray_output none` from startup | 7,341 | 3,680 |
+
+Disabling the tray prevented icon registration. It saved only 128 KiB
+anonymous before the first icon and about 0.7 MiB after one. Most of
+the remaining difference was reclaimable file-backed memory: the
+`libglycin` image loader's RSS grew from 312 to 3,652 KiB. Compare
+within the experiment, not against live PSS, since the test and live
+processes share library pages. Hiding an already drawn bar stopped
+the status script but did not release Swaybar's allocations. This is
+separate from the compositor's 64 MiB blend image discussed above.
+
 ## Patched Gamescope on CachyOS
 
 The [Gamescope PKGBUILD](sources/gamescope-dmabuf-extent/PKGBUILD) packages
