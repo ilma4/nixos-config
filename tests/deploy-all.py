@@ -522,7 +522,8 @@ class DeploymentTest(unittest.TestCase):
         packages = json.loads(system_payload)["packages"]
         self.assertEqual(set(packages), {"wlroots0.20-shared-blend", "gamescope-dmabuf-extent"})
         self.assertEqual(set(packages["wlroots0.20-shared-blend"]),
-                         {"PKGBUILD", "wlroots-shared-blend.patch", "wlroots-readback-cache.patch"})
+                         {"PKGBUILD", "wlroots-shared-blend.patch", "wlroots-readback-cache.patch",
+                          "wlroots-swapchain-log.patch"})
         self.assertEqual(set(packages["gamescope-dmabuf-extent"]), {"PKGBUILD", "wayland-dmabuf-extent.patch"})
         self.assertEqual(files["etc/systemd/zram-generator.conf"], {"link": "/dev/null"})
         units = "etc/systemd/system"

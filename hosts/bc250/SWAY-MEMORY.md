@@ -144,6 +144,57 @@ saving is included. This saves **31.6 MiB only after capture**, not on
 a fresh desktop. Neither build was installed. Physical gameplay,
 continuous recording, Vulkan validation and error paths remain untested.
 
+### Excess output buffers: logging only
+
+Starting with 0.20.3-3, the package includes
+[swapchain diagnostics](sources/wlroots-shared-blend/wlroots-swapchain-log.patch).
+The [experimental trim patch](sources/wlroots-swapchain-trim.patch) is
+saved separately. It is **not packaged or deployed**. Test it against
+0.20.3-2, not on top of the logging patch.
+
+After starting Sway with the new library, check the journal during and
+after a game. The tty1 session doesn't need verbose Sway logging:
+
+```sh
+sudo journalctl -b _COMM=sway -g wlroots-swapchain
+```
+
+- `grew`: the swapchain allocated a third or fourth buffer.
+- `retained`: a released slot has been passed over for at least 10 seconds.
+  Logged once per idle period, on a later acquisition, not by a timer.
+- `reused`: a previously reported slot was selected again.
+
+Look for 3840x2160 entries. Multiple idle slots do not imply that all
+could be freed: keep at least two buffers per chain. A growth event
+alone doesn't establish waste, and a completely idle output may not
+trigger a retention check.
+
+The live desktop had two unique XR30 outputs. Four concurrent grim
+captures and 20 workspace switches also left only two in the headless
+benchmark. **No saving was demonstrated for normal use.**
+
+To reproduce temporary pressure, build the 0.20.3-2 sources with the
+headless benchmark patch below. At output commit 15, take an extra
+lock on the previously held buffer before releasing it, then drop the
+extra lock at commit 16. This forces a third slot without permanently
+requiring triple buffering. Run vkcube --wsi wayland --c 850 at 4K60
+with ICC. Measure before taking screenshots.
+
+By default, render/swapchain.c keeps the third slot after release.
+A temporary prototype tracked consecutive idle time per slot during
+acquisition, resetting it on reuse. It dropped only released buffers
+idle for over 10 seconds, keeping at least two allocated. After vkcube
+exited, Sway VRAM was 165.30 MiB versus 133.43 MiB with trimming:
+**31.9 MiB** for one 33,423,360-byte buffer. The desktop captures matched.
+
+In a 1,500-frame run, forcing pressure again at commits 755–756
+reallocated the third buffer and both trims succeeded. The two commit
+intervals spanning trims were 16.62 ms each. This does not rule out
+stutter under load: Vulkan render-buffer teardown calls vkQueueWaitIdle.
+Before packaging, check for persistent extra slots in physical gameplay
+and measure frame times under GPU saturation. Do not cap the swapchain
+at two buffers or ship the artificial pressure changes.
+
 ## Shared FP16 intermediate
 
 On BC250, sharing a Vulkan blend image reduced two 67,141,632-byte
@@ -175,10 +226,11 @@ sets both variables. Do not replace the live system library for testing.
 Copy the entire [package directory](sources/wlroots-shared-blend/) to
 BC250. From that directory, run `makepkg -s` as a regular user with
 base-devel installed. The [PKGBUILD](sources/wlroots-shared-blend/PKGBUILD)
-includes Arch's libinput 1.33 compatibility patch, shared blending and
-readback cache expiry, **not** the headless benchmark changes.
+includes Arch's libinput 1.33 compatibility patch, shared blending,
+readback cache expiry and swapchain logging, **not** trimming or the
+headless benchmark changes.
 
-To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-2-x86_64.pkg.tar.zst`
+To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-3-x86_64.pkg.tar.zst`
 and accept replacing wlroots0.20. Keep the packaged Sway binary for its
 GPU priority. Set the two environment variables above **before** starting
 a new Sway session; a config reload won't replace the library.

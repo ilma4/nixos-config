@@ -1,0 +1,89 @@
+--- a/render/swapchain.c
++++ b/render/swapchain.c
+@@ -1,10 +1,57 @@
+ #include <assert.h>
++#include <inttypes.h>
++#include <syslog.h>
+ #include <stdlib.h>
+ #include <wlr/util/log.h>
+ #include <wlr/render/allocator.h>
+ #include <wlr/render/swapchain.h>
+ #include <wlr/types/wlr_buffer.h>
+ #include "render/drm_format_set.h"
++#include "util/time.h"
++
++// Keep diagnostics outside the public swapchain layout.
++struct monitored_swapchain {
++	struct wlr_swapchain base;
++	size_t allocated;
++	struct {
++		int64_t since_ms;
++		bool reported;
++	} idle[WLR_SWAPCHAIN_CAP];
++};
++
++static void observe_slots(struct wlr_swapchain *chain,
++		struct wlr_swapchain_slot *selected) {
++	struct monitored_swapchain *monitor = (struct monitored_swapchain *)chain;
++	if (monitor->allocated <= 2) {
++		return;
++	}
++
++	// Start timing only when a released slot is passed over. No timers,
++	// buffer references or changes to the order in which slots are used.
++	int64_t now = get_current_time_msec();
++	for (size_t i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
++		struct wlr_swapchain_slot *slot = &chain->slots[i];
++		if (!slot->buffer || slot->acquired) {
++			continue;
++		}
++		if (slot == selected) {
++			if (monitor->idle[i].reported) {
++				syslog(LOG_INFO, "wlroots-swapchain %dx%d allocated=%zu slot=%zu reused idle_ms=%" PRId64,
++					chain->width, chain->height, monitor->allocated, i,
++					now - monitor->idle[i].since_ms);
++			}
++			monitor->idle[i].since_ms = 0;
++			monitor->idle[i].reported = false;
++		} else if (!monitor->idle[i].since_ms) {
++			monitor->idle[i].since_ms = now;
++		} else if (!monitor->idle[i].reported && now - monitor->idle[i].since_ms >= 10000) {
++			syslog(LOG_INFO, "wlroots-swapchain %dx%d allocated=%zu slot=%zu retained idle_ms=%" PRId64,
++				chain->width, chain->height, monitor->allocated, i,
++				now - monitor->idle[i].since_ms);
++			monitor->idle[i].reported = true;
++		}
++	}
++}
+ 
+ static void swapchain_handle_allocator_destroy(struct wl_listener *listener,
+ 		void *data) {
+@@ -20,7 +67,7 @@
+ 		const struct wlr_drm_format *format) {
+ 	assert(width > 0 && height > 0);
+ 
+-	struct wlr_swapchain *swapchain = calloc(1, sizeof(*swapchain));
++	struct wlr_swapchain *swapchain = calloc(1, sizeof(struct monitored_swapchain));
+ 	if (swapchain == NULL) {
+ 		return NULL;
+ 	}
+@@ -71,6 +118,7 @@
+ 	assert(!slot->acquired);
+ 	assert(slot->buffer != NULL);
+ 
++	observe_slots(swapchain, slot);
+ 	slot->acquired = true;
+ 
+ 	slot->release.notify = slot_handle_release;
+@@ -107,6 +155,11 @@
+ 		wlr_log(WLR_ERROR, "Failed to allocate buffer");
+ 		return NULL;
+ 	}
++	struct monitored_swapchain *monitor = (struct monitored_swapchain *)swapchain;
++	if (++monitor->allocated > 2) {
++		syslog(LOG_INFO, "wlroots-swapchain %dx%d allocated=%zu grew",
++			swapchain->width, swapchain->height, monitor->allocated);
++	}
+ 	return slot_acquire(swapchain, free_slot);
+ }
+ 

@@ -1,0 +1,58 @@
+--- a/render/swapchain.c
++++ b/render/swapchain.c
+@@ -5,6 +5,12 @@
+ #include <wlr/render/swapchain.h>
+ #include <wlr/types/wlr_buffer.h>
+ #include "render/drm_format_set.h"
++#include "util/time.h"
++
++struct timed_swapchain {
++	struct wlr_swapchain base;
++	int64_t idle[WLR_SWAPCHAIN_CAP];
++};
+ 
+ static void swapchain_handle_allocator_destroy(struct wl_listener *listener,
+ 		void *data) {
+@@ -20,7 +26,7 @@
+ 		const struct wlr_drm_format *format) {
+ 	assert(width > 0 && height > 0);
+ 
+-	struct wlr_swapchain *swapchain = calloc(1, sizeof(*swapchain));
++	struct wlr_swapchain *swapchain = calloc(1, sizeof(struct timed_swapchain));
+ 	if (swapchain == NULL) {
+ 		return NULL;
+ 	}
+@@ -80,6 +86,25 @@
+ }
+ 
+ struct wlr_buffer *wlr_swapchain_acquire(struct wlr_swapchain *swapchain) {
++	struct timed_swapchain *sc = (struct timed_swapchain *)swapchain;
++	int64_t now = get_current_time_msec();
++	size_t count = 0;
++	for (size_t i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
++		struct wlr_swapchain_slot *s = &swapchain->slots[i];
++		if (s->buffer) count++;
++		if (!s->buffer || s->acquired) sc->idle[i] = 0;
++		else if (!sc->idle[i]) sc->idle[i] = now;
++	}
++	for (size_t i = WLR_SWAPCHAIN_CAP; i-- > 0 && count > 2;) {
++		struct wlr_swapchain_slot *s = &swapchain->slots[i];
++		if (sc->idle[i] && now - sc->idle[i] > 10000) {
++			int64_t t = get_current_time_msec();
++			slot_reset(s);
++			wlr_log(WLR_ERROR, "TEST trimmed slot in %ldms", get_current_time_msec()-t);
++			sc->idle[i] = 0;
++			count--;
++		}
++	}
+ 	struct wlr_swapchain_slot *free_slot = NULL;
+ 	for (size_t i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
+ 		struct wlr_swapchain_slot *slot = &swapchain->slots[i];
+@@ -87,6 +112,7 @@
+ 			continue;
+ 		}
+ 		if (slot->buffer != NULL) {
++			sc->idle[i] = 0;
+ 			return slot_acquire(swapchain, slot);
+ 		}
+ 		free_slot = slot;
