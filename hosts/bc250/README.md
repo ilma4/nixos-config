@@ -309,19 +309,22 @@ successful tests, recovery notes, and verification commands.
 
 ## Applying and restoring
 
-The BC250 job builds [patched wlroots and Gamescope](SWAY-MEMORY.md)
+The BC250 job builds [patched wlroots, Gamescope and a private Wine driver](SWAY-MEMORY.md)
 as `ilma4` using makepkg. Install base-devel first. Missing build dependencies
 are installed with pacman; source downloads require network access. The
-receiver installs the finished packages together, replacing the stock
-providers before deploying the home files. It rebuilds only when a package
+receiver installs the finished packages together, replacing only stock
+wlroots and Gamescope before deploying the home files. It rebuilds only when a package
 is missing, its installed version changes, or its PKGBUILD or patch changes.
 The next tty1 login enables shared blending and FSR 1; deployment doesn't restart Sway.
 Sekiro uses Wine's native Wayland driver, without Xwayland or Gamescope.
+On matching Wine versions the launcher mounts the solid-window driver
+only for Sekiro. Run `SEKIRO_SOLID_WINDOW=0 sekiro.sh` to use stock Wine.
 Set the game to fullscreen 2560×1440 on the 4K output for Sway FSR.
 The launcher uses flock and leaves the desktop scale unchanged.
 
-Package changes aren't included in file backups. To revert both packages
-run `sudo pacman -S wlroots0.20 gamescope` and restart Sway. Revert the
+Package changes aren't included in file backups. To revert, run
+`sudo pacman -R winewayland-solid-window` and
+`sudo pacman -S wlroots0.20 gamescope` and restart Sway. Revert the
 deployment changes as well before deploying again, or it will reinstall
 the patched packages.
 

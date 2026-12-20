@@ -5,8 +5,13 @@
 **The Wine-side experiment avoided two 33.75 MiB allocations during
 loaded gameplay.** One is a shared CPU buffer, the other a private
 GPU texture. This is not a measured 67.5 MiB increase in MemAvailable.
-The [experimental Wine patch](sources/wine-solid-window-experiment.patch)
-is not installed or part of any package.
+The [driver package](sources/winewayland-solid-window/PKGBUILD) builds
+only the [patched Wayland library](sources/winewayland-solid-window/solid-window.patch).
+It leaves system Wine untouched. [sekiro.sh](home/.local/bin/sekiro.sh)
+uses a private bind mount when `wine --version` matches the packaged
+directory (currently `wine-11.23`). After a Wine upgrade it falls back
+to stock until the package is updated and retested. For an A/B test,
+set `SEKIRO_SOLID_WINDOW=0` to bypass the override.
 
 ### Two surfaces, not two copies of the game
 
@@ -67,7 +72,7 @@ WINEDEBUG=-all,+waylanddrv MANGOHUD=1 bwrap --dev-bind / / \
 
 This scopes the library override, not filesystem access. Check for
 `solid committed 3840x2160 pixel 0xffffff` and compare smaps and GEM
-after staging and screenshot buffers expire. Before deployment, test
+after staging and screenshot buffers expire. Still unverified:
 partial painting after a solid frame, nonuniform content, resize,
 window transitions, buffer release and physical gameplay. Scanning
 large repaints under the window lock can be expensive in other apps.

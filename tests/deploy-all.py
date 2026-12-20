@@ -520,12 +520,14 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(json.loads(home_source), receiver)
         files = json.loads(system_payload)["files"]
         packages = json.loads(system_payload)["packages"]
-        self.assertEqual(set(packages), {"wlroots0.20-shared-blend", "gamescope-dmabuf-extent"})
+        self.assertEqual(set(packages), {"wlroots0.20-shared-blend", "gamescope-dmabuf-extent",
+                                         "winewayland-solid-window"})
         self.assertEqual(set(packages["wlroots0.20-shared-blend"]),
                          {"PKGBUILD", "wlroots-shared-blend.patch", "wlroots-readback-cache.patch",
                           "wlroots-swapchain-log.patch", "wlroots-fsr.patch",
                           "wlroots-fsr-direct.patch"})
         self.assertEqual(set(packages["gamescope-dmabuf-extent"]), {"PKGBUILD", "wayland-dmabuf-extent.patch"})
+        self.assertEqual(set(packages["winewayland-solid-window"]), {"PKGBUILD", "solid-window.patch"})
         self.assertEqual(files["etc/systemd/zram-generator.conf"], {"link": "/dev/null"})
         units = "etc/systemd/system"
         governor = "cyan-skillfish-governor.service"
@@ -539,6 +541,8 @@ class DeploymentTest(unittest.TestCase):
         launcher = base64.b64decode(home_files[".local/bin/sekiro.sh"]["data"])
         self.assertNotIn(b"gamescope", launcher)
         self.assertIn(b'wine ./sekiro.exe', launcher)
+        self.assertIn(b'/usr/lib/winewayland-solid-window/$(wine --version)/winewayland.so', launcher)
+        self.assertIn(b'bwrap --dev-bind / / --ro-bind "$driver" "$stock"', launcher)
         self.assertIn(b'WAYLAND_DISPLAY', launcher)
         self.assertIn(b'unset DISPLAY', launcher)
         self.assertNotIn(b'export DISPLAY=', launcher)

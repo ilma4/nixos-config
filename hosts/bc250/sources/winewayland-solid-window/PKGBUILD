@@ -1,0 +1,30 @@
+pkgname=winewayland-solid-window
+pkgver=11.23
+pkgrel=1
+pkgdesc="Private Wine Wayland driver for solid-color Sekiro window backgrounds"
+arch=('x86_64' 'x86_64_v3')
+url="https://www.winehq.org/"
+license=('LGPL-2.1-or-later')
+depends=('bubblewrap' 'glibc' 'libxkbcommon' 'wayland' 'wine')
+makedepends=('libglvnd' 'vulkan-headers')
+source=("wine-$pkgver.tar.gz::https://codeload.github.com/wine-mirror/wine/tar.gz/refs/tags/wine-$pkgver"
+        'solid-window.patch')
+sha256sums=('8e44c3759cf8eaf123f18b447c42afa198ffa674033408717f65f54e2ad177a6'
+            'b781060997ace1da9a3c59f4d077790d0e12135691c99fd8c5a1439342ba7ffc')
+
+prepare() {
+    cd "wine-wine-$pkgver"
+    patch -Np1 --fuzz=0 -i "$srcdir/solid-window.patch"
+}
+
+build() {
+    cd "wine-wine-$pkgver"
+    ./configure --enable-win64 --without-x --without-mingw --without-freetype --with-wayland
+    make dlls/winewayland.drv/winewayland.so
+}
+
+package() {
+    # Never overwrite Wine's own driver or pin system upgrades.
+    install -Dm755 "wine-wine-$pkgver/dlls/winewayland.drv/winewayland.so" \
+        "$pkgdir/usr/lib/$pkgname/wine-$pkgver/winewayland.so"
+}

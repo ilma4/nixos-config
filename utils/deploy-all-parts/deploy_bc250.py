@@ -51,6 +51,7 @@ def bc250_bundle():
              "wlroots-shared-blend.patch", "wlroots-readback-cache.patch", "wlroots-swapchain-log.patch",
              "wlroots-fsr.patch", "wlroots-fsr-direct.patch"),
             ("gamescope-dmabuf-extent", "gamescope-dmabuf-extent", "wayland-dmabuf-extent.patch"),
+            ("winewayland-solid-window", "winewayland-solid-window", "solid-window.patch"),
         )
     }
     return (host / "receive.py").read_text(), {

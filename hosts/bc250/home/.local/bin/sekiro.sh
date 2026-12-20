@@ -15,4 +15,16 @@ unset DISPLAY
 
 cd "$WINEPREFIX/drive_c/Games/Sekiro"
 export MANGOHUD=1
-exec flock -n -o "$XDG_RUNTIME_DIR/sekiro.lock" wine ./sekiro.exe "$@"
+set -- wine ./sekiro.exe "$@"
+# The Unix driver uses Wine's private ABI. After a Wine upgrade, use
+# stock Wine until the matching driver is packaged.
+if [ "${SEKIRO_SOLID_WINDOW:-1}" = 1 ]; then
+    driver="/usr/lib/winewayland-solid-window/$(wine --version)/winewayland.so"
+    stock=/usr/lib/wine/x86_64-unix/winewayland.so
+    if [ -f "$driver" ] && [ -f "$stock" ]; then
+        set -- bwrap --dev-bind / / --ro-bind "$driver" "$stock" "$@"
+    else
+        echo "Sekiro: no matching solid-window driver; using stock Wine" >&2
+    fi
+fi
+exec flock -n -o "$XDG_RUNTIME_DIR/sekiro.lock" "$@"

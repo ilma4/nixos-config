@@ -28,7 +28,7 @@ TT_ENABLEMENT = f"etc/systemd/system/default.target.wants/{TT_GOVERNOR}"
 TT_VENDOR_UNIT = f"/usr/lib/systemd/system/{TT_GOVERNOR}"
 SYSTEMCTL = "/usr/bin/systemctl"
 PACMAN = "/usr/local/bin/pacman"  # Keep the BC250 transaction review hook informed.
-PACKAGES = {"wlroots0.20-shared-blend", "gamescope-dmabuf-extent"}
+PACKAGES = {"wlroots0.20-shared-blend", "gamescope-dmabuf-extent", "winewayland-solid-window"}
 
 
 def sha256(data):
@@ -178,7 +178,7 @@ def package_identity(*args):
 
 def plan_packages(root, packages):
     if packages.keys() != PACKAGES:
-        raise ValueError("expected both BC250 graphics packages")
+        raise ValueError("expected all BC250 graphics packages")
     pending = {}
     for name, files in packages.items():
         if "PKGBUILD" not in files or any(Path(f).name != f or f in ("", "..") for f in files):
