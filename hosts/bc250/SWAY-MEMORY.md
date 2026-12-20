@@ -29,6 +29,31 @@ processes. These are allocation sizes, not a prediction of MemAvailable.
 Use /proc/PID/smaps_rollup for CPU memory and /proc/PID/fdinfo for per-client
 GPU counters, deduplicating by drm-client-id.
 
+## Patched Gamescope on CachyOS
+
+The [Gamescope PKGBUILD](sources/gamescope-dmabuf-extent/PKGBUILD) packages
+3.17.1 with the two code changes from BC250's `~/gamescope` (8455369 and
+93ed873). Both composed output and preemptive upscale buffers skip DRM
+modifiers that cannot be sampled at the requested dimensions. This fixes
+black 4K frames without disabling DCC globally. The launcher's separate
+memory optimization is still optional.
+
+Copy the package directory to BC250 and run `makepkg -s` there as a
+regular user with base-devel installed. The package includes the matching
+64-bit Vulkan WSI layer, uses system wlroots0.20 (stock or patched) and
+omits OpenVR like the local build. Install with
+`sudo pacman -U ./gamescope-dmabuf-extent-3.17.1-1-x86_64.pkg.tar.zst`.
+To revert, install the repository package with `sudo pacman -S gamescope`.
+
+**Launcher:** sekiro.sh still selects `~/gamescope/build/install`. To use
+the package instead, set `gamescope_prefix=/usr` in the script and remove
+the `VK_IMPLICIT_LAYER_PATH` override so the loader finds system layers.
+
+Tested the extracted package with vkcube on headless Vulkan Sway with
+shared blending, 4K ICC output and 1440p FSR input. With preemptive
+upscaling both on and off, Gamescope skipped the 2560×2560-limited
+modifier, captures showed rendered content and Sway logged no import errors.
+
 ## Why the staging-buffer patch was removed
 
 The experimental staging-buffer patch prevented small swaybar updates

@@ -1,0 +1,86 @@
+# Based on Arch Linux's gamescope package, with the BC250 Wayland fixes.
+pkgname=gamescope-dmabuf-extent
+pkgver=3.17.1
+pkgrel=1
+pkgdesc="Gamescope with Wayland DMA-BUF extent checks for composition and upscaling"
+arch=('x86_64' 'x86_64_v3')
+url="https://github.com/ValveSoftware/gamescope"
+license=('BSD-2-Clause' 'BSD-3-Clause' 'LicenseRef-Reshade' 'MIT')
+depends=('glibc' 'libstdc++' 'libgcc' 'lcms2' 'libavif' 'libcap.so' 'libdecor'
+         'libdrm' 'libei' 'libinput' 'libpipewire-0.3.so' 'libx11' 'libxcb'
+         'libxcomposite' 'libxcursor' 'libxdamage' 'libxext' 'libxfixes' 'libxi'
+         'libxkbcommon.so' 'libxmu' 'libxrender' 'libxres' 'libxtst' 'libxxf86vm'
+         'luajit' 'pixman' 'sdl2' 'seatd' 'systemd-libs' 'vulkan-icd-loader'
+         'wayland' 'wlroots0.20' 'xcb-util-errors' 'xcb-util-wm' 'xorg-server-xwayland')
+makedepends=('glslang' 'hwdata' 'meson' 'ninja' 'vulkan-headers' 'wayland-protocols')
+provides=("gamescope=$pkgver")
+conflicts=('gamescope' 'gamescope-plus')
+
+# Upstream 3.17.1 and the exact submodule / Meson wrap revisions it uses.
+_gamescope=1058731efb46f634d3cec0b354aa2d40ad85b5df
+_reshade=696b14cd6006ae9ca174e6164450619ace043283
+_spirv_headers=d790ced752b5bfc06b6988baadef6eb2d16bdf96
+_vkroots=20733b938267dcac60f6ac105dbb757f9cc8df9c
+_glm=0af55ccecd98d4e5a8d1fad7de25ba429d60e863
+_stb=5736b15f7ea0ffb08dd38af21067c314d6a3aae9
+_libdisplay_info=c67a3e9bedb05ab61c7443704a1a107e76254595
+_libliftoff=8b08dc1c14fd019cc90ddabe34ad16596b0691f4
+source=(
+    "gamescope-$_gamescope.tar.gz::https://codeload.github.com/ValveSoftware/gamescope/tar.gz/$_gamescope"
+    "reshade-$_reshade.tar.gz::https://codeload.github.com/Joshua-Ashton/reshade/tar.gz/$_reshade"
+    "SPIRV-Headers-$_spirv_headers.tar.gz::https://codeload.github.com/KhronosGroup/SPIRV-Headers/tar.gz/$_spirv_headers"
+    "vkroots-$_vkroots.tar.gz::https://codeload.github.com/Joshua-Ashton/vkroots/tar.gz/$_vkroots"
+    "glm-$_glm.tar.gz::https://codeload.github.com/g-truc/glm/tar.gz/$_glm"
+    "stb-$_stb.tar.gz::https://codeload.github.com/nothings/stb/tar.gz/$_stb"
+    "libdisplay-info-$_libdisplay_info.tar.gz::https://gitlab.freedesktop.org/emersion/libdisplay-info/-/archive/$_libdisplay_info/libdisplay-info-$_libdisplay_info.tar.gz"
+    "libliftoff-$_libliftoff.tar.gz::https://gitlab.freedesktop.org/emersion/libliftoff/-/archive/$_libliftoff/libliftoff-$_libliftoff.tar.gz"
+    'wayland-dmabuf-extent.patch'
+)
+sha256sums=(
+    'eb268caf956c4d6e4e8d688160b2c17f73462159c2ec18c3806fa31174dd12ea'
+    '3aa6feda7773cc8ffa8fb012fe95e6207c776101e29198d0e0d34a0c5e339f6a'
+    '90141b3f6261dba643fe546d56b4539e61fe40e307c5c3b9985ea9fa0622ac3f'
+    '863ee36f80faa84d28e1f73b588f6f52d391d210267938a57f7a8fa14b9fd1ce'
+    'e7f187d83523f505eb38dd25d297ea6c0d4ed856d733e808f18253f5a8fa88a0'
+    'd00921d49b06af62aa6bfb97c1b136bec661dd11dd4eecbcb0da1f6da7cedb4c'
+    '34f2109f3ba5a56f4e12062210261c98214f32b5568684311aa029da518bf2fd'
+    '8de28aee6f90f47b7fc7037dcd2360166197c0b5d2033f3afdbd34f2ea1bf216'
+    'b7776c47b2ba9cef6da0ba214dec945d9c28b6070544e1f73121e90e3b774dc6'
+)
+
+prepare() {
+    cd "gamescope-$_gamescope"
+    # ~/gamescope: port of Hugo Osvaldo Barrera's fix (8455369) and the
+    # preemptive-upscale pool fix (93ed873).
+    patch -Np1 --fuzz=0 -i "$srcdir/wayland-dmabuf-extent.patch"
+    sed -i "s/^vcs_tag = .*/vcs_tag = '$pkgver--fix-dmabuf-extent'/" src/meson.build
+
+    cp -aT "../reshade-$_reshade" src/reshade
+    cp -aT "../SPIRV-Headers-$_spirv_headers" thirdparty/SPIRV-Headers
+    cp -aT "../vkroots-$_vkroots" subprojects/vkroots
+    cp -aT "../libdisplay-info-$_libdisplay_info" subprojects/libdisplay-info
+    cp -aT "../libliftoff-$_libliftoff" subprojects/libliftoff
+    cp -aT "../glm-$_glm" subprojects/glm
+    cp -aT "../stb-$_stb" subprojects/stb
+    cp -a subprojects/packagefiles/{glm,stb} subprojects/
+}
+
+build() {
+    arch-meson "gamescope-$_gamescope" build \
+        -Dforce_fallback_for=libdisplay-info,libliftoff,vkroots \
+        -Denable_openvr_support=false -Denable_tests=false -Dbenchmark=disabled
+    meson compile -C build
+}
+
+package() {
+    DESTDIR="$pkgdir" meson install -C build --skip-subprojects
+    cd "gamescope-$_gamescope"
+    local licenses="$pkgdir/usr/share/licenses/$pkgname" dep
+    install -Dm644 LICENSE "$licenses/LICENSE"
+    for dep in libdisplay-info libliftoff stb; do
+        install -Dm644 "subprojects/$dep/LICENSE" "$licenses/$dep"
+    done
+    install -Dm644 subprojects/glm/copying.txt "$licenses/glm"
+    install -Dm644 subprojects/vkroots/LICENSES/MIT.txt "$licenses/vkroots"
+    install -Dm644 thirdparty/SPIRV-Headers/LICENSE "$licenses/SPIRV-Headers"
+}
