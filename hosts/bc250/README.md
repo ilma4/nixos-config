@@ -172,8 +172,10 @@ are installed with pacman; source downloads require network access. The
 receiver installs the finished packages together, replacing the stock
 providers before deploying the home files. It rebuilds only when a package
 is missing, its installed version changes, or its PKGBUILD or patch changes.
-The next tty1 login enables shared blending; deployment doesn't restart Sway.
-Sekiro uses the system Gamescope executable and WSI layer.
+The next tty1 login enables shared blending and FSR 1; deployment doesn't restart Sway.
+Sekiro runs directly under Sway's Xwayland, not Gamescope. Focus the 4K
+display first. The launcher needs jq and flock and temporarily sets the
+display scale to 1.5 for all workspaces on that output, restoring it on exit.
 
 Package changes aren't included in file backups. To revert both packages
 run `sudo pacman -S wlroots0.20 gamescope` and restart Sway. Revert the

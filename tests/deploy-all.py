@@ -523,7 +523,7 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(set(packages), {"wlroots0.20-shared-blend", "gamescope-dmabuf-extent"})
         self.assertEqual(set(packages["wlroots0.20-shared-blend"]),
                          {"PKGBUILD", "wlroots-shared-blend.patch", "wlroots-readback-cache.patch",
-                          "wlroots-swapchain-log.patch"})
+                          "wlroots-swapchain-log.patch", "wlroots-fsr.patch"})
         self.assertEqual(set(packages["gamescope-dmabuf-extent"]), {"PKGBUILD", "wayland-dmabuf-extent.patch"})
         self.assertEqual(files["etc/systemd/zram-generator.conf"], {"link": "/dev/null"})
         units = "etc/systemd/system"
@@ -536,7 +536,10 @@ class DeploymentTest(unittest.TestCase):
         self.assertIn(b"[bc250-cachyos]", base64.b64decode(files["etc/pacman.conf"]["data"]))
         home_files = json.loads(home_payload)["files"]
         launcher = base64.b64decode(home_files[".local/bin/sekiro.sh"]["data"])
-        self.assertIn(b"exec /usr/bin/gamescope ", launcher)
+        self.assertNotIn(b"gamescope", launcher)
+        self.assertIn(b'wine ./sekiro.exe', launcher)
+        self.assertIn(b'scale 1.5', launcher)
+        self.assertIn(b'WLR_VK_FSR=1', base64.b64decode(home_files[".config/fish/config.fish"]["data"]))
         self.assertNotIn(b"VK_IMPLICIT_LAYER_PATH", launcher)
         self.assertEqual(home_files[".config/sway/status.sh"]["mode"], 0o755)
         profile = ".local/share/color/icc/Dell_U2725QE_DisplayP3_v2.icm"

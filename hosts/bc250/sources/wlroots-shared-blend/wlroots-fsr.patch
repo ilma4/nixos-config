@@ -1,0 +1,631 @@
+--- a/include/render/vulkan.h
++++ b/include/render/vulkan.h
+@@ -47,6 +47,7 @@
+ 
+ 	// we only ever need one queue for rendering and transfer commands
+ 	uint32_t queue_family;
++	bool compute;
+ 	VkQueue queue;
+ 
+ 	struct {
+@@ -186,6 +187,7 @@
+ 
+ 	// only used if source is texture
+ 	enum wlr_vk_texture_transform texture_transform;
++	bool rcas;
+ };
+ 
+ struct wlr_vk_pipeline {
+@@ -303,6 +305,11 @@
+ // Vulkan wlr_renderer implementation on top of a wlr_vk_device.
+ struct wlr_vk_renderer {
+ 	struct wlr_renderer wlr_renderer;
++	bool fsr_enabled;
++	struct wlr_vk_fsr *fsr;
++	uint64_t fsr_last_point;
++	int64_t fsr_last_ms;
++	unsigned fsr_recording;
+ 	struct wlr_backend *backend;
+ 	struct wlr_vk_device *dev;
+ 
+@@ -428,6 +435,7 @@
+ 
+ struct wlr_vk_render_pass {
+ 	struct wlr_render_pass base;
++	VkDescriptorSet easu_input;
+ 	struct wlr_vk_renderer *renderer;
+ 	struct wlr_vk_render_buffer *render_buffer;
+ 	struct wlr_vk_render_buffer_out *render_buffer_out;
+@@ -447,6 +455,11 @@
+ 	struct wl_array textures; // struct wlr_vk_render_pass_texture
+ };
+ 
++bool vulkan_fsr_init(struct wlr_vk_renderer *renderer, VkDescriptorSetLayout input);
++void vulkan_fsr_finish(struct wlr_vk_renderer *renderer);
++VkDescriptorSet vulkan_fsr_output(struct wlr_vk_renderer *renderer);
++void vulkan_fsr_dispatch(struct wlr_vk_render_pass *pass, VkCommandBuffer cb);
++
+ struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *renderer,
+ 	struct wlr_vk_render_buffer *buffer, const struct wlr_buffer_pass_options *options);
+ 
+--- a/include/wlr/types/wlr_scene.h
++++ b/include/wlr/types/wlr_scene.h
+@@ -252,6 +252,7 @@
+ 
+ 		bool gamma_lut_changed;
+ 		bool shared_blend;
++		bool fsr;
+ 		bool retry_pending;
+ 		struct wlr_gamma_control_v1 *gamma_lut;
+ 		struct wlr_color_transform *gamma_lut_color_transform;
+--- a/render/vulkan/fsr.c
++++ b/render/vulkan/fsr.c
+@@ -0,0 +1,209 @@
++#include <stdlib.h>
++#include <wlr/util/log.h>
++#include "render/vulkan.h"
++#include "render/vulkan/shaders/easu.comp.h"
++
++// One scratch image per queue, not per output buffer or game texture.
++struct wlr_vk_fsr {
++	VkImage image;
++	VkDeviceMemory memory;
++	VkImageView view;
++	VkDescriptorPool pool;
++	VkDescriptorSetLayout storage_layout;
++	VkDescriptorSet storage, sampled;
++	VkPipelineLayout layout;
++	VkPipeline pipeline;
++};
++
++void vulkan_fsr_finish(struct wlr_vk_renderer *renderer) {
++	struct wlr_vk_fsr *fsr = renderer->fsr;
++	if (!fsr) {
++		return;
++	}
++	VkDevice dev = renderer->dev->dev;
++	vkDestroyPipeline(dev, fsr->pipeline, NULL);
++	vkDestroyPipelineLayout(dev, fsr->layout, NULL);
++	vkDestroyDescriptorPool(dev, fsr->pool, NULL);
++	vkDestroyDescriptorSetLayout(dev, fsr->storage_layout, NULL);
++	vkDestroyImageView(dev, fsr->view, NULL);
++	vkDestroyImage(dev, fsr->image, NULL);
++	vkFreeMemory(dev, fsr->memory, NULL);
++	free(fsr);
++	renderer->fsr = NULL;
++}
++
++bool vulkan_fsr_init(struct wlr_vk_renderer *renderer, VkDescriptorSetLayout input) {
++	if (renderer->fsr) {
++		return true;
++	}
++	VkDevice dev = renderer->dev->dev;
++	struct wlr_vk_fsr *fsr = renderer->fsr = calloc(1, sizeof(*fsr));
++	if (!fsr) {
++		goto fail;
++	}
++	VkImageCreateInfo image = {
++		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++		.imageType = VK_IMAGE_TYPE_2D,
++		.format = VK_FORMAT_R8G8B8A8_UNORM,
++		.extent = {3840, 2160, 1},
++		.mipLevels = 1,
++		.arrayLayers = 1,
++		.samples = VK_SAMPLE_COUNT_1_BIT,
++		.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
++	};
++	if (vkCreateImage(dev, &image, NULL, &fsr->image) != VK_SUCCESS) {
++		goto fail;
++	}
++	VkMemoryRequirements req;
++	vkGetImageMemoryRequirements(dev, fsr->image, &req);
++	int type = vulkan_find_mem_type(renderer->dev, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
++		req.memoryTypeBits);
++	VkMemoryAllocateInfo alloc = {
++		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++		.allocationSize = req.size,
++		.memoryTypeIndex = type,
++	};
++	if (type < 0 || vkAllocateMemory(dev, &alloc, NULL, &fsr->memory) != VK_SUCCESS ||
++			vkBindImageMemory(dev, fsr->image, fsr->memory, 0) != VK_SUCCESS) {
++		goto fail;
++	}
++	VkImageViewCreateInfo view = {
++		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
++		.image = fsr->image,
++		.viewType = VK_IMAGE_VIEW_TYPE_2D,
++		.format = image.format,
++		.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
++	};
++	if (vkCreateImageView(dev, &view, NULL, &fsr->view) != VK_SUCCESS) {
++		goto fail;
++	}
++
++	VkDescriptorSetLayoutBinding binding = {
++		.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
++		.descriptorCount = 1,
++		.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
++	};
++	VkDescriptorSetLayoutCreateInfo storage = {
++		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
++		.bindingCount = 1,
++		.pBindings = &binding,
++	};
++	if (vkCreateDescriptorSetLayout(dev, &storage, NULL, &fsr->storage_layout) != VK_SUCCESS) {
++		goto fail;
++	}
++	VkDescriptorPoolSize sizes[] = {
++		{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
++		{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1},
++	};
++	VkDescriptorPoolCreateInfo pool = {
++		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
++		.maxSets = 2,
++		.poolSizeCount = 2,
++		.pPoolSizes = sizes,
++	};
++	if (vkCreateDescriptorPool(dev, &pool, NULL, &fsr->pool) != VK_SUCCESS) {
++		goto fail;
++	}
++	VkDescriptorSetLayout layouts[] = {input, fsr->storage_layout};
++	VkDescriptorSetAllocateInfo sets = {
++		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
++		.descriptorPool = fsr->pool,
++		.descriptorSetCount = 2,
++		.pSetLayouts = layouts,
++	};
++	VkDescriptorSet ds[2];
++	if (vkAllocateDescriptorSets(dev, &sets, ds) != VK_SUCCESS) {
++		goto fail;
++	}
++	fsr->sampled = ds[0];
++	fsr->storage = ds[1];
++	for (size_t i = 0; i < 2; i++) {
++		VkDescriptorImageInfo info = {
++			.imageView = fsr->view,
++			.imageLayout = i == 0 ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL :
++				VK_IMAGE_LAYOUT_GENERAL,
++		};
++		VkWriteDescriptorSet write = {
++			.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
++			.dstSet = ds[i],
++			.descriptorCount = 1,
++			.descriptorType = sizes[i].type,
++			.pImageInfo = &info,
++		};
++		vkUpdateDescriptorSets(dev, 1, &write, 0, NULL);
++	}
++
++	VkPipelineLayoutCreateInfo layout = {
++		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
++		.setLayoutCount = 2,
++		.pSetLayouts = layouts,
++	};
++	if (vkCreatePipelineLayout(dev, &layout, NULL, &fsr->layout) != VK_SUCCESS) {
++		goto fail;
++	}
++	VkShaderModuleCreateInfo shader = {
++		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
++		.codeSize = sizeof(easu_comp_data),
++		.pCode = easu_comp_data,
++	};
++	VkShaderModule module;
++	if (vkCreateShaderModule(dev, &shader, NULL, &module) != VK_SUCCESS) {
++		goto fail;
++	}
++	VkComputePipelineCreateInfo pipeline = {
++		.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
++		.layout = fsr->layout,
++		.stage = {
++			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
++			.stage = VK_SHADER_STAGE_COMPUTE_BIT,
++			.module = module,
++			.pName = "main",
++		},
++	};
++	VkResult res = vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &pipeline, NULL, &fsr->pipeline);
++	vkDestroyShaderModule(dev, module, NULL);
++	if (res != VK_SUCCESS) {
++		goto fail;
++	}
++	wlr_log(WLR_INFO, "FSR 1: 2560x1440 -> 3840x2160 EASU + RCAS (%zu bytes)", (size_t)req.size);
++	return true;
++
++fail:
++	wlr_log(WLR_ERROR, "Failed to initialize FSR 1, falling back to normal scaling");
++	vulkan_fsr_finish(renderer);
++	renderer->fsr_enabled = false;
++	return false;
++}
++
++VkDescriptorSet vulkan_fsr_output(struct wlr_vk_renderer *renderer) {
++	return renderer->fsr->sampled;
++}
++
++void vulkan_fsr_dispatch(struct wlr_vk_render_pass *pass, VkCommandBuffer cb) {
++	struct wlr_vk_fsr *fsr = pass->renderer->fsr;
++	// Wait for the previous frame's RCAS reads before discarding its pixels.
++	VkImageMemoryBarrier barrier = {
++		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++		.image = fsr->image,
++		.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
++		.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++		.newLayout = VK_IMAGE_LAYOUT_GENERAL,
++		.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
++	};
++	vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++		VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
++	VkDescriptorSet sets[] = {pass->easu_input, fsr->storage};
++	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fsr->pipeline);
++	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
++		fsr->layout, 0, 2, sets, 0, NULL);
++	vkCmdDispatch(cb, 3840 / 8, 2160 / 8, 1);
++
++	barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
++	barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++	barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
++	barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
++	vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
++		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
++}
+--- a/render/vulkan/meson.build
++++ b/render/vulkan/meson.build
+@@ -37,6 +37,7 @@
+ glslang_version = glslang_version_info.split('\n')[0].split(':')[-1]
+ 
+ wlr_files += files(
++	'fsr.c',
+ 	'pass.c',
+ 	'renderer.c',
+ 	'texture.c',
+--- a/render/vulkan/pass.c
++++ b/render/vulkan/pass.c
+@@ -9,6 +9,7 @@
+ #include "render/color.h"
+ #include "render/vulkan.h"
+ #include "util/matrix.h"
++#include "util/time.h"
+ 
+ static const struct wlr_render_pass_impl render_pass_impl;
+ static const struct wlr_addon_interface vk_color_transform_impl;
+@@ -89,6 +90,9 @@
+ }
+ 
+ static void render_pass_destroy(struct wlr_vk_render_pass *pass) {
++	if (pass->easu_input) {
++		pass->renderer->fsr_recording--;
++	}
+ 	struct wlr_vk_render_pass_texture *pass_texture;
+ 	wl_array_for_each(pass_texture, &pass->textures) {
+ 		wlr_drm_syncobj_timeline_unref(pass_texture->wait_timeline);
+@@ -348,7 +352,8 @@
+ 
+ 	size_t pass_textures_len = pass->textures.size / sizeof(struct wlr_vk_render_pass_texture);
+ 	size_t render_wait_cap = (1 + pass_textures_len) * WLR_DMABUF_MAX_PLANES;
+-	render_wait = calloc(render_wait_cap, sizeof(*render_wait));
++	// Reserve one extra entry for the staging timeline when EASU runs.
++	render_wait = calloc(render_wait_cap + 1, sizeof(*render_wait));
+ 	if (render_wait == NULL) {
+ 		wlr_log_errno(WLR_ERROR, "Allocation failed");
+ 		goto error;
+@@ -531,11 +536,15 @@
+ 
+ 	++idx;
+ 
++	VkPipelineStageFlags compute = pass->easu_input ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : 0;
+ 	vkCmdPipelineBarrier(stage_cb->vk, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+-		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
++		compute | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+ 		0, 0, NULL, 0, NULL, barrier_count, acquire_barriers);
++	if (pass->easu_input) {
++		vulkan_fsr_dispatch(pass, stage_cb->vk);
++	}
+ 
+-	vkCmdPipelineBarrier(render_cb->vk, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
++	vkCmdPipelineBarrier(render_cb->vk, compute | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+ 		VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL,
+ 		barrier_count, release_barriers);
+ 
+@@ -581,6 +590,17 @@
+ 		stage_submit.pWaitSemaphoreInfos = &stage_wait;
+ 	}
+ 
++	// EASU samples the client buffer in the staging submission, so move
++	// (not duplicate) all binary fence waits ahead of that first read.
++	if (pass->easu_input) {
++		stage_signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR;
++		if (stage_submit.waitSemaphoreInfoCount) {
++			render_wait[render_wait_len++] = stage_wait;
++		}
++		stage_submit.waitSemaphoreInfoCount = render_wait_len;
++		stage_submit.pWaitSemaphoreInfos = render_wait;
++		render_wait_len = 0;
++	}
+ 	renderer->stage.last_timeline_point = stage_timeline_point;
+ 
+ 	uint64_t render_timeline_point = vulkan_end_command_buffer(render_cb, renderer);
+@@ -619,6 +639,11 @@
+ 		};
+ 	}
+ 
++	if (pass->easu_input) {
++		for (uint32_t i = 0; i < render_signal_len; i++) {
++			render_signal[i].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR;
++		}
++	}
+ 	VkCommandBufferSubmitInfoKHR render_cb_info = {
+ 		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO_KHR,
+ 		.commandBuffer = render_cb->vk,
+@@ -644,6 +669,11 @@
+ 
+ 	free(render_wait);
+ 
++	if (pass->easu_input) {
++		renderer->fsr_last_point = render_timeline_point;
++		renderer->fsr_last_ms = get_current_time_msec();
++	}
++
+ 	struct wlr_vk_shared_buffer *stage_buf, *stage_buf_tmp;
+ 	wl_list_for_each_safe(stage_buf, stage_buf_tmp, &renderer->stage.buffers, link) {
+ 		if (stage_buf->allocs.size == 0) {
+@@ -880,6 +910,28 @@
+ 		color_range = WLR_COLOR_RANGE_LIMITED;
+ 	}
+ 
++	// Only the opaque, uncropped SDR game plane. Use a single immutable
++	// sampler layout for the input and scratch descriptors.
++	bool fsr = renderer->fsr_enabled && !pass->easu_input &&
++		texture->dmabuf_imported && texture->format->vk == VK_FORMAT_B8G8R8A8_UNORM &&
++		(!texture->has_alpha || options->blend_mode == WLR_RENDER_BLEND_MODE_NONE) &&
++		alpha == 1 && options->transform == WL_OUTPUT_TRANSFORM_NORMAL &&
++		(tf == WLR_COLOR_TRANSFER_FUNCTION_SRGB || tf == WLR_COLOR_TRANSFER_FUNCTION_GAMMA22) &&
++		options->texture->width == 2560 && options->texture->height == 1440 &&
++		src_box.x == 0 && src_box.y == 0 && src_box.width == 2560 && src_box.height == 1440 &&
++		dst_box.x == 0 && dst_box.y == 0 && dst_box.width == 3840 && dst_box.height == 2160 &&
++		pass->render_buffer->wlr_buffer->width == 3840 &&
++		pass->render_buffer->wlr_buffer->height == 2160;
++	if (fsr) {
++		struct wlr_vk_pipeline_layout *layout = get_or_create_pipeline_layout(renderer,
++			&(struct wlr_vk_pipeline_layout_key){ .filter_mode = WLR_SCALE_FILTER_BILINEAR });
++		fsr = layout && vulkan_fsr_init(renderer, layout->ds);
++		if (fsr && srgb_image_view) {
++			srgb_image_view = false;
++			tex_transform = WLR_VK_TEXTURE_TRANSFORM_SRGB;
++		}
++	}
++
+ 	struct wlr_vk_pipeline *pipe = setup_get_or_create_pipeline(
+ 		pass->render_setup,
+ 		&(struct wlr_vk_pipeline_key) {
+@@ -890,8 +942,9 @@
+ 					.encoding = color_encoding,
+ 					.range = color_range,
+ 				},
+-				.filter_mode = options->filter_mode,
++				.filter_mode = fsr ? WLR_SCALE_FILTER_BILINEAR : options->filter_mode,
+ 			},
++			.rcas = fsr,
+ 			.texture_transform = tex_transform,
+ 			.blend_mode = !texture->has_alpha && alpha == 1.0 ?
+ 				WLR_RENDER_BLEND_MODE_NONE : options->blend_mode,
+@@ -932,8 +985,14 @@
+ 
+ 	bind_pipeline(pass, pipe->vk);
+ 
++	VkDescriptorSet sampled = view->ds;
++	if (fsr) {
++		pass->easu_input = view->ds;
++		renderer->fsr_recording++;
++		sampled = vulkan_fsr_output(renderer);
++	}
+ 	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+-		pipe->layout->vk, 0, 1, &view->ds, 0, NULL);
++		pipe->layout->vk, 0, 1, &sampled, 0, NULL);
+ 
+ 	vkCmdPushConstants(cb, pipe->layout->vk,
+ 		VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(vert_pcr_data), &vert_pcr_data);
+--- a/render/vulkan/renderer.c
++++ b/render/vulkan/renderer.c
+@@ -20,6 +20,7 @@
+ #include <xf86drm.h>
+ 
+ #include "render/dmabuf.h"
++#include "util/env.h"
+ #include "render/pixel_format.h"
+ #include "render/vulkan.h"
+ #include "render/wlr_renderer.h"
+@@ -513,6 +514,10 @@
+ 
+ 	// Garbage collect any buffers that have remained unused for too long
+ 	int64_t now = get_current_time_msec();
++	if (renderer->fsr && !renderer->fsr_recording &&
++			renderer->fsr_last_point <= current_point && now - renderer->fsr_last_ms > 2000) {
++		vulkan_fsr_finish(renderer);
++	}
+ 	// Retain the readback image for repeated captures, not the entire session.
+ 	if (renderer->read_pixels_cache.initialized &&
+ 			renderer->read_pixels_cache.idle_since_ms > 0 &&
+@@ -1186,6 +1191,7 @@
+ 	if (res != VK_SUCCESS) {
+ 		wlr_vk_error("vkDeviceWaitIdle", res);
+ 	}
++	vulkan_fsr_finish(renderer);
+ 
+ 	for (size_t i = 0; i < VULKAN_COMMAND_BUFFERS_CAP; i++) {
+ 		struct wlr_vk_command_buffer *cb = &renderer->command_buffers[i];
+@@ -1598,7 +1604,7 @@
+ 		.binding = 0,
+ 		.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+ 		.descriptorCount = 1,
+-		.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
++		.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+ 		.pImmutableSamplers = &tex_sampler,
+ 	};
+ 
+@@ -1768,7 +1774,7 @@
+ 		return false;
+ 	}
+ 
+-	if (a->blend_mode != b->blend_mode) {
++	if (a->blend_mode != b->blend_mode || a->rcas != b->rcas) {
+ 		return false;
+ 	}
+ 
+@@ -1816,19 +1822,17 @@
+ 	VkResult res;
+ 	VkDevice dev = renderer->dev->dev;
+ 
+-	uint32_t color_transform_type = key->texture_transform;
+-
+-	VkSpecializationMapEntry spec_entry = {
+-		.constantID = 0,
+-		.offset = 0,
+-		.size = sizeof(uint32_t),
++	uint32_t constants[] = { key->texture_transform, key->rcas };
++	VkSpecializationMapEntry entries[] = {
++		{ 0, 0, sizeof(uint32_t) },
++		{ 1, sizeof(uint32_t), sizeof(uint32_t) },
+ 	};
+ 
+ 	VkSpecializationInfo specialization = {
+-		.mapEntryCount = 1,
+-		.pMapEntries = &spec_entry,
+-		.dataSize = sizeof(uint32_t),
+-		.pData = &color_transform_type,
++		.mapEntryCount = 2,
++		.pMapEntries = entries,
++		.dataSize = sizeof(constants),
++		.pData = constants,
+ 	};
+ 
+ 	VkPipelineShaderStageCreateInfo stages[2];
+@@ -2624,6 +2628,7 @@
+ 	}
+ 
+ 	renderer->dev = dev;
++	renderer->fsr_enabled = dev->compute && env_parse_bool("WLR_VK_FSR");
+ 	wlr_renderer_init(&renderer->wlr_renderer, &renderer_impl, WLR_BUFFER_CAP_DMABUF);
+ 	renderer->wlr_renderer.features.input_color_transform = true;
+ 	renderer->wlr_renderer.features.output_color_transform = true;
+--- a/render/vulkan/shaders/easu.comp
++++ b/render/vulkan/shaders/easu.comp
+@@ -0,0 +1,23 @@
++#version 450
++#extension GL_GOOGLE_include_directive : require
++
++layout(local_size_x = 8, local_size_y = 8) in;
++layout(set = 0, binding = 0) uniform sampler2D src;
++layout(set = 1, binding = 0, rgba8) writeonly uniform image2D dst;
++
++#define A_GPU 1
++#define A_GLSL 1
++#include "ffx_a.h"
++#define FSR_EASU_F 1
++vec4 FsrEasuRF(vec2 p) { return textureGather(src, p, 0); }
++vec4 FsrEasuGF(vec2 p) { return textureGather(src, p, 1); }
++vec4 FsrEasuBF(vec2 p) { return textureGather(src, p, 2); }
++#include "ffx_fsr1.h"
++
++void main() {
++	uvec4 c0, c1, c2, c3;
++	FsrEasuCon(c0, c1, c2, c3, 2560., 1440., 2560., 1440., 3840., 2160.);
++	vec3 rgb;
++	FsrEasuF(rgb, gl_GlobalInvocationID.xy, c0, c1, c2, c3);
++	imageStore(dst, ivec2(gl_GlobalInvocationID.xy), vec4(rgb, 1));
++}
+--- a/render/vulkan/shaders/meson.build
++++ b/render/vulkan/shaders/meson.build
+@@ -1,5 +1,6 @@
+ vulkan_shaders_src = [
+ 	'common.vert',
++	'easu.comp',
+ 	'texture.frag',
+ 	'quad.frag',
+ 	'output.frag',
+@@ -16,6 +17,7 @@
+ 		shader + '_spv',
+ 		output: shader + '.h',
+ 		input: shader,
++		depend_files: ['ffx_a.h', 'ffx_fsr1.h'],
+ 		command: args)
+ 
+ 	vulkan_shaders += [header]
+--- a/render/vulkan/shaders/texture.frag
++++ b/render/vulkan/shaders/texture.frag
+@@ -1,4 +1,5 @@
+ #version 450
++#extension GL_GOOGLE_include_directive : require
+ 
+ layout(set = 0, binding = 0) uniform sampler2D tex;
+ 
+@@ -13,6 +14,17 @@
+ } data;
+ 
+ layout (constant_id = 0) const int TEXTURE_TRANSFORM = 0;
++layout (constant_id = 1) const bool RCAS = false;
++
++#define A_GPU 1
++#define A_GLSL 1
++#include "ffx_a.h"
++#define FSR_RCAS_F 1
++vec4 FsrRcasLoadF(ivec2 p) {
++	return texelFetch(tex, clamp(p, ivec2(0), ivec2(3839, 2159)), 0);
++}
++void FsrRcasInputF(inout float r, inout float g, inout float b) {}
++#include "ffx_fsr1.h"
+ 
+ // Matches enum wlr_vk_texture_transform
+ #define TEXTURE_TRANSFORM_IDENTITY 0
+@@ -58,7 +70,17 @@
+ }
+ 
+ void main() {
+-	vec4 in_color = textureLod(tex, uv, 0);
++	vec4 in_color;
++	if (RCAS) {
++		// Sharpen in encoded space, before normal scene and output transforms.
++		uvec4 con;
++		FsrRcasCon(con, 0.2);
++		vec3 color;
++		FsrRcasF(color.r, color.g, color.b, uvec2(gl_FragCoord.xy), con);
++		in_color = vec4(clamp(color, 0., 1.), 1.);
++	} else {
++		in_color = textureLod(tex, uv, 0);
++	}
+ 
+ 	// Convert from pre-multiplied alpha to straight alpha
+ 	float alpha = in_color.a;
+--- a/render/vulkan/vulkan.c
++++ b/render/vulkan/vulkan.c
+@@ -496,6 +496,7 @@
+ 			graphics_found = queue_props[i].queueFlags & VK_QUEUE_GRAPHICS_BIT;
+ 			if (graphics_found) {
+ 				dev->queue_family = i;
++				dev->compute = queue_props[i].queueFlags & VK_QUEUE_COMPUTE_BIT;
+ 				break;
+ 			}
+ 		}
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -1027,6 +1027,11 @@
+ 			(int)ceilf(output_scale_x / 2.0f) : 0;
+ 		int dist_y = floor(buffer_scale_y) != buffer_scale_y ?
+ 			(int)ceilf(output_scale_y / 2.0f) : 0;
++		// EASU reads two source pixels out; RCAS adds one output pixel.
++		if (buffer->width == 2560 && buffer->height == 1440 &&
++				output_scale_x == 1.5f && output_scale_y == 1.5f && scene_output->fsr) {
++			dist_x = dist_y = 4;
++		}
+ 		// TODO: expand with per-axis distances
+ 		wlr_region_expand(&output_damage, &output_damage,
+ 			dist_x >= dist_y ? dist_x : dist_y);
+@@ -1778,6 +1783,7 @@
+ 	scene_output->output = output;
+ 	scene_output->scene = scene;
+ 	scene_output->shared_blend = env_parse_bool("WLR_VK_SHARED_BLEND");
++	scene_output->fsr = env_parse_bool("WLR_VK_FSR");
+ 	wlr_addon_init(&scene_output->addon, &output->addons, scene, &output_addon_impl);
+ 
+ 	wlr_damage_ring_init(&scene_output->damage_ring);

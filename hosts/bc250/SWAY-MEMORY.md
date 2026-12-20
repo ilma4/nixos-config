@@ -1,18 +1,55 @@
 # Sway memory during fullscreen Sekiro
 
+## Direct Xwayland and Sway FSR 1 (0.20.3-4)
+
+[sekiro.sh](home/.local/bin/sekiro.sh) runs Wine directly with in-game
+MangoHud. Focus the 4K output first. The launcher temporarily sets that
+output's Sway **scale** to 1.5, not its mode. This affects other windows
+on the output too. It restores the previous scale when Wine exits. If
+the launcher is killed with SIGKILL, restore the usual desktop manually
+with `swaymsg output DP-1 scale 1`. Without fractional scaling, fullscreen
+DXVK recreated four **4K** images even with Sekiro configured for 1440p.
+
+The managed tty1 login sets `WLR_VK_FSR=1` for the
+[patched Vulkan renderer](sources/wlroots-shared-blend/wlroots-fsr.patch).
+Restart Sway after installing; reloading the config isn't enough. The
+patch selects by geometry and format, not process name: any opaque,
+unrotated BGRA8 SDR DMA-BUF filling 3840×2160 from an uncropped 2560×1440
+source qualifies. Other draws use normal scaling. Unset the variable
+before starting Sway to compare with normal filtering at the same scale.
+
+- AMD FSR 1.0.2 EASU runs after the DMA-BUF acquire and fence waits.
+  RCAS (0.2 stops) runs in the texture shader before linearization,
+  blending and the existing Dell ICC output transform. This uses FP32,
+  not necessarily bit-identical to Gamescope's FP16 path.
+- One 33,423,360-byte RGBA8 scratch image is reused across frames. It
+  replaces Gamescope's FSR intermediate. After two seconds idle it is
+  reclaimed on command buffer acquisition once the GPU timeline permits.
+  Look for `FSR 1: 2560x1440 -> 3840x2160 EASU + RCAS` in Sway's verbose log.
+- On BC250 in private headless Sway, four 15,790,080-byte images shared
+  the same GEM inodes between Sekiro and Sway. DXVK reported Immediate.
+  This removes the three separate 4K Gamescope outputs (**95.6 MiB**)
+  compared with the previous FSR launcher. It does not remove Sway's
+  scanout or FP16 blend allocations. This is a buffer comparison, not
+  a whole-system RAM measurement. Physical VRR, latency, cursor capture
+  and combat frame times still need testing.
+
+Verified with the extracted 0.20.3-4 package, the actual launcher and
+a disposable copy of the Wine prefix. A capture confirmed gameplay at
+the Sculptor's Idol. The Khronos validation layer reported no Vulkan
+errors. After stopping Wine, the logical desktop returned to 3840×2160
+at scale 1.0 and the scratch allocation disappeared after a later redraw.
+
+## Previous Gamescope launcher measurements
+
 Tested Sway 1.12 / wlroots 0.20.3 (stock Vulkan renderer), Dell DP-1
 3840×2160 at 60 Hz, XR30, SDR with the existing ICC configuration. Both
-runs used [sekiro.sh](home/.local/bin/sekiro.sh) with Gamescope Wayland,
+runs used the former launcher with Gamescope Wayland,
 2560×1440 input, 4K FSR output, adaptive sync and MangoApp. No saved game
 was loaded. HDR switching and gameplay latency were not tested.
 
-The launcher disables preemptive upscaling by default. This keeps FSR
-enabled but saves 95.6 MiB of shared buffers. To compare frame times
-with the previous behavior in the same gameplay scene, run:
-
-```sh
-gamescope_upscale_preemptive=true ~/.local/bin/sekiro.sh
-```
+Disabling preemptive upscaling kept FSR enabled but saved 95.6 MiB of
+shared buffers. The Gamescope variables below apply only to that launcher.
 
 | Allocation before any screenshots | Preemptive on | Preemptive off |
 |---|---:|---:|
@@ -28,6 +65,93 @@ buffers became three. The saving is one pool, not separate savings in both
 processes. These are allocation sizes, not a prediction of MemAvailable.
 Use /proc/PID/smaps_rollup for CPU memory and /proc/PID/fdinfo for per-client
 GPU counters, deduplicating by drm-client-id.
+
+## Fullscreen Sekiro after loading a save
+
+Tested on BC250 with a private copy of the Wine prefix, continuing at
+the same Sculptor's Idol. The character stood still in the live scene,
+not a menu. Used headless Sway with the 0.20.3-3 patches and benchmark
+buffer rotation, Dell ICC, 4K60 10-bit output, Gamescope 3.17.1,
+1440p FSR, preemptive upscaling off and DXVK 3.2. No launcher changes.
+
+**First candidate:** set
+`GAMESCOPE_WSI_MIN_IMAGE_COUNT=2` for Gamescope. Gamescope
+advertised a minimum of two instead of three. DXVK still requested
+**three** mailbox images, down from four. Verified in the WSI log and
+Sekiro's exported GEM objects: one fewer 15,790,080-byte allocation
+(**15.1 MiB**) throughout the loaded scene. This is the game's input
+pool, not Gamescope's three 4K outputs or Sway's two scanout buffers.
+Do not set the override globally: other clients may pick different counts.
+
+**Second candidate:** replace `--mangoapp -- wine` with
+`-- env MANGOHUD=1 wine` in the Gamescope command. Shift_R+F12 showed
+and hid the overlay in the game. It now measures the game instead of
+Gamescope and scales with the 1440p input. Standalone MangoApp used
+14.1 MiB anonymous PSS and 14.4 MiB of GEM, but the in-process overlay
+also costs memory. Compare totals, not the standalone process alone.
+
+| Hidden HUD configuration | GEM MiB | Anonymous PSS MiB |
+|---|---:|---:|
+| Current MangoApp | 3607.7 | 1844.0 |
+| No overlay | 3591.7 | 1836.3 |
+| In-game MangoHud | 3595.3 | 1843.1 |
+| MangoApp, WSI minimum 2 | 3590.2 | 1843.3 |
+| In-game MangoHud, WSI minimum 2 | 3575.1 | 1839.8 |
+
+These are single-run snapshots of Sekiro, test Sway, Gamescope, its
+reapers, Xwayland and MangoApp when present. Count exported inodes once.
+Allow the screenshot cache to expire before measuring. The combined
+32.6 MiB GEM difference includes run-to-run variation; only the 15.1 MiB
+image reduction was isolated by object size and count.
+
+In settled 20-second windows, current / minimum 2 / combined gave
+60.00 / 59.99 / 60.01 Sway commits/s and 18.00 / 18.10 / 18.06 ms p95
+intervals. These are not unique frames or input latency. Test physical
+VRR and combat before making a default change.
+
+**Sway itself:** about 133 MiB VRAM and 3 MiB GTT in all cases. No
+third output buffer was needed. In wlroots 0.20.3, wlr_scene.c skips
+direct scanout when a color transform is supplied, and Vulkan pass.c
+uses two passes for the ICC LUT. A possible future optimization is a
+single shader for a sole opaque fullscreen surface that still applies
+the Dell transform. It would also have to release the existing 64 MiB
+blend image and restore composition for overlays. No such saving was
+measured here.
+
+### Immediate presentation and sharing the game's buffers
+
+These are independent choices. Tested the installed Gamescope 3.17.1
+and DXVK 3.2 under isolated headless Sway on BC250 with the same save,
+4K ICC output, 1440p input, adaptive sync requested, MangoApp hidden
+and preemptive upscaling off. No minimum image count override. Read
+DXVK's presenter log and matched DMA-BUF inodes before screenshots.
+
+| Filter | Change from launcher | DXVK mode | Game + separate Gamescope outputs |
+|---|---|---|---|
+| FSR | Add `--immediate-flips` | Mailbox | 4 × 1440p + 3 × 4K |
+| FSR | Disable Gamescope WSI | Immediate | 4 × 1440p + 3 × 4K |
+| Linear | Filter only | Mailbox | 4 × 1440p, forwarded |
+| Linear | Disable Gamescope WSI | Immediate | 4 × 1440p, forwarded |
+
+For the last row, replace `-F fsr` with `-F linear` and change the
+launcher tail to `-- env DISABLE_GAMESCOPE_WSI=1 wine ./sekiro.exe "$@"`.
+This uses Gamescope's Xwayland instead of its Vulkan bypass layer.
+The layer's minimum-image-count override no longer applies.
+
+With FSR, Gamescope must write upscaled pixels somewhere other than
+the 1440p source. Its Wayland backend forces composition and allocates
+three 4K outputs plus a private 4K intermediate. Linear scaling let Sway
+sample the same four game images. That removes 95.6 MiB of outputs and
+31.9 MiB of intermediate allocation, not necessarily that much net RAM.
+It trades away FSR. Effects requiring composition may recreate the pool.
+These counts exclude Xwayland's other buffers and Sway's own rendering
+and display buffers; forwarding is not direct scanout.
+
+DXVK's mode describes game presentation, not monitor flips. Gamescope's
+WSI layer sends mailbox to the driver and communicates the original
+mode separately. Its Wayland backend reports SupportsTearing() false,
+and Sway has allow_tearing off. No physical latency or VRR comparison
+was made. Immediate at the game does not imply immediate scanout.
 
 ## Idle desktop with the deployed shared-blend package
 
@@ -77,8 +201,7 @@ The [Gamescope PKGBUILD](sources/gamescope-dmabuf-extent/PKGBUILD) packages
 3.17.1 with the two code changes from BC250's `~/gamescope` (8455369 and
 93ed873). Both composed output and preemptive upscale buffers skip DRM
 modifiers that cannot be sampled at the requested dimensions. This fixes
-black 4K frames without disabling DCC globally. The launcher's separate
-memory optimization is still optional.
+black 4K frames without disabling DCC globally.
 
 The [BC250 deploy](README.md#applying-and-restoring) installs both patched
 packages. For a manual build, copy the package directory to BC250 and run `makepkg -s` as a
@@ -88,8 +211,7 @@ omits OpenVR like the local build. Install with
 `sudo pacman -U ./gamescope-dmabuf-extent-3.17.1-1-x86_64.pkg.tar.zst`.
 To revert, install the repository package with `sudo pacman -S gamescope`.
 
-**Launcher:** sekiro.sh uses `/usr/bin/gamescope` and leaves Vulkan layer
-discovery to the system loader. No local Gamescope checkout is needed.
+The package is still available for other uses; Sekiro no longer invokes it.
 
 Tested the extracted package with vkcube on headless Vulkan Sway with
 shared blending, 4K ICC output and 1440p FSR input. With preemptive
@@ -227,12 +349,12 @@ Copy the entire [package directory](sources/wlroots-shared-blend/) to
 BC250. From that directory, run `makepkg -s` as a regular user with
 base-devel installed. The [PKGBUILD](sources/wlroots-shared-blend/PKGBUILD)
 includes Arch's libinput 1.33 compatibility patch, shared blending,
-readback cache expiry and swapchain logging, **not** trimming or the
+readback cache expiry, swapchain logging and FSR 1, **not** trimming or the
 headless benchmark changes.
 
-To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-3-x86_64.pkg.tar.zst`
+To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-4-x86_64.pkg.tar.zst`
 and accept replacing wlroots0.20. Keep the packaged Sway binary for its
-GPU priority. Set the two environment variables above **before** starting
+GPU priority. Set the renderer, shared-blend and FSR variables **before** starting
 a new Sway session; a config reload won't replace the library.
 To revert, run `sudo pacman -S wlroots0.20` and restart Sway. This local
 package needs manual updates when upstream wlroots or its dependencies change.
@@ -379,7 +501,9 @@ output * color_profile icc /home/ilma4/.local/share/color/icc/Dell_U2725QE_Displ
 ```
 
 Point WAYLAND_DISPLAY and SWAYSOCK at the **test** session and clear DISPLAY
-when launching sekiro.sh. Check the game window is on HEADLESS-1. Compare
+when reproducing the old Gamescope tests. For the direct launcher instead
+use `xwayland force`, set DISPLAY to the private Xwayland display and
+start test Sway with `WLR_VK_FSR=1`. Check the game is on HEADLESS-1. Compare
 COMMIT intervals before screenshots; take captures only after sampling.
 For the separate simulated HDR check replace the ICC line with
 `output * hdr on`. Sway rejected HDR with an active ICC profile.

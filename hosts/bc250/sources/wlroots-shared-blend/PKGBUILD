@@ -1,8 +1,8 @@
 # Based on Arch Linux's wlroots0.20 package (Robin Candau).
 pkgname=wlroots0.20-shared-blend
 pkgver=0.20.3
-pkgrel=3
-pkgdesc="Wayland compositor library with opt-in shared Vulkan blend images"
+pkgrel=4
+pkgdesc="Wayland compositor library with opt-in shared Vulkan blend images and FSR 1"
 arch=('x86_64' 'x86_64_v3')
 url="https://gitlab.freedesktop.org/wlroots/wlroots"
 license=('MIT')
@@ -16,16 +16,23 @@ optdepends=('xorg-xwayland: Xwayland support'
             'vulkan-validation-layers: Vulkan renderer diagnostics')
 provides=("wlroots0.20=$pkgver" 'libwlroots-0.20.so')
 conflicts=('wlroots0.20')
+_fsr=https://raw.githubusercontent.com/GPUOpen-Effects/FidelityFX-FSR/v1.0.2/ffx-fsr
 source=("$url/-/archive/$pkgver/wlroots-$pkgver.tar.gz"
         "libinput_1.33_support.patch::$url/-/commit/34faf7a8f48513729856b505324b9dcefc5247c9.patch"
         'wlroots-shared-blend.patch'
         'wlroots-readback-cache.patch'
-        'wlroots-swapchain-log.patch')
+        'wlroots-swapchain-log.patch'
+        'wlroots-fsr.patch'
+        "$_fsr/ffx_a.h"
+        "$_fsr/ffx_fsr1.h")
 sha256sums=('5824878b5fde4092656406ff9aa95057329ad4ab62b8e3b346e7afbe6137379f'
             '2593618feeabf2471130cc58d4951c30d8c6251733407d4be25dadb21cd208c4'
             'dcce9cad8ebf9e5f111caf7641b4cd6aa93d572950c68524a4beb7cd7e1af1cf'
             '1578ff640c60848f5a2fc8bd5c68222957974c93993b0bebf4edc06e8af44506'
-            '0d5614c003da38ff11ecbdf31faf5a506a66e78454b0b575bb3d010bd2f55851')
+            '0d5614c003da38ff11ecbdf31faf5a506a66e78454b0b575bb3d010bd2f55851'
+            '86ab05cadfffdbd0d655986e2d275e0c560ac2036618ae192e5dce7663f7f4b5'
+            'f60e2722fcd13989523b9164d776ab382b3692791767f3bf8bb19967f763f3fb'
+            '93c3922362ea7fc99cbcc698ca30c98de4f8c246d1fbb0b09e015ddef38ce3a5')
 
 prepare() {
     cd "wlroots-$pkgver"
@@ -33,6 +40,8 @@ prepare() {
     patch -Np1 --fuzz=0 -i "$srcdir/wlroots-shared-blend.patch"
     patch -Np1 --fuzz=0 -i "$srcdir/wlroots-readback-cache.patch"
     patch -Np1 --fuzz=0 -i "$srcdir/wlroots-swapchain-log.patch"
+    patch -Np1 --fuzz=0 -i "$srcdir/wlroots-fsr.patch"
+    cp "$srcdir"/ffx_{a,fsr1}.h render/vulkan/shaders/
 }
 
 build() {
@@ -44,4 +53,5 @@ build() {
 package() {
     DESTDIR="$pkgdir" ninja -C build install
     install -Dm644 "wlroots-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" ffx_{a,fsr1}.h
 }
