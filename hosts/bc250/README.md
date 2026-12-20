@@ -57,6 +57,19 @@ Normal deployment does not stage or flash firmware.
   if needed. It compiles as `ilma4` without changing the login user's
   default toolchain, then installs the built helpers as root.
 
+## ModemManager and udev memory
+
+BC250 doesn't use cellular networking. We removed `modemmanager` with
+`sudo pacman -R modemmanager` and kept `usb_modeswitch` explicitly installed.
+This is a manual package choice, not enforced by deploy. Reinstall
+`modemmanager` if NetworkManager needs cellular support.
+
+Even with ModemManager inactive, `systemd-udevd` loaded its 27 rules.
+In isolated fresh starts on BC250 with systemd 262.2, omitting those rules
+while keeping USB mode switching saved about 604 KiB of anonymous memory
+(`Pss_Anon` in `/proc/PID/smaps_rollup`). Reloading the live daemon after
+removal didn't reduce its footprint: it remained at about 4 MiB.
+
 ## SSH provisioning and memory comparison
 
 Before deploying the Dropbear units on a fresh installation, install
