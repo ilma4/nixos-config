@@ -2,6 +2,8 @@
 keychron_device=/dev/input/by-id/usb-Keychron_Keychron_Link-if01-event-joystick
 
 printf '%s\n' '{"version":1}' '[' '[]'
+previous=
+ticks=0
 while :; do
     hdr=$(swaymsg -t get_outputs -r 2>/dev/null | jq -r '
         [.[] | select(.active)] |
@@ -24,8 +26,7 @@ while :; do
         keychron_color='#f38ba8'
     fi
 
-    # When swaybar closes the pipe, jq gets SIGPIPE, not this shell.
-    jq -cnr \
+    line=$(jq -cnr \
         --arg hdr "${hdr:-HDR: N/A}" \
         --arg keychron "$keychron" \
         --arg keychron_color "$keychron_color" \
@@ -38,6 +39,15 @@ while :; do
                 {name: "bc250-kernel-update", full_text: $kernel, color: "#f9e2af"}
             else empty end),
             {name: "clock", full_text: $clock}
-        ] | tojson)' || exit
+        ] | tojson)') || exit
+
+    # Redrawing every second keeps large Vulkan staging buffers alive.
+    # Leave more than wlroots' 10s idle timeout between unchanged frames.
+    ticks=$((ticks + 1))
+    if [ "$line" != "$previous" ] || [ "$ticks" -ge 15 ]; then
+        printf '%s\n' "$line" || exit
+        previous=$line
+        ticks=0
+    fi
     sleep 1
 done
