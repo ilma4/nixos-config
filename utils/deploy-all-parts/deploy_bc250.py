@@ -45,9 +45,10 @@ def bc250_bundle():
     # Only send tracked build inputs, never local makepkg output or benchmark patches.
     payloads["system"]["packages"] = {
         name: {file: base64.b64encode((host / "sources" / folder / file).read_bytes()).decode("ascii")
-               for file in ("PKGBUILD", patch)}
-        for name, folder, patch in (
-            ("wlroots0.20-shared-blend", "wlroots-shared-blend", "wlroots-shared-blend.patch"),
+               for file in ("PKGBUILD", *patches)}
+        for name, folder, *patches in (
+            ("wlroots0.20-shared-blend", "wlroots-shared-blend",
+             "wlroots-shared-blend.patch", "wlroots-readback-cache.patch"),
             ("gamescope-dmabuf-extent", "gamescope-dmabuf-extent", "wayland-dmabuf-extent.patch"),
         )
     }

@@ -29,6 +29,48 @@ processes. These are allocation sizes, not a prediction of MemAvailable.
 Use /proc/PID/smaps_rollup for CPU memory and /proc/PID/fdinfo for per-client
 GPU counters, deduplicating by drm-client-id.
 
+## Idle desktop with the deployed shared-blend package
+
+**Decision:** Keep Vulkan, native 4K, 10-bit output and the Dell ICC
+profile. Do not switch to GLES2, lower the output resolution or color
+depth, disable ICC, or reintroduce the staging-buffer patch to save
+memory. The comparisons below document rejected alternatives.
+
+On the physical 4K60 Dell (SDR, 10-bit, ICC, no Steam or Gamescope),
+Sway 1.12 with wlroots0.20-shared-blend 0.20.3-1 had **67.1 MiB PSS**:
+16.5 anonymous, 50.4 file-backed and 0.2 shared memory. Swaybar was
+another 13.4 MiB PSS (4.5 anonymous). No swaybg process was running.
+
+Separately, Sway's deduplicated GEM allocations were 136.4 MiB VRAM
+and 64.4 MiB GTT. The largest were two 31.9 MiB outputs, **one** 64.0 MiB
+blend image and a 60.7 MiB GTT upload buffer. The latter was still there
+two minutes later. Don't add GEM sizes to process PSS as unique RAM.
+
+Compared fresh headless sessions on the same GPU with the installed
+Sway binary, Xwayland disabled, the managed status command and one
+output buffer, before taking screenshots:
+
+| Renderer and mode | VRAM + GTT (MiB) | Anonymous PSS (MiB) |
+|---|---:|---:|
+| Vulkan 4K, 10-bit, ICC | 106.1 | 11.3 |
+| GLES2 4K, 10-bit | 45.9 | 20.0 |
+| Vulkan 1440p, 10-bit, ICC | 58.0 | not sampled |
+
+GLES2 avoided the blend image but increased anonymous PSS. The installed
+sway-output(5) says ICC requires Vulkan, even though Sway accepted the
+command with GLES2. Keep Vulkan for the Dell profile. Requesting 8-bit
+or omitting ICC on Vulkan did not remove the 4K blend image. Reducing
+the **output** to 1440p would save about 69 MiB with two output buffers
+and one blend image (estimate from measured sizes), but gives up native
+4K. Lowering just the game's input resolution doesn't do this.
+
+To reproduce transient staging use, open foot in the headless session
+for two seconds, then sample GEM after it closes. A tiled terminal left
+a 61.6 MiB GTT buffer at 20 seconds from launch, gone by 36 seconds;
+with foot -F the 63.3 MiB buffer was gone by 22 seconds. The desktop
+can retain large uploads, but these tests and the fullscreen results
+below don't establish a lasting gaming benefit from patching staging.
+
 ## Patched Gamescope on CachyOS
 
 The [Gamescope PKGBUILD](sources/gamescope-dmabuf-extent/PKGBUILD) packages
@@ -68,8 +110,39 @@ Wait for startup to settle and take measurements before screenshots.
 During run two, a 4K grim capture coincided
 with a third output buffer, another FP16 image and a 31.6 MiB readback
 allocation (~128 MiB total). All three remained after exiting the game.
-Check swapchain slot retention and Vulkan read_pixels_cache in wlroots
-before attributing that memory to the game.
+
+### Screenshot readback cache
+
+Starting with 0.20.3-2, the package applies the
+[readback cache patch](sources/wlroots-shared-blend/wlroots-readback-cache.patch)
+automatically for Vulkan, independently of shared blending.
+
+This is separate from the rejected upload staging patch. In wlroots
+0.20.3, Vulkan's read_pixels_cache keeps the last image for reuse until
+the requested size or format changes or the renderer is destroyed.
+On BC250, grim left a 33,177,600-byte GTT allocation (3840×2160×4).
+Following up with grim -s 0.5 did not shrink it.
+
+Compared two temporary shared-blend builds in isolated 4K headless
+sessions with the Dell ICC profile, 10-bit output and a static bar.
+The prototype marked the cache busy before recording the copy, marked
+it idle after successful synchronous readback and unmap, and destroyed
+the image and freed its memory on the next command buffer acquisition
+after 10 seconds idle. This needs rendering activity, not just time.
+
+| Sway GTT (MiB) | Baseline | Prototype |
+|---|---:|---:|
+| Before capture | 4.53 | 4.53 |
+| After two grim captures | 36.27 | 36.27 |
+| After 12 seconds and a workspace change | 36.27 | 4.62 |
+| After capturing again | 36.27 | 36.27 |
+
+All PPM hashes matched, including after reallocation. Repeated with
+the headless benchmark patch and ten consecutive captures: same saving,
+two output buffers throughout, no third slot reproduced. No swapchain
+saving is included. This saves **31.6 MiB only after capture**, not on
+a fresh desktop. Neither build was installed. Physical gameplay,
+continuous recording, Vulkan validation and error paths remain untested.
 
 ## Shared FP16 intermediate
 
@@ -102,10 +175,10 @@ sets both variables. Do not replace the live system library for testing.
 Copy the entire [package directory](sources/wlroots-shared-blend/) to
 BC250. From that directory, run `makepkg -s` as a regular user with
 base-devel installed. The [PKGBUILD](sources/wlroots-shared-blend/PKGBUILD)
-includes Arch's libinput 1.33 compatibility patch and the shared blend
-patch, **not** the headless benchmark changes.
+includes Arch's libinput 1.33 compatibility patch, shared blending and
+readback cache expiry, **not** the headless benchmark changes.
 
-To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-1-x86_64.pkg.tar.zst`
+To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-2-x86_64.pkg.tar.zst`
 and accept replacing wlroots0.20. Keep the packaged Sway binary for its
 GPU priority. Set the two environment variables above **before** starting
 a new Sway session; a config reload won't replace the library.
