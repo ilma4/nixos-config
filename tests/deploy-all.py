@@ -59,6 +59,9 @@ class DeploymentTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
         self.cache_file = self.home / "status.json"
+        # A missing mock must never allow a deployment test to reach a real host.
+        (self.home / "ssh").symlink_to(shutil.which("false"))
+        self.enterContext(patch.dict(os.environ, PATH=f"{self.home}{os.pathsep}{os.environ['PATH']}"))
         # Run worker entry points in this interpreter so deployment commands
         # remain mocked. The dashboard integration tests use real subprocesses.
         def inline_workers(commands, deps, history, *, groups):
@@ -516,6 +519,10 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(json.loads(system_source), receiver)
         self.assertEqual(json.loads(home_source), receiver)
         files = json.loads(system_payload)["files"]
+        packages = json.loads(system_payload)["packages"]
+        self.assertEqual(set(packages), {"wlroots0.20-shared-blend", "gamescope-dmabuf-extent"})
+        self.assertEqual(set(packages["wlroots0.20-shared-blend"]), {"PKGBUILD", "wlroots-shared-blend.patch"})
+        self.assertEqual(set(packages["gamescope-dmabuf-extent"]), {"PKGBUILD", "wayland-dmabuf-extent.patch"})
         self.assertEqual(files["etc/systemd/zram-generator.conf"], {"link": "/dev/null"})
         units = "etc/systemd/system"
         governor = "cyan-skillfish-governor.service"
@@ -526,6 +533,9 @@ class DeploymentTest(unittest.TestCase):
                       base64.b64decode(drop_in["data"]))
         self.assertIn(b"[bc250-cachyos]", base64.b64decode(files["etc/pacman.conf"]["data"]))
         home_files = json.loads(home_payload)["files"]
+        launcher = base64.b64decode(home_files[".local/bin/sekiro.sh"]["data"])
+        self.assertIn(b"exec /usr/bin/gamescope ", launcher)
+        self.assertNotIn(b"VK_IMPLICIT_LAYER_PATH", launcher)
         self.assertEqual(home_files[".config/sway/status.sh"]["mode"], 0o755)
         profile = ".local/share/color/icc/Dell_U2725QE_DisplayP3_v2.icm"
         self.assertEqual(home_files[profile]["mode"], 0o600)
@@ -566,6 +576,12 @@ class DeploymentTest(unittest.TestCase):
             ))
         self.assertEqual([call.args[:2] for call in request.call_args_list],
                          [("check", "system"), ("check", "home")])
+
+    def test_bc250_package_drift_is_pending_without_file_changes(self):
+        with patch.object(bc250, "bc250_request", side_effect=(
+            {"drift": [], "packages": ["gamescope-dmabuf-extent"]}, {"drift": []},
+        )):
+            self.assertEqual(bc250.live_bc250(), ("pending", "packages: gamescope-dmabuf-extent"))
 
     def test_bc250_inactive_governor_is_pending_without_file_drift(self):
         with patch.object(bc250, "bc250_request", side_effect=(
@@ -642,10 +658,12 @@ class DeploymentTest(unittest.TestCase):
             patch.object(repo, "clean_revision", return_value=REVISION),
             patch.object(repo, "publish", return_value=REVISION),
             patch.object(targets, "live_status", return_value=("pending", "old")),
+            patch.object(bc250, "deploy_bc250", return_value="files updated") as bc250_apply,
             patch.object(hosts, "deploy_host",
                          side_effect=(REVISION, "b" * 40, core.DeployError("failed"))),
         ):
             self.assertEqual(deploy.deploy("hosts", self.cache_file, {}, yes=True), 1)
+        bc250_apply.assert_called_once()
         saved = storage.load_cache(self.cache_file)
         self.assertEqual(saved["nas"]["inputs"], {"revision": "b" * 40})
         self.assertNotIn("deployed_at", saved["quicksilver"])
@@ -1765,6 +1783,39 @@ class BC250ReceiverTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_package_transaction_stamps_only_verified_builds(self):
+        r = self.receiver
+        packages = json.loads(bc250.bc250_bundle()[1]["system"])["packages"]
+        versions = {name: f"{name} 1-1" for name in packages}
+        def build(stage, name, files):
+            return stage / f"{name}.pkg.tar.zst", versions[name]
+
+        with (patch.object(r, "package_identity", side_effect=lambda op, name: versions.get(name)),
+              patch.object(r, "build_package", side_effect=build),
+              patch.object(r.subprocess, "run") as run,
+              patch.object(r.tempfile, "TemporaryDirectory", return_value=nullcontext(str(self.root)))):
+            pending = r.plan_packages(self.root, packages)
+            self.assertEqual(set(pending), set(packages))
+            run.side_effect = subprocess.CalledProcessError(1, "pacman")
+            with self.assertRaises(subprocess.CalledProcessError):
+                r.install_packages(pending)
+            self.assertFalse((self.root / r.SYSTEM_STATE).exists())
+            run.side_effect = None
+            run.reset_mock()
+            r.install_packages(pending)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], [
+                r.PACMAN, "-U", "--noconfirm", "--ask=4",
+                *(str(self.root / f"{name}.pkg.tar.zst") for name in packages),
+            ])
+            self.assertEqual(r.plan_packages(self.root, packages), {})
+            name = "gamescope-dmabuf-extent"
+            for identity in (None, f"{name} 2-1"):
+                with patch.dict(versions, {name: identity}):
+                    self.assertEqual(list(r.plan_packages(self.root, packages)), [name])
+            packages[name]["wayland-dmabuf-extent.patch"] = "bmV3"
+            self.assertEqual(list(r.plan_packages(self.root, packages)), [name])
 
     def test_only_changed_paths_are_replaced_and_backed_up(self):
         old = self.root / ".config/sway/config"

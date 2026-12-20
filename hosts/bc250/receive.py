@@ -1,4 +1,4 @@
-"""One-shot SSH receiver for the BC250 file trees. No checkout needed on BC250."""
+"""One-shot SSH receiver for BC250 files and packages. No remote checkout needed."""
 
 import base64
 import hashlib
@@ -27,6 +27,8 @@ TT_GOVERNOR = "cyan-skillfish-governor.service"
 TT_ENABLEMENT = f"etc/systemd/system/default.target.wants/{TT_GOVERNOR}"
 TT_VENDOR_UNIT = f"/usr/lib/systemd/system/{TT_GOVERNOR}"
 SYSTEMCTL = "/usr/bin/systemctl"
+PACMAN = "/usr/local/bin/pacman"  # Keep the BC250 transaction review hook informed.
+PACKAGES = {"wlroots0.20-shared-blend", "gamescope-dmabuf-extent"}
 
 
 def sha256(data):
@@ -170,6 +172,76 @@ def replace(path, value):
         staged.replace(path)
 
 
+def package_identity(*args):
+    return subprocess.check_output(["/usr/bin/pacman", *args], text=True, stderr=subprocess.PIPE).strip()
+
+
+def plan_packages(root, packages):
+    if packages.keys() != PACKAGES:
+        raise ValueError("expected both BC250 graphics packages")
+    pending = {}
+    for name, files in packages.items():
+        if "PKGBUILD" not in files or any(Path(f).name != f or f in ("", "..") for f in files):
+            raise ValueError(f"invalid build inputs for {name}")
+        stamp = destination(root, f"{SYSTEM_STATE}/{name}.sha256")
+        key = sha256(json.dumps(files, sort_keys=True).encode())
+        try:
+            installed = package_identity("-Q", name)
+        except subprocess.CalledProcessError:
+            installed = None
+        if not installed or read_current(stamp, 0o644) != build_stamp(key, installed.encode()):
+            pending[name] = (files, stamp, key)
+    return pending
+
+
+def build_package(stage, name, files):
+    builder = pwd.getpwnam(BUILDER)
+    work = stage / name
+    work.mkdir(mode=0o700)
+    for filename, encoded in files.items():
+        path = work / filename
+        path.write_bytes(base64.b64decode(encoded, validate=True))
+        path.chmod(0o644)
+    os.chown(work, builder.pw_uid, builder.pw_gid)
+    # Isolate makepkg from personal configuration and old build outputs.
+    user = dict(user=builder.pw_uid, group=builder.pw_gid, extra_groups=[], cwd=work,
+                env={"HOME": str(work), "USER": BUILDER, "LOGNAME": BUILDER,
+                     "PATH": "/usr/bin", "PACMAN": PACMAN}, check=True)
+    subprocess.run(["/usr/bin/makepkg", "--syncdeps", "--noconfirm"],
+                   **user, stdout=sys.stderr)
+    # Copy out as the builder, then inspect and install the same root-owned bytes.
+    outputs = list(work.glob(f"{name}-[0-9]*.pkg.tar.zst"))
+    if len(outputs) != 1:
+        raise ValueError(f"expected a single package archive for {name}")
+    archive = stage / outputs[0].name
+    with archive.open("wb") as output:
+        subprocess.run(["/usr/bin/cat", "--", str(outputs[0])], **user, stdout=output)
+    identity = package_identity("-Qp", str(archive))
+    if not identity.startswith(name + " "):
+        raise ValueError(f"expected {name}, built {identity}")
+    return archive, identity
+
+
+def install_packages(pending):
+    if not pending:
+        return []
+    with tempfile.TemporaryDirectory(prefix="bc250-pkgs-", dir="/var/tmp") as tmp:
+        stage = Path(tmp)
+        stage.chmod(0o755)
+        built = {name: build_package(stage, name, files)
+                 for name, (files, _, _) in pending.items()}
+        # ALPM_QUESTION_CONFLICT_PKG: replace the stock providers in one transaction.
+        subprocess.run([PACMAN, "-U", "--noconfirm", "--ask=4",
+                        *(str(path) for path, _ in built.values())], check=True, stdout=sys.stderr)
+        for name, (_, identity) in built.items():
+            if package_identity("-Q", name) != identity:
+                raise ValueError(f"pacman did not install {identity}")
+        for name, (_, identity) in built.items():
+            _, stamp, key = pending[name]
+            replace(stamp, (build_stamp(key, identity.encode()), 0o644))
+    return list(built)
+
+
 def save_backup(state, root, changes):
     state.mkdir(parents=True, exist_ok=True)
     backup = Path(tempfile.mkdtemp(prefix="backup-", dir=state))
@@ -256,14 +328,18 @@ def main():
     request = json.load(sys.stdin)
     changes = payload_files(root, scope, request["files"])
     builds = plan_builds(root, request["sources"]) if system else []
+    packages = plan_packages(root, request["packages"]) if system else {}
     start_tt = manages_tt_governor(scope, request["files"])
     if action == "check":
         result = {
             "drift": [str(path) for path in changes] + [str(build[3]) for build in builds],
             "inactive": inactive_services(start_tt),
+            "packages": list(packages),
         }
     else:
         result = apply(root, scope, changes, builds, start_tt=start_tt)
+        # The managed pacman wrapper and review hook must be in place first.
+        result["installed"] = install_packages(packages)
     print(json.dumps(result))
 
 

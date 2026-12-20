@@ -9,8 +9,8 @@ from the repository with:
 
 The usual clean Jujutsu revision requirement applies (or use
 `bc250 --revision REVSET`). BC250 is also in the default and `hosts` plans.
-`status --refresh` compares the installed files, modes, links, and built
-helpers with the selected checkout and checks whether the TT governor is
+`status --refresh` compares the installed files, modes, links, built
+helpers and graphics packages with the selected checkout and checks whether the TT governor is
 running. The explicit BC250 command doesn't need
 Nix on either end, doesn't push, and doesn't install a deployment daemon.
 
@@ -129,6 +129,20 @@ See [S3 resume problems and workarounds](S3.md) for the failed and
 successful tests, recovery notes, and verification commands.
 
 ## Applying and restoring
+
+The BC250 job builds [patched wlroots and Gamescope](SWAY-MEMORY.md)
+as `ilma4` using makepkg. Install base-devel first. Missing build dependencies
+are installed with pacman; source downloads require network access. The
+receiver installs the finished packages together, replacing the stock
+providers before deploying the home files. It rebuilds only when a package
+is missing, its installed version changes, or its PKGBUILD or patch changes.
+The next tty1 login enables shared blending; deployment doesn't restart Sway.
+Sekiro uses the system Gamescope executable and WSI layer.
+
+Package changes aren't included in file backups. To revert both packages
+run `sudo pacman -S wlroots0.20 gamescope` and restart Sway. Revert the
+deployment changes as well before deploying again, or it will reinstall
+the patched packages.
 
 BC250 needs working SSH, noninteractive sudo, and its existing CachyOS packages
 and mirrorlists. Rebuilding the helpers requires the `rustup` package and a

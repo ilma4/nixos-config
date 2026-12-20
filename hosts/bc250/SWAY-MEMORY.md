@@ -38,16 +38,16 @@ modifiers that cannot be sampled at the requested dimensions. This fixes
 black 4K frames without disabling DCC globally. The launcher's separate
 memory optimization is still optional.
 
-Copy the package directory to BC250 and run `makepkg -s` there as a
+The [BC250 deploy](README.md#applying-and-restoring) installs both patched
+packages. For a manual build, copy the package directory to BC250 and run `makepkg -s` as a
 regular user with base-devel installed. The package includes the matching
 64-bit Vulkan WSI layer, uses system wlroots0.20 (stock or patched) and
 omits OpenVR like the local build. Install with
 `sudo pacman -U ./gamescope-dmabuf-extent-3.17.1-1-x86_64.pkg.tar.zst`.
 To revert, install the repository package with `sudo pacman -S gamescope`.
 
-**Launcher:** sekiro.sh still selects `~/gamescope/build/install`. To use
-the package instead, set `gamescope_prefix=/usr` in the script and remove
-the `VK_IMPLICIT_LAYER_PATH` override so the loader finds system layers.
+**Launcher:** sekiro.sh uses `/usr/bin/gamescope` and leaves Vulkan layer
+discovery to the system loader. No local Gamescope checkout is needed.
 
 Tested the extracted package with vkcube on headless Vulkan Sway with
 shared blending, 4K ICC output and 1440p FSR input. With preemptive
@@ -71,7 +71,7 @@ allocation (~128 MiB total). All three remained after exiting the game.
 Check swapchain slot retention and Vulkan read_pixels_cache in wlroots
 before attributing that memory to the game.
 
-## Shared FP16 intermediate (opt-in, not deployed)
+## Shared FP16 intermediate
 
 On BC250, sharing a Vulkan blend image reduced two 67,141,632-byte
 allocations to one (**64.0 MiB saved**). Both XR30 output buffers stayed
@@ -82,8 +82,8 @@ headless Sway. Direct scanout would bypass this rendering work.
 wlroots 0.20.3. Apply with `patch -p1 --fuzz=0` from its source directory.
 Enable with `WLR_RENDERER=vulkan WLR_VK_SHARED_BLEND=1` in Sway's environment
 at startup. Unset the second variable to disable sharing. This is a local
-wlroots patch, **not** a stock Sway option. The normal BC250 deploy does
-not install it. Do not replace the live system library for testing.
+wlroots patch, **not** a stock Sway option. The managed tty1 Fish login
+sets both variables. Do not replace the live system library for testing.
 
 - FP16 images are reference-counted per renderer, scene output and extent.
   The existing framebuffer teardown waits for queued work; no new

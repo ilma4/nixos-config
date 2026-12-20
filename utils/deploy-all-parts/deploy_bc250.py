@@ -42,6 +42,15 @@ def bc250_bundle():
         path.name: base64.b64encode(path.read_bytes()).decode("ascii")
         for path in (host / "sources/hibernate/keep.rs", host / "sources/codex/transaction.rs")
     }
+    # Only send tracked build inputs, never local makepkg output or benchmark patches.
+    payloads["system"]["packages"] = {
+        name: {file: base64.b64encode((host / "sources" / folder / file).read_bytes()).decode("ascii")
+               for file in ("PKGBUILD", patch)}
+        for name, folder, patch in (
+            ("wlroots0.20-shared-blend", "wlroots-shared-blend", "wlroots-shared-blend.patch"),
+            ("gamescope-dmabuf-extent", "gamescope-dmabuf-extent", "wayland-dmabuf-extent.patch"),
+        )
+    }
     return (host / "receive.py").read_text(), {
         scope: json.dumps(payload, sort_keys=True, separators=(",", ":"))
         for scope, payload in payloads.items()
@@ -56,8 +65,8 @@ def bc250_request(action, scope, receiver, payload):
                  '{"__name__": "__main__"})')
     python = ("/usr/bin/python", "-I", "-c", bootstrap, action, scope)
     command = shlex.join(("sudo", "-n", *python) if scope == "system" else python)
-    # The system receiver may need to download and unpack the Rust toolchain.
-    timeout = (600 if scope == "system" else 180) if action == "apply" else 20
+    # Allow for toolchain downloads, dependency review and both native builds.
+    timeout = (3600 if scope == "system" else 180) if action == "apply" else 20
     result = core.probe(*core.PROBE_SSH, "--", cfg.BC250, command,
                         input=json.dumps(receiver) + "\n" + payload, timeout=timeout)
     return json.loads(result.stdout)
@@ -65,12 +74,15 @@ def bc250_request(action, scope, receiver, payload):
 
 def deploy_bc250(receiver, payloads):
     total = 0
+    installed = []
     for scope, payload in payloads.items():
         result = bc250_request("apply", scope, receiver, payload)
         total += result["updated"]
+        installed.extend(result.get("installed", []))
         if result["backup"]:
             print(f"{cfg.BC250}: {scope} backup: {result['backup']}", flush=True)
-    return f"{cfg.BC250}: {total} file(s) updated"
+    detail = f"{cfg.BC250}: {total} file(s) updated"
+    return detail + (f"; installed: {', '.join(installed)}" if installed else "")
 
 
 def live_bc250():
@@ -79,6 +91,8 @@ def live_bc250():
     drift = [path for check in checks for path in check["drift"]]
     inactive = [unit for check in checks for unit in check.get("inactive", [])]
     pending = []
+    if packages := checks[0].get("packages"):
+        pending.append("packages: " + ", ".join(packages))
     if drift:
         preview = ", ".join(drift[:4])
         more = f", and {len(drift) - 4} more" if len(drift) > 4 else ""
