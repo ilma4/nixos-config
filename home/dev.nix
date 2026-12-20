@@ -153,6 +153,7 @@ in {
           nodejs
           bun
           uv
+          python3Packages.huggingface-hub
         ]
         ++ lib.optional config.i4.dev.rust (let
           toolchain = pkgs.rust-bin.stable.latest;
