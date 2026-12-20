@@ -1,5 +1,125 @@
 # Sway memory during fullscreen Sekiro
 
+## Why Wine keeps a white window behind the game
+
+**The Wine-side experiment avoided two 33.75 MiB allocations during
+loaded gameplay.** One is a shared CPU buffer, the other a private
+GPU texture. This is not a measured 67.5 MiB increase in MemAvailable.
+The [experimental Wine patch](sources/wine-solid-window-experiment.patch)
+is not installed or part of any package.
+
+### Two surfaces, not two copies of the game
+
+1. Wine maps the Windows top-level window as an xdg-toplevel. Its
+   ordinary Windows painting (GDI) needs a backing bitmap. Wine's
+   [Wayland window driver](https://github.com/wine-mirror/wine/blob/wine-11.23/dlls/winewayland.drv/window_surface.c)
+   copies damaged pixels into a shared-memory buffer and keeps the
+   latest contents for later partial updates. Here the visible area
+   was **opaque white**: XRGB8888 ignores the high byte of 0x00ffffff.
+   The trace identifies the paint path, not who chose white.
+2. [Vulkan](https://github.com/wine-mirror/wine/blob/wine-11.23/dlls/winewayland.drv/vulkan.c)
+   presents on a separate [desynchronized subsurface](https://github.com/wine-mirror/wine/blob/wine-11.23/dlls/winewayland.drv/wayland_surface.c#L1412-L1456).
+   It can update independently but needs its parent mapped. Detaching
+   the parent's buffer would also hide the child. This is **not**
+   Wine's transparent ARGB dummy in `wayland_surface_ensure_contents`:
+   the trace shows the normal XRGB window flush.
+3. [wlroots imports the committed buffer](https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/0.20.3/types/wlr_compositor.c#L407-446)
+   before deciding what needs to be drawn. Occlusion avoids drawing
+   the parent but doesn't discard its texture. A later frame can expose
+   the parent without a new paint. This is unrelated to Sway's wallpaper.
+
+Why 2304 rows? Wine [rounds the window bitmap](https://github.com/wine-mirror/wine/blob/wine-11.23/dlls/win32u/window.c#L2199-L2206)
+to 128-pixel boundaries to reuse it across resizes. 1440 becomes 1536.
+The [driver bitmap](https://github.com/wine-mirror/wine/blob/wine-11.23/dlls/win32u/dce.c#L265-L285)
+is sized after mapping to monitor coordinates: 1536 × 1.5 = 2304.
+Only 2160 rows are displayed. At 3840 × 2304 × 4 bytes, each full
+allocation is 33.75 MiB. The SHM copy is separate from Wine's own
+GDI bitmap, which the patch leaves intact.
+
+### Test at the Sculptor's Idol
+
+Repeated with Wine 11.23, a disposable prefix and private headless Sway
+as below, this time with one XR30 output buffer. Compared the installed
+driver and a locally built winewayland.so visible only inside the test
+mount namespace. With `WINEDEBUG=-all,+waylanddrv`, the stock driver
+flushed the same 3840×2304 XRGB buffer twice. In gameplay its memfd
+was resident in Sway (34,560 KiB RSS) and Sekiro (32,400 KiB RSS);
+count the inode **once**. Sway also held a 35,389,440-byte private GEM
+object.
+
+The prototype checks all visible pixels on full repaints of large
+opaque windows **before** acquiring a full SHM buffer. It attached a
+1×1 white buffer twice, retaining the viewport destination and logical
+content size. No 3840×2304 SHM buffer or corresponding GEM object
+remained. Both runs retained four 1440p game buffers, 4K FSR, 10-bit
+ICC and no idle blend image. Screenshots confirmed the loaded scene.
+
+To reproduce, apply with `patch -p1` to Wine tag `wine-11.23`, configure
+with `./configure --enable-win64 --without-x --without-mingw` and build
+`make -j4 dlls/winewayland.drv/winewayland.so`. Use a matching Wine
+installation. In the private session only, with the disposable prefix
+and test driver absolute path in `driver`, run from the game directory:
+
+```sh
+WINEDEBUG=-all,+waylanddrv MANGOHUD=1 bwrap --dev-bind / / \
+  --ro-bind "$driver" /usr/lib/wine/x86_64-unix/winewayland.so wine ./sekiro.exe
+```
+
+This scopes the library override, not filesystem access. Check for
+`solid committed 3840x2160 pixel 0xffffff` and compare smaps and GEM
+after staging and screenshot buffers expire. Before deployment, test
+partial painting after a solid frame, nonuniform content, resize,
+window transitions, buffer release and physical gameplay. Scanning
+large repaints under the window lock can be expensive in other apps.
+Do not enable this experiment globally.
+
+## Earlier client-protocol experiment (GPU texture only)
+
+**A 33.75 MiB GPU allocation can be avoided without lowering the output
+resolution or disabling FSR or ICC.** This is a feasibility test, not a
+deployed change. The earlier image totals below omit this window.
+
+Compared two launches from a disposable prefix in the same private
+headless Sway 1.12 session on BC250 (wlroots 0.20.3-6, Wine 11.23,
+DXVK 3.2, MangoHud, null ALSA output). Loaded the save and verified the
+scene at the Sculptor's Idol in both runs. Used 4K60, scale 1, 10-bit
+Dell ICC and all three managed Vulkan flags. Sampled after the screenshot
+readback and large staging buffers disappeared. Count exported GEM inodes
+once, including across Sway's own DRM clients.
+
+| Persistent allocation (MiB) | Normal | One-pixel experiment |
+|---|---:|---:|
+| Two XR30 outputs | 63.75 | 63.75 |
+| EASU scratch | 31.88 | 31.88 |
+| FP16 blend | 0 | 0 |
+| Large Wine window texture in Sway | 33.75 | absent |
+| Four 1440p Immediate images shared with Sekiro | 60.23 | 60.23 |
+| Sway anonymous PSS | 14.28 | 14.28 |
+
+With `WAYLAND_DEBUG=1` on Wine, look for a separate XRGB8888
+`wl_shm_pool.create_buffer` (3840×2304, stride 15360), cropped by
+`wp_viewport.set_source` to 3840×2160. This isn't the Vulkan swapchain.
+Matched the 35,389,440-byte wine-mapping memfd in Sway and Sekiro by
+inode. All 8,294,400 visible pixels were identical (ff ff ff 00).
+The mapping and matching private VRAM allocation disappeared on game
+exit. Launching at scale 1.5 still produced both.
+
+For the experiment only, a private build of libwayland-client 1.26.0
+loaded into Wine changed that SHM buffer description to 1×1, stride 4,
+and its viewport source to 1×1, leaving the destination, pool and game
+images alone. Sway's 35,389,440-byte GEM object disappeared. The log
+still showed EASU + RCAS and release of the idle blend image.
+
+**Don't add the Sway PSS drop to the GPU saving.** The mapping's PSS
+in Sway fell from 18,360 to 32 KiB, but in Sekiro it rose from 16,200
+to 32,368 KiB. Combined, that's only 2,160 KiB less resident padding.
+Wine still wrote the visible pixels. This is not a MemAvailable test.
+
+Do not ship a dimension-based protocol rewrite: it could replace real
+window content. The Wine-side experiment above checks the pixels instead
+and also avoids the large SHM copy. Compacting uniform uploads in wlroots
+alone would still leave Wine writing that copy.
+
 ## Native Wayland and Sway FSR 1 (0.20.3-6)
 
 [sekiro.sh](home/.local/bin/sekiro.sh) clears `DISPLAY` for Wine and uses

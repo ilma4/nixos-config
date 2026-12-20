@@ -1,0 +1,72 @@
+--- a/dlls/winewayland.drv/window_surface.c
++++ b/dlls/winewayland.drv/window_surface.c
+@@ -366,6 +366,54 @@
+ }
+ 
+ /***********************************************************************
++ *           try_solid
++ */
++static BOOL try_solid(struct wayland_window_surface *wws, const RECT *dirty,
++                      const uint32_t *pixels, HRGN damage)
++{
++    struct wayland_win_data *data = wayland_win_data_get(wws->header.hwnd);
++    struct wayland_surface *surface;
++    struct wayland_shm_buffer *buffer;
++    int w, h, x, y, stride = wws->wayland_buffer_queue->width;
++    BOOL committed = FALSE;
++
++    if (!data) return FALSE;
++    if (!(surface = data->wayland_surface)) goto done;
++    w = surface->window.rect.right - surface->window.rect.left;
++    h = surface->window.rect.bottom - surface->window.rect.top;
++
++    /* Experiment: only scan complete repaints of large opaque windows.
++     * Check every displayed pixel, not the unused alignment padding. */
++    if (w < 3000 || h < 2000 || w > stride || h > wws->wayland_buffer_queue->height ||
++        dirty->left || dirty->top || dirty->right < w || dirty->bottom < h) goto done;
++    for (y = 0; y < h; y++)
++        for (x = 0; x < w; x++)
++            if (pixels[(size_t)y * stride + x] != pixels[0]) goto done;
++
++    if (!wayland_surface_reconfigure(surface)) goto done;
++    if (!(buffer = wayland_shm_buffer_create(1, 1, WL_SHM_FORMAT_XRGB8888))) goto done;
++    wl_buffer_add_listener(buffer->wl_buffer, &buffer_listener, buffer);
++    *(uint32_t *)buffer->map_data = pixels[0];
++    wayland_surface_attach_shm(surface, buffer, damage);
++    /* attach_shm clamps the source to 1x1. Keep the configured destination
++     * and tell ensure_contents that the whole window is covered. */
++    surface->content_width = w;
++    surface->content_height = h;
++    wl_surface_commit(surface->wl_surface);
++    wayland_shm_buffer_unref(buffer);
++
++    /* Never use the tiny buffer as the source for a later partial copy.
++     * The full repaint has already marked the normal queue damaged. */
++    if (data->window_contents) wayland_shm_buffer_unref(data->window_contents);
++    data->window_contents = NULL;
++    TRACE("solid committed %dx%d pixel %#x\n", w, h, pixels[0]);
++    committed = TRUE;
++done:
++    wayland_win_data_release(data);
++    return committed;
++}
++
++/***********************************************************************
+  *           wayland_window_surface_flush
+  */
+ static BOOL wayland_window_surface_flush(struct window_surface *window_surface, const RECT *rect, const RECT *dirty,
+@@ -400,6 +448,14 @@
+ 
+     wayland_buffer_queue_add_damage(wws->wayland_buffer_queue, surface_damage_region);
+ 
++    if (buffer_format == WL_SHM_FORMAT_XRGB8888 && !rect->left && !rect->top &&
++        try_solid(wws, dirty, color_bits, surface_damage_region))
++    {
++        flushed = TRUE;
++        wl_display_flush(process_wayland.wl_display);
++        goto done;
++    }
++
+     shm_buffer = wayland_buffer_queue_get_free_buffer(wws->wayland_buffer_queue);
+     if (!shm_buffer)
+     {
