@@ -40,6 +40,83 @@ the Sculptor's Idol. The Khronos validation layer reported no Vulkan
 errors. After stopping Wine, the logical desktop returned to 3840×2160
 at scale 1.0 and the scratch allocation disappeared after a later redraw.
 
+## Fullscreen FSR with the ICC lookup in the texture shader (0.20.3-5)
+
+The managed tty1 login sets `WLR_VK_FSR_DIRECT=1` in addition to
+`WLR_VK_SHARED_BLEND=1` and `WLR_VK_FSR=1`. Omit just the direct flag
+before starting Sway to keep FSR but always use normal composition.
+The [direct patch](sources/wlroots-shared-blend/wlroots-fsr-direct.patch)
+performs RCAS, linearization, the input color matrix, FP16 rounding and
+the existing 33³ Dell ICC lookup in the texture shader, writing directly
+to XR30. This is GPU composition, not DRM direct scanout. EASU still
+needs its own scratch image.
+
+The scene checks eligibility before each render pass. It requires one
+visible opaque surface covering the output at scale 1.5, the usual FSR
+input checks, an initialized FSR pipeline and a cached output LUT.
+Swaybar, notifications, visible software cursors, debug highlights or
+unsupported content automatically use normal composition. Hardware
+cursors and MangoHud drawn into the game image need no additional draw.
+
+Two-pass framebuffers are created on demand. After three seconds of
+direct rendering, a successful direct submission drops idle framebuffer
+references for that output if no pass is recording on those buffers and
+the Vulkan timeline has passed the last blend submission. No queue-idle
+wait or timer is needed. A two-pass frame resets the grace period.
+Look for `FSR direct: releasing idle blend image` in Sway's log.
+
+**Package check:** In a private headless BC250 session using the extracted
+0.20.3-5 library without the benchmark patch, Sekiro gameplay retained
+four Immediate 1440p images and no 67,141,632-byte FP16 image. Showing
+Swaybar allocated it. Hiding, showing and hiding again reused that image;
+it was still present two seconds after the last hide and released at
+3.02 seconds. Exiting Wine restored normal desktop composition and scale
+1.0. Khronos synchronization validation reported no errors in this run.
+Physical display timing and VRR remain untested.
+
+### Prototype measurements
+
+Tested with the same save in private headless Sway on BC250, 4K60 SDR,
+scale 1.5, 10-bit ICC and the benchmark patch forcing two output buffers.
+Measured before screenshots. DXVK reported four 1440p Immediate images
+in both runs.
+
+| Image storage (MiB) | 0.20.3-4 | Prototype |
+|---|---:|---:|
+| Four game images | 60.2 | 60.2 |
+| EASU scratch | 31.9 | 31.9 |
+| Shared FP16 blend | 64.0 | 0 |
+| Two XR30 outputs | 63.8 | 63.8 |
+| Total, counting shared objects once | 219.9 | 155.9 |
+
+The 67,141,632-byte allocation disappeared from Sway's AMDGPU GEM list.
+Showing Swaybar in overlay mode brought it back; hiding the bar freed it
+again after 12 eligible frames. The desktop used normal composition on
+game exit. No Vulkan validation errors were reported. In single 12-second
+windows Sway committed 58.6 vs 59.3 frames/s, with p95 intervals of 17.6
+vs 17.3 ms. These are not unique frames or proof of a performance gain.
+
+**Color check:** Hold one EASU result fixed, force full redraws and capture
+the raw 3840×2160 XR30 readback (15,360 bytes per row), not an 8-bit PNG.
+On the same game frame, removing the FP16 store/load changed 6.35% of RGB
+channel values, all by one 10-bit code. Repeating the fused capture gave
+the same pixels. Rounding the linear RGB values to half precision in the
+shader with `packHalf2x16` / `unpackHalf2x16` before the LUT matched
+**all 24,883,200 channels** of the two-pass reference. No FP16 image was
+needed. This is one SDR frame, not a guarantee for other drivers or HDR.
+
+**Overlay cost:** In a separate run without validation or captures during
+the test, toggle Swaybar six times with fusion disabled, then six times
+with it enabled. The commit interval containing the first overlay draw
+was 16.6–16.8 ms with the image resident vs 22.8–26.3 ms after freeing it.
+That is a repeatable hitch risk. A separate 524 ms gap began while the
+last overlay was still visible, before the hide command; cause unknown.
+In-game MangoHud draws into the game image, not a separate Sway surface.
+
+The prototype used a queue-idle wait on transition. The packaged grace
+period avoids repeated reallocation for short overlay toggles, not the
+first allocation after a long fullscreen stretch.
+
 ## Previous Gamescope launcher measurements
 
 Tested Sway 1.12 / wlroots 0.20.3 (stock Vulkan renderer), Dell DP-1
@@ -112,11 +189,8 @@ VRR and combat before making a default change.
 **Sway itself:** about 133 MiB VRAM and 3 MiB GTT in all cases. No
 third output buffer was needed. In wlroots 0.20.3, wlr_scene.c skips
 direct scanout when a color transform is supplied, and Vulkan pass.c
-uses two passes for the ICC LUT. A possible future optimization is a
-single shader for a sole opaque fullscreen surface that still applies
-the Dell transform. It would also have to release the existing 64 MiB
-blend image and restore composition for overlays. No such saving was
-measured here.
+uses two passes for the ICC LUT. These Gamescope measurements predate
+the fullscreen ICC shader experiment above.
 
 ### Immediate presentation and sharing the game's buffers
 
@@ -352,7 +426,7 @@ includes Arch's libinput 1.33 compatibility patch, shared blending,
 readback cache expiry, swapchain logging and FSR 1, **not** trimming or the
 headless benchmark changes.
 
-To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-4-x86_64.pkg.tar.zst`
+To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-5-x86_64.pkg.tar.zst`
 and accept replacing wlroots0.20. Keep the packaged Sway binary for its
 GPU priority. Set the renderer, shared-blend and FSR variables **before** starting
 a new Sway session; a config reload won't replace the library.
@@ -503,7 +577,8 @@ output * color_profile icc /home/ilma4/.local/share/color/icc/Dell_U2725QE_Displ
 Point WAYLAND_DISPLAY and SWAYSOCK at the **test** session and clear DISPLAY
 when reproducing the old Gamescope tests. For the direct launcher instead
 use `xwayland force`, set DISPLAY to the private Xwayland display and
-start test Sway with `WLR_VK_FSR=1`. Check the game is on HEADLESS-1. Compare
+start test Sway with `WLR_VK_FSR=1 WLR_VK_FSR_DIRECT=1`.
+Check the game is on HEADLESS-1. Compare
 COMMIT intervals before screenshots; take captures only after sampling.
 For the separate simulated HDR check replace the ICC line with
 `output * hdr on`. Sway rejected HDR with an active ICC profile.

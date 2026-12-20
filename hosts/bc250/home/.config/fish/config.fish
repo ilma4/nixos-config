@@ -27,5 +27,5 @@ end
 
 # Start Sway automatically when logging in on tty1.
 if status is-login; and status is-interactive; and test (tty) = /dev/tty1
-    exec env WLR_RENDERER=vulkan WLR_VK_SHARED_BLEND=1 WLR_VK_FSR=1 sway
+    exec env WLR_RENDERER=vulkan WLR_VK_SHARED_BLEND=1 WLR_VK_FSR=1 WLR_VK_FSR_DIRECT=1 sway
 end

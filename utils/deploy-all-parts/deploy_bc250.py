@@ -49,7 +49,7 @@ def bc250_bundle():
         for name, folder, *patches in (
             ("wlroots0.20-shared-blend", "wlroots-shared-blend",
              "wlroots-shared-blend.patch", "wlroots-readback-cache.patch", "wlroots-swapchain-log.patch",
-             "wlroots-fsr.patch"),
+             "wlroots-fsr.patch", "wlroots-fsr-direct.patch"),
             ("gamescope-dmabuf-extent", "gamescope-dmabuf-extent", "wayland-dmabuf-extent.patch"),
         )
     }

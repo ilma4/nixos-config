@@ -1,0 +1,576 @@
+--- a/include/render/vulkan.h
++++ b/include/render/vulkan.h
+@@ -188,6 +188,7 @@
+ 	// only used if source is texture
+ 	enum wlr_vk_texture_transform texture_transform;
+ 	bool rcas;
++	bool fused;
+ };
+ 
+ struct wlr_vk_pipeline {
+@@ -224,7 +225,6 @@
+ struct wlr_vk_render_buffer_out {
+ 	VkImageView image_view;
+ 	VkFramebuffer framebuffer;
+-	bool transitioned;
+ };
+ 
+ // Framebuffers hold references until their queue work has completed.
+@@ -232,10 +232,13 @@
+ 	VkImage image;
+ 	VkDeviceMemory memory;
+ 	size_t refs;
++	uint64_t last_point;
++	int64_t idle_since_ms;
+ };
+ 
+ // Renderer-internal representation of an wlr_buffer imported for rendering.
+ struct wlr_vk_render_buffer {
++	bool transitioned;
+ 	struct wlr_buffer *wlr_buffer;
+ 	struct wl_signal *scene_destroy;
+ 	struct wl_listener scene_destroy_listener;
+@@ -306,6 +309,8 @@
+ struct wlr_vk_renderer {
+ 	struct wlr_renderer wlr_renderer;
+ 	bool fsr_enabled;
++	bool fsr_direct;
++	uint64_t completed_point;
+ 	struct wlr_vk_fsr *fsr;
+ 	uint64_t fsr_last_point;
+ 	int64_t fsr_last_ms;
+@@ -434,11 +439,11 @@
+ };
+ 
+ struct wlr_vk_render_pass {
++	bool fused;
+ 	struct wlr_render_pass base;
+ 	VkDescriptorSet easu_input;
+ 	struct wlr_vk_renderer *renderer;
+ 	struct wlr_vk_render_buffer *render_buffer;
+-	struct wlr_vk_render_buffer_out *render_buffer_out;
+ 	struct wlr_vk_render_format_setup *render_setup;
+ 	struct wlr_vk_command_buffer *command_buffer;
+ 	struct rect_union updated_region;
+@@ -460,8 +465,11 @@
+ VkDescriptorSet vulkan_fsr_output(struct wlr_vk_renderer *renderer);
+ void vulkan_fsr_dispatch(struct wlr_vk_render_pass *pass, VkCommandBuffer cb);
+ 
++void vulkan_retire_blend(struct wlr_vk_render_buffer *buffer);
++
+ struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *renderer,
+-	struct wlr_vk_render_buffer *buffer, const struct wlr_buffer_pass_options *options);
++	struct wlr_vk_render_buffer *buffer, const struct wlr_buffer_pass_options *options,
++	bool candidate);
+ 
+ // Suballocates a buffer span with the given size that can be mapped
+ // and used as staging buffer. The allocation is implicitly released when the
+--- a/include/render/wlr_renderer.h
++++ b/include/render/wlr_renderer.h
+@@ -14,10 +14,13 @@
+ const struct wlr_drm_format_set *wlr_renderer_get_render_formats(
+ 	struct wlr_renderer *renderer);
+ 
++bool vulkan_can_fuse_fsr(struct wlr_renderer *renderer, struct wlr_buffer *buffer,
++	const struct wlr_render_texture_options *options);
++
+ // Private Vulkan path: the scene repaints every pixel of damage. The region
+ // is populated after begin and remains live through submission.
+ struct wlr_render_pass *vulkan_begin_scene_pass(struct wlr_renderer *renderer,
+ 		struct wlr_buffer *buffer, const struct wlr_buffer_pass_options *options,
+-		struct wl_signal *scene_destroy, const pixman_region32_t *damage);
++		struct wl_signal *scene_destroy, const pixman_region32_t *damage, bool candidate);
+ 
+ #endif
+--- a/render/vulkan/pass.c
++++ b/render/vulkan/pass.c
+@@ -8,6 +8,7 @@
+ 
+ #include "render/color.h"
+ #include "render/vulkan.h"
++#include "render/wlr_renderer.h"
+ #include "util/matrix.h"
+ #include "util/time.h"
+ 
+@@ -236,6 +237,10 @@
+ 	bool device_lost = false;
+ 
+ 	if (pass->failed) {
++		if (pass->fused) {
++			// Let the scene's bounded repaint retry use normal composition.
++			renderer->fsr_direct = false;
++		}
+ 		goto error;
+ 	}
+ 
+@@ -463,9 +468,8 @@
+ 
+ 	// also add acquire/release barriers for the current render buffer
+ 	VkImageLayout src_layout = VK_IMAGE_LAYOUT_GENERAL;
+-	if (!pass->render_buffer_out->transitioned) {
++	if (!render_buffer->transitioned) {
+ 		src_layout = VK_IMAGE_LAYOUT_PREINITIALIZED;
+-		pass->render_buffer_out->transitioned = true;
+ 	}
+ 
+ 	if (pass->two_pass) {
+@@ -639,7 +643,7 @@
+ 		};
+ 	}
+ 
+-	if (pass->easu_input) {
++	if (pass->easu_input || pass->two_pass) {
+ 		for (uint32_t i = 0; i < render_signal_len; i++) {
+ 			render_signal[i].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR;
+ 		}
+@@ -669,6 +673,14 @@
+ 
+ 	free(render_wait);
+ 
++	render_buffer->transitioned = true;
++	if (pass->color_transform) {
++		render_cb->color_transform = wlr_color_transform_ref(pass->color_transform);
++	}
++	if (pass->two_pass) {
++		render_buffer->two_pass.blend->last_point = render_timeline_point;
++		render_buffer->two_pass.blend->idle_since_ms = 0;
++	}
+ 	if (pass->easu_input) {
+ 		renderer->fsr_last_point = render_timeline_point;
+ 		renderer->fsr_last_ms = get_current_time_msec();
+@@ -688,6 +700,9 @@
+ 	}
+ 
+ 	render_buffer->recording_passes--;
++	if (pass->fused) {
++		vulkan_retire_blend(render_buffer);
++	}
+ 	render_pass_destroy(pass);
+ 	wlr_buffer_unlock(render_buffer->wlr_buffer);
+ 	return true;
+@@ -824,6 +839,38 @@
+ 	pixman_region32_fini(&clip);
+ }
+ 
++static bool fsr_eligible(struct wlr_buffer *buffer,
++		const struct wlr_render_texture_options *options) {
++	struct wlr_vk_texture *texture = vulkan_get_texture(options->texture);
++	struct wlr_fbox src_box;
++	wlr_render_texture_options_get_src_box(options, &src_box);
++	struct wlr_box dst_box;
++	wlr_render_texture_options_get_dst_box(options, &dst_box);
++	float alpha = wlr_render_texture_options_get_alpha(options);
++	enum wlr_color_transfer_function tf = options->transfer_function;
++	if (!tf) {
++		tf = WLR_COLOR_TRANSFER_FUNCTION_GAMMA22;
++	}
++	return texture->dmabuf_imported && texture->format->vk == VK_FORMAT_B8G8R8A8_UNORM &&
++		(!texture->has_alpha || options->blend_mode == WLR_RENDER_BLEND_MODE_NONE) &&
++		alpha == 1 && options->transform == WL_OUTPUT_TRANSFORM_NORMAL &&
++		(tf == WLR_COLOR_TRANSFER_FUNCTION_SRGB || tf == WLR_COLOR_TRANSFER_FUNCTION_GAMMA22) &&
++		options->texture->width == 2560 && options->texture->height == 1440 &&
++		src_box.x == 0 && src_box.y == 0 && src_box.width == 2560 && src_box.height == 1440 &&
++		dst_box.x == 0 && dst_box.y == 0 && dst_box.width == 3840 && dst_box.height == 2160 &&
++		buffer->width == 3840 && buffer->height == 2160;
++}
++
++bool vulkan_can_fuse_fsr(struct wlr_renderer *renderer, struct wlr_buffer *buffer,
++		const struct wlr_render_texture_options *options) {
++	struct wlr_vk_renderer *vk = vulkan_get_renderer(renderer);
++	struct wlr_dmabuf_attributes attribs;
++	// Warm up EASU and the output transform on the normal composition path.
++	return vk->fsr_direct && vk->fsr_enabled && vk->fsr &&
++		wlr_buffer_get_dmabuf(buffer, &attribs) && attribs.format == DRM_FORMAT_XRGB2101010 &&
++		fsr_eligible(buffer, options);
++}
++
+ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
+ 		const struct wlr_render_texture_options *options) {
+ 	struct wlr_vk_render_pass *pass = get_render_pass(wlr_pass);
+@@ -913,15 +960,7 @@
+ 	// Only the opaque, uncropped SDR game plane. Use a single immutable
+ 	// sampler layout for the input and scratch descriptors.
+ 	bool fsr = renderer->fsr_enabled && !pass->easu_input &&
+-		texture->dmabuf_imported && texture->format->vk == VK_FORMAT_B8G8R8A8_UNORM &&
+-		(!texture->has_alpha || options->blend_mode == WLR_RENDER_BLEND_MODE_NONE) &&
+-		alpha == 1 && options->transform == WL_OUTPUT_TRANSFORM_NORMAL &&
+-		(tf == WLR_COLOR_TRANSFER_FUNCTION_SRGB || tf == WLR_COLOR_TRANSFER_FUNCTION_GAMMA22) &&
+-		options->texture->width == 2560 && options->texture->height == 1440 &&
+-		src_box.x == 0 && src_box.y == 0 && src_box.width == 2560 && src_box.height == 1440 &&
+-		dst_box.x == 0 && dst_box.y == 0 && dst_box.width == 3840 && dst_box.height == 2160 &&
+-		pass->render_buffer->wlr_buffer->width == 3840 &&
+-		pass->render_buffer->wlr_buffer->height == 2160;
++		fsr_eligible(pass->render_buffer->wlr_buffer, options);
+ 	if (fsr) {
+ 		struct wlr_vk_pipeline_layout *layout = get_or_create_pipeline_layout(renderer,
+ 			&(struct wlr_vk_pipeline_layout_key){ .filter_mode = WLR_SCALE_FILTER_BILINEAR });
+@@ -945,6 +984,7 @@
+ 				.filter_mode = fsr ? WLR_SCALE_FILTER_BILINEAR : options->filter_mode,
+ 			},
+ 			.rcas = fsr,
++			.fused = pass->fused,
+ 			.texture_transform = tex_transform,
+ 			.blend_mode = !texture->has_alpha && alpha == 1.0 ?
+ 				WLR_RENDER_BLEND_MODE_NONE : options->blend_mode,
+@@ -991,8 +1031,11 @@
+ 		renderer->fsr_recording++;
+ 		sampled = vulkan_fsr_output(renderer);
+ 	}
++	VkDescriptorSet lut = pass->fused ?
++		get_color_transform(pass->color_transform, renderer)->lut_3d.ds :
++		renderer->output_ds_lut3d_dummy;
+ 	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+-		pipe->layout->vk, 0, 1, &sampled, 0, NULL);
++		pipe->layout->vk, 0, 2, (VkDescriptorSet[]){sampled, lut}, 0, NULL);
+ 
+ 	vkCmdPushConstants(cb, pipe->layout->vk,
+ 		VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(vert_pcr_data), &vert_pcr_data);
+@@ -1287,7 +1330,8 @@
+ };
+ 
+ struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *renderer,
+-		struct wlr_vk_render_buffer *buffer, const struct wlr_buffer_pass_options *options) {
++		struct wlr_vk_render_buffer *buffer, const struct wlr_buffer_pass_options *options,
++		bool candidate) {
+ 	uint32_t inv_eotf;
+ 	if (options != NULL && options->color_transform != NULL) {
+ 		if (options->color_transform->type == COLOR_TRANSFORM_INVERSE_EOTF) {
+@@ -1303,7 +1347,10 @@
+ 		inv_eotf = WLR_COLOR_TRANSFER_FUNCTION_GAMMA22;
+ 	}
+ 
+-	bool using_linear_pathway = inv_eotf == WLR_COLOR_TRANSFER_FUNCTION_EXT_LINEAR;
++	struct wlr_vk_color_transform *tr = candidate && options && options->color_transform ?
++		get_color_transform(options->color_transform, renderer) : NULL;
++	bool fused = tr && tr->lut_3d.dim > 0;
++	bool using_linear_pathway = fused || inv_eotf == WLR_COLOR_TRANSFER_FUNCTION_EXT_LINEAR;
+ 	bool using_srgb_pathway = inv_eotf == WLR_COLOR_TRANSFER_FUNCTION_SRGB &&
+ 		buffer->srgb.out.framebuffer != VK_NULL_HANDLE;
+ 	bool using_two_pass_pathway = !using_linear_pathway && !using_srgb_pathway;
+@@ -1312,8 +1359,12 @@
+ 		struct wlr_dmabuf_attributes attribs;
+ 		wlr_buffer_get_dmabuf(buffer->wlr_buffer, &attribs);
+ 		if (!vulkan_setup_one_pass_framebuffer(buffer, &attribs, false)) {
+-			wlr_log(WLR_ERROR, "Failed to set up blend image");
+-			return NULL;
++			if (!fused) {
++				return NULL;
++			}
++			renderer->fsr_direct = false;
++			fused = using_linear_pathway = false;
++			using_two_pass_pathway = true;
+ 		}
+ 	}
+ 
+@@ -1360,6 +1411,7 @@
+ 	wlr_render_pass_init(&pass->base, &render_pass_impl);
+ 	pass->renderer = renderer;
+ 	pass->two_pass = using_two_pass_pathway;
++	pass->fused = fused;
+ 	if (options != NULL && options->color_transform != NULL) {
+ 		pass->color_transform = wlr_color_transform_ref(options->color_transform);
+ 	}
+@@ -1421,7 +1473,6 @@
+ 
+ 	wlr_buffer_lock(buffer->wlr_buffer);
+ 	pass->render_buffer = buffer;
+-	pass->render_buffer_out = buffer_out;
+ 	pass->render_setup = render_setup;
+ 	pass->command_buffer = cb;
+ 	return pass;
+--- a/render/vulkan/renderer.c
++++ b/render/vulkan/renderer.c
+@@ -512,6 +512,7 @@
+ 	}
+ 
+ 
++	renderer->completed_point = current_point;
+ 	// Garbage collect any buffers that have remained unused for too long
+ 	int64_t now = get_current_time_msec();
+ 	if (renderer->fsr && !renderer->fsr_recording &&
+@@ -627,6 +628,47 @@
+ 	vkDestroyImageView(dev, out->image_view, NULL);
+ }
+ 
++static void finish_two_pass(struct wlr_vk_render_buffer *buffer) {
++	VkDevice dev = buffer->renderer->dev->dev;
++	finish_render_buffer_out(&buffer->two_pass.out, dev);
++	vkDestroyImageView(dev, buffer->two_pass.blend_image_view, NULL);
++	struct wlr_vk_blend_image *blend = buffer->two_pass.blend;
++	if (blend && --blend->refs == 0) {
++		vkDestroyImage(dev, blend->image, NULL);
++		vkFreeMemory(dev, blend->memory, NULL);
++		free(blend);
++	}
++	if (buffer->two_pass.blend_attachment_pool) {
++		vulkan_free_ds(buffer->renderer, buffer->two_pass.blend_attachment_pool,
++			buffer->two_pass.blend_descriptor_set);
++	}
++	memset(&buffer->two_pass, 0, sizeof(buffer->two_pass));
++}
++
++// Called only after successful direct frames. All swapchain slots sharing
++// the blend image share its grace period and most recent GPU submission.
++void vulkan_retire_blend(struct wlr_vk_render_buffer *buffer) {
++	struct wlr_vk_renderer *renderer = buffer->renderer;
++	int64_t now = get_current_time_msec();
++	struct wlr_vk_render_buffer *peer;
++	wl_list_for_each(peer, &renderer->render_buffers, link) {
++		struct wlr_vk_blend_image *blend = peer->two_pass.blend;
++		if (!buffer->scene_destroy || peer->scene_destroy != buffer->scene_destroy ||
++				!blend || peer->recording_passes) {
++			continue;
++		}
++		if (!blend->idle_since_ms) {
++			blend->idle_since_ms = now;
++		}
++		if (now - blend->idle_since_ms >= 3000 && blend->last_point <= renderer->completed_point) {
++			if (blend->refs == 1) {
++				wlr_log(WLR_INFO, "FSR direct: releasing idle blend image");
++			}
++			finish_two_pass(peer);
++		}
++	}
++}
++
+ static void destroy_render_buffer(struct wlr_vk_render_buffer *buffer) {
+ 	wl_list_remove(&buffer->link);
+ 	if (buffer->scene_destroy) {
+@@ -646,18 +688,7 @@
+ 	finish_render_buffer_out(&buffer->linear.out, dev);
+ 	finish_render_buffer_out(&buffer->srgb.out, dev);
+ 
+-	finish_render_buffer_out(&buffer->two_pass.out, dev);
+-	vkDestroyImageView(dev, buffer->two_pass.blend_image_view, NULL);
+-	struct wlr_vk_blend_image *blend = buffer->two_pass.blend;
+-	if (blend && --blend->refs == 0) {
+-		vkDestroyImage(dev, blend->image, NULL);
+-		vkFreeMemory(dev, blend->memory, NULL);
+-		free(blend);
+-	}
+-	if (buffer->two_pass.blend_attachment_pool) {
+-		vulkan_free_ds(buffer->renderer, buffer->two_pass.blend_attachment_pool,
+-			buffer->two_pass.blend_descriptor_set);
+-	}
++	finish_two_pass(buffer);
+ 
+ 	vkDestroyImage(dev, buffer->image, NULL);
+ 	for (size_t i = 0u; i < buffer->mem_count; ++i) {
+@@ -950,8 +981,8 @@
+ 	return true;
+ 
+ error:
+-	// cleaning up everything is the caller's responsibility,
+-	// since it will need to do this anyway if framebuffer setup fails
++	finish_render_buffer_out(out, dev);
++	*out = (struct wlr_vk_render_buffer_out){0};
+ 	return false;
+ }
+ 
+@@ -1008,11 +1039,6 @@
+ 		if (!vulkan_setup_one_pass_framebuffer(buffer, &dmabuf, true)) {
+ 			goto error;
+ 		}
+-	} else {
+-		// Set up the two-pass framebuffer & blending image
+-		if (!vulkan_setup_two_pass_framebuffer(buffer, &dmabuf)) {
+-			goto error;
+-		}
+ 	}
+ 
+ 	return buffer;
+@@ -1540,7 +1566,7 @@
+ 
+ static struct wlr_render_pass *begin_buffer_pass(struct wlr_renderer *wlr_renderer,
+ 		struct wlr_buffer *buffer, const struct wlr_buffer_pass_options *options,
+-		struct wl_signal *scene_destroy, const pixman_region32_t *damage) {
++		struct wl_signal *scene_destroy, const pixman_region32_t *damage, bool candidate) {
+ 	struct wlr_vk_renderer *renderer = vulkan_get_renderer(wlr_renderer);
+ 	struct wlr_vk_render_buffer *rb = get_render_buffer(renderer, buffer);
+ 	if (rb && (rb->scene_destroy != scene_destroy ||
+@@ -1560,7 +1586,7 @@
+ 		}
+ 	}
+ 
+-	struct wlr_vk_render_pass *pass = vulkan_begin_render_pass(renderer, rb, options);
++	struct wlr_vk_render_pass *pass = vulkan_begin_render_pass(renderer, rb, options, candidate);
+ 	if (!pass) {
+ 		if (!rb->recording_passes && rb->two_pass.out.image_view && !rb->two_pass.out.framebuffer) {
+ 			destroy_render_buffer(rb);
+@@ -1574,13 +1600,13 @@
+ 
+ struct wlr_render_pass *vulkan_begin_scene_pass(struct wlr_renderer *renderer,
+ 		struct wlr_buffer *buffer, const struct wlr_buffer_pass_options *options,
+-		struct wl_signal *scene_destroy, const pixman_region32_t *damage) {
+-	return begin_buffer_pass(renderer, buffer, options, scene_destroy, damage);
++		struct wl_signal *scene_destroy, const pixman_region32_t *damage, bool candidate) {
++	return begin_buffer_pass(renderer, buffer, options, scene_destroy, damage, candidate);
+ }
+ 
+ static struct wlr_render_pass *vulkan_begin_buffer_pass(struct wlr_renderer *renderer,
+ 		struct wlr_buffer *buffer, const struct wlr_buffer_pass_options *options) {
+-	return begin_buffer_pass(renderer, buffer, options, NULL, NULL);
++	return begin_buffer_pass(renderer, buffer, options, NULL, NULL, false);
+ }
+ 
+ static const struct wlr_renderer_impl renderer_impl = {
+@@ -1634,8 +1660,8 @@
+ 
+ 	VkPipelineLayoutCreateInfo pl_info = {
+ 		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+-		.setLayoutCount = 1,
+-		.pSetLayouts = out_ds_layout,
++		.setLayoutCount = 2,
++		.pSetLayouts = (VkDescriptorSetLayout[]){*out_ds_layout, renderer->output_ds_lut3d_layout},
+ 		.pushConstantRangeCount = sizeof(pc_ranges) / sizeof(pc_ranges[0]),
+ 		.pPushConstantRanges = pc_ranges,
+ 	};
+@@ -1774,7 +1800,7 @@
+ 		return false;
+ 	}
+ 
+-	if (a->blend_mode != b->blend_mode || a->rcas != b->rcas) {
++	if (a->blend_mode != b->blend_mode || a->rcas != b->rcas || a->fused != b->fused) {
+ 		return false;
+ 	}
+ 
+@@ -1822,14 +1848,15 @@
+ 	VkResult res;
+ 	VkDevice dev = renderer->dev->dev;
+ 
+-	uint32_t constants[] = { key->texture_transform, key->rcas };
++	uint32_t constants[] = { key->texture_transform, key->rcas, key->fused };
+ 	VkSpecializationMapEntry entries[] = {
+ 		{ 0, 0, sizeof(uint32_t) },
+ 		{ 1, sizeof(uint32_t), sizeof(uint32_t) },
++		{ 2, 2 * sizeof(uint32_t), sizeof(uint32_t) },
+ 	};
+ 
+ 	VkSpecializationInfo specialization = {
+-		.mapEntryCount = 2,
++		.mapEntryCount = 3,
+ 		.pMapEntries = entries,
+ 		.dataSize = sizeof(constants),
+ 		.pData = constants,
+@@ -2557,6 +2584,8 @@
+ 				.dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT |
+ 					VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
+ 					VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
++					VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
++					VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+ 					VK_ACCESS_SHADER_READ_BIT,
+ 			},
+ 			{
+@@ -2629,6 +2658,7 @@
+ 
+ 	renderer->dev = dev;
+ 	renderer->fsr_enabled = dev->compute && env_parse_bool("WLR_VK_FSR");
++	renderer->fsr_direct = renderer->fsr_enabled && env_parse_bool("WLR_VK_FSR_DIRECT");
+ 	wlr_renderer_init(&renderer->wlr_renderer, &renderer_impl, WLR_BUFFER_CAP_DMABUF);
+ 	renderer->wlr_renderer.features.input_color_transform = true;
+ 	renderer->wlr_renderer.features.output_color_transform = true;
+--- a/render/vulkan/shaders/texture.frag
++++ b/render/vulkan/shaders/texture.frag
+@@ -2,6 +2,7 @@
+ #extension GL_GOOGLE_include_directive : require
+ 
+ layout(set = 0, binding = 0) uniform sampler2D tex;
++layout(set = 1, binding = 0) uniform sampler3D lut;
+ 
+ layout(location = 0) in vec2 uv;
+ layout(location = 0) out vec4 out_color;
+@@ -15,6 +16,7 @@
+ 
+ layout (constant_id = 0) const int TEXTURE_TRANSFORM = 0;
+ layout (constant_id = 1) const bool RCAS = false;
++layout (constant_id = 2) const bool FUSED = false;
+ 
+ #define A_GPU 1
+ #define A_GLSL 1
+@@ -107,6 +109,12 @@
+ 	rgb *= data.luminance_multiplier;
+ 
+ 	rgb = mat3(data.matrix) * rgb;
++	if (FUSED) {
++		// Match the FP16 attachment's rounding before the output ICC lookup.
++		rgb = vec3(unpackHalf2x16(packHalf2x16(rgb.xy)), unpackHalf2x16(packHalf2x16(rgb.zz)).x);
++		float dim = float(textureSize(lut, 0).x);
++		rgb = textureLod(lut, 0.5 / dim + max(vec3(0), rgb) * ((dim - 1.0) / dim), 0).rgb;
++	}
+ 
+ 	// Back to pre-multiplied alpha
+ 	out_color = vec4(rgb * alpha, alpha);
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -1458,6 +1458,59 @@
+ 	return (dst_lum->reference / src_lum->reference) * (src_lum->max / dst_lum->max);
+ }
+ 
++#if WLR_HAS_VULKAN_RENDERER
++static bool can_fuse_fsr(struct render_list_entry *entry, const struct render_data *data,
++		struct wlr_buffer *target) {
++	struct wlr_output *output = data->output->output;
++	struct wlr_scene_node *node = entry->node;
++	if (!data->output->fsr || !data->output->scene->calculate_visibility ||
++			entry->highlight_transparent_region || node->type != WLR_SCENE_NODE_BUFFER ||
++			data->transform != WL_OUTPUT_TRANSFORM_NORMAL || data->scale != 1.5f ||
++			entry->x != data->logical.x || entry->y != data->logical.y) {
++		return false;
++	}
++	struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(node);
++	if (buffer->is_single_pixel_buffer || buffer->transform != WL_OUTPUT_TRANSFORM_NORMAL ||
++			buffer->buffer_width != 2560 || buffer->buffer_height != 1440) {
++		return false;
++	}
++	struct wlr_output_cursor *cursor;
++	wl_list_for_each(cursor, &output->cursors, link) {
++		if (cursor != output->hardware_cursor && cursor->enabled && cursor->visible) {
++			return false;
++		}
++	}
++
++	// Match background culling: a single entry may still be clipped or
++	// occluded by an omitted black rectangle.
++	pixman_region32_t opaque;
++	pixman_region32_init(&opaque);
++	scene_node_opaque_region(node, entry->x, entry->y, &opaque);
++	pixman_region32_intersect(&opaque, &opaque, &node->visible);
++	pixman_box32_t bounds = {entry->x, entry->y,
++		entry->x + data->logical.width, entry->y + data->logical.height};
++	bool covered = pixman_region32_contains_rectangle(&opaque, &bounds) == PIXMAN_REGION_IN;
++	pixman_region32_fini(&opaque);
++	if (!covered) {
++		return false;
++	}
++
++	struct wlr_box dst = {0};
++	scene_node_get_size(node, &dst.width, &dst.height);
++	transform_output_box(&dst, data);
++	struct wlr_texture *texture = scene_buffer_get_texture(buffer, output->renderer);
++	return texture && vulkan_can_fuse_fsr(output->renderer, target,
++		&(struct wlr_render_texture_options){
++			.texture = texture,
++			.src_box = buffer->src_box,
++			.dst_box = dst,
++			.alpha = &buffer->opacity,
++			.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
++			.transfer_function = buffer->transfer_function,
++		});
++}
++#endif
++
+ static void scene_entry_render(struct render_list_entry *entry, const struct render_data *data) {
+ 	struct wlr_scene_node *node = entry->node;
+ 
+@@ -2543,8 +2596,10 @@
+ 	struct wlr_render_pass *render_pass;
+ #if WLR_HAS_VULKAN_RENDERER
+ 	if (scene_output->shared_blend && wlr_renderer_is_vk(output->renderer)) {
++		bool candidate = list_len == 1 && debug_damage != WLR_SCENE_DEBUG_DAMAGE_HIGHLIGHT &&
++			can_fuse_fsr(list_data, &render_data, buffer);
+ 		render_pass = vulkan_begin_scene_pass(output->renderer, buffer, &pass_options,
+-			&scene_output->events.destroy, &render_data.damage);
++			&scene_output->events.destroy, &render_data.damage, candidate);
+ 	} else
+ #endif
+ 	{
