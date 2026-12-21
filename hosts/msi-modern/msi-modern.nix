@@ -259,6 +259,7 @@
   # Keep the container service available without starting it at boot.
   systemd.services.waydroid-container.wantedBy = lib.mkForce [];
   services.udisks2.enable = true;
+  programs.ausweisapp.enable = true;
   programs.steam.enable = true;
   hardware.graphics.extraPackages = with pkgs; [
     intel-media-driver
