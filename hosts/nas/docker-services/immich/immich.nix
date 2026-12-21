@@ -4,7 +4,7 @@
   pkgs,
   ...
 }: let
-  immich-version = "v3.4.2";
+  immich-version = "v4.0.0";
   serveBackendPort = 12283;
   secretName = "immich/db_password";
   publicEnvFile = pkgs.copyPathToStore ./.env;
