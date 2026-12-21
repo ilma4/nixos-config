@@ -4,6 +4,18 @@ LAN and Tailscale clients use the same `https://<service>.ilma4.home.arpa` URLs
 and the existing self-signed certificate. Each client must trust that certificate.
 Pi-hole continues returning `192.168.1.33` for this domain.
 
+## Immich on Android
+
+With Tailscale connected on the phone, use `https://nas.tail09544e.ts.net:9443`
+as the Immich app's server URL. Tailscale Serve provides trusted HTTPS on this
+port and proxies to a loopback-only Immich port on the NAS. This endpoint is
+tailnet-only and does not use Pi-hole or the self-signed certificate. The
+existing `https://immich.ilma4.home.arpa` Traefik route remains available.
+
+After deploying the NAS, check `systemctl status immich-tailscale` and run
+`curl --fail https://nas.tail09544e.ts.net:9443/api/server/ping` from a tailnet
+client. It should return `{"res":"pong"}` without a TLS override.
+
 ## Configuration
 
 The NAS advertises `192.168.0.0/23`. This is less specific than the home LAN's

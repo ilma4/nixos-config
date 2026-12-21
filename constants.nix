@@ -119,6 +119,7 @@ in {
     matrix-host = "matrix.ilma4.home.arpa";
     tailscale-host = nasTailscaleHost;
     matrix-tailscale-port = 8443;
+    immich-tailscale-port = 9443;
     obsidian-livesync = {
       host = nasTailscaleHost;
       ip = "10.20.0.3";

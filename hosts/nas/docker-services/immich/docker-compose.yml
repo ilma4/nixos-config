@@ -38,6 +38,8 @@ services:
       - "${IMMICH_SECRET_ENV_FILE}"
     expose:
       - "2283"
+    ports:
+      - "127.0.0.1:${IMMICH_SERVE_BACKEND_PORT:?set the Immich Serve backend port}:2283"
     healthcheck:
       disable: false
     image: "ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-release}"

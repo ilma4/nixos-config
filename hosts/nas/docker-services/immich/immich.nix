@@ -1,9 +1,11 @@
 {
   config,
+  constants,
   pkgs,
   ...
 }: let
   immich-version = "v3.4.2";
+  serveBackendPort = 12283;
   secretName = "immich/db_password";
   publicEnvFile = pkgs.copyPathToStore ./.env;
 in {
@@ -27,10 +29,24 @@ in {
       IMMICH_VERSION = immich-version;
       IMMICH_ENV_FILE = toString publicEnvFile;
       IMMICH_SECRET_ENV_FILE = config.sops.templates."immich-secret.env".path;
+      IMMICH_SERVE_BACKEND_PORT = toString serveBackendPort;
     };
   };
 
-  # networking.firewall.allowedTCPPorts = [2283];
+  systemd.services.immich-tailscale = {
+    description = "Serve Immich over HTTPS inside the tailnet";
+    wantedBy = ["multi-user.target"];
+    requires = ["tailscaled.service"];
+    wants = ["immich.service"];
+    after = ["tailscaled.service" "immich.service"];
+    partOf = ["tailscaled.service"];
+    serviceConfig = {
+      # Use a foreground session so stopping this unit removes only this Serve route.
+      ExecStart = "${config.services.tailscale.package}/bin/tailscale serve --yes --https=${toString constants.nas.immich-tailscale-port} http://127.0.0.1:${toString serveBackendPort}";
+      Restart = "always";
+      RestartSec = "10s";
+    };
+  };
 
   # TODO: setup proper UID and GID for postgres, currently it runs as 999:999, but directory is mounted as root:root causing permission issues
   systemd.tmpfiles.rules = [
