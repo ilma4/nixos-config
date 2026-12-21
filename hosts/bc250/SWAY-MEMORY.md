@@ -589,18 +589,26 @@ sets both variables. Do not replace the live system library for testing.
 ### Building on CachyOS
 
 Copy the entire [package directory](sources/wlroots-shared-blend/) to
-BC250. From that directory, run `makepkg -s` as a regular user with
+BC250. On an up-to-date system, run `makepkg -s` as a regular user with
 base-devel installed. The [PKGBUILD](sources/wlroots-shared-blend/PKGBUILD)
 includes Arch's libinput 1.33 compatibility patch, shared blending,
 readback cache expiry, swapchain logging and FSR 1, **not** trimming or the
 headless benchmark changes.
 
-To install, run `sudo pacman -U ./wlroots0.20-shared-blend-0.20.3-6-x86_64.pkg.tar.zst`
-and accept replacing wlroots0.20. Keep the packaged Sway binary for its
+To install on an up-to-date system, run `sudo pacman -U` with the built
+archive and accept replacing wlroots0.20. Keep the packaged Sway binary for its
 GPU priority. Set the renderer, shared-blend and FSR variables **before** starting
 a new Sway session; a config reload won't replace the library.
-To revert, run `sudo pacman -S wlroots0.20` and restart Sway. This local
-package needs manual updates when upstream wlroots or its dependencies change.
+To revert on an up-to-date system, run `sudo pacman -S wlroots0.20` and restart Sway.
+
+If pacman reports a `libdisplay-info` SONAME conflict during an upgrade,
+build the custom package in a clean environment with the target repository
+versions. Release `0.20.3-7` requires `libdisplay-info` 0.4.0 or later at
+build time. Check that the archive's dependency and the library's ELF
+`NEEDED` entry both match the new SONAME (`.so.4` for 0.4.0). Put the
+rebuilt archive in a local pacman repository and include it in the full
+system upgrade so the library and wlroots change in the same transaction.
+Do not skip dependency checks or upgrade just `libdisplay-info`.
 
 ### Physical display: VRR and Sekiro gameplay
 

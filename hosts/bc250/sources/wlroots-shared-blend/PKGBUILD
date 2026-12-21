@@ -1,7 +1,7 @@
 # Based on Arch Linux's wlroots0.20 package (Robin Candau).
 pkgname=wlroots0.20-shared-blend
 pkgver=0.20.3
-pkgrel=6
+pkgrel=7
 pkgdesc="Wayland compositor library with opt-in shared Vulkan blend images and FSR 1"
 arch=('x86_64' 'x86_64_v3')
 url="https://gitlab.freedesktop.org/wlroots/wlroots"
@@ -11,7 +11,7 @@ depends=('glibc' 'libdisplay-info.so' 'libdrm' 'libglvnd' 'libinput'
          'libudev.so' 'libvulkan.so' 'libwayland-client.so' 'libwayland-server.so'
          'libxcb' 'libxkbcommon.so' 'wayland-protocols' 'opengl-driver'
          'xcb-util-errors' 'xcb-util-renderutil' 'xcb-util-wm')
-makedepends=('glslang' 'meson' 'ninja' 'systemd' 'vulkan-headers' 'xorg-xwayland')
+makedepends=('glslang' 'libdisplay-info>=0.4.0' 'meson' 'ninja' 'systemd' 'vulkan-headers' 'xorg-xwayland')
 optdepends=('xorg-xwayland: Xwayland support'
             'vulkan-validation-layers: Vulkan renderer diagnostics')
 provides=("wlroots0.20=$pkgver" 'libwlroots-0.20.so')
