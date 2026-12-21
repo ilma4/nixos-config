@@ -1,4 +1,5 @@
 #!/bin/bash
-# Explicit launcher selected by yay when the caller opted out of review.
-export NO_PACKAGE_REVIEW=true
+set -euo pipefail
+# Keep the old explicit no-review launcher working even with an inherited opt-in.
+unset PACKAGE_REVIEW
 exec /usr/bin/pacman "$@"

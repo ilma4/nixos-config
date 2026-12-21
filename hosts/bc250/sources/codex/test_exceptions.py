@@ -2,7 +2,6 @@
 import contextlib
 from compression import zstd
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -13,9 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import exception_policy as policy
-spec = importlib.util.spec_from_file_location("hook", Path(__file__).with_name("hook.py"))
-hook = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(hook)
+import hook
 
 
 class ExceptionTests(unittest.TestCase):
@@ -56,7 +53,7 @@ class ExceptionTests(unittest.TestCase):
             archive.write_bytes(b"the reviewed immutable archive")
             expected = {"repo": "bc250-cachyos", "name": "fixture", "version": "1-1",
                         "filename": archive.name, "sha256": hook.sha256(archive)}
-            with patch.dict(os.environ, {"NO_PACKAGE_REVIEW": "false"}), \
+            with patch.dict(os.environ, {"PACKAGE_REVIEW": "true"}), \
                  patch.object(hook.sys, "argv", ["hook.py", "--worker", "123"]), \
                  patch.object(hook.sys, "stdin", io.StringIO("fixture\n")), \
                  patch.object(hook, "select_transaction", return_value=([expected], [temp])), \
@@ -84,7 +81,7 @@ class ExceptionTests(unittest.TestCase):
                       "findings": [{"package": "new-package", "file": ".INSTALL",
                                     "severity": "high", "detail": "new unaccepted security concern"}]}
             response = subprocess.CompletedProcess([], 0, json.dumps({"report": report, "report_path": "/tmp/report"}), "")
-            with patch.dict(os.environ, {"NO_PACKAGE_REVIEW": "false"}), \
+            with patch.dict(os.environ, {"PACKAGE_REVIEW": "true"}), \
                  patch.object(hook.sys, "argv", ["hook.py", "--worker", "123"]), \
                  patch.object(hook.sys, "stdin", io.StringIO("accepted\nnew-package\n")), \
                  patch.object(hook, "select_transaction", return_value=(packages, [temp])), \

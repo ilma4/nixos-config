@@ -5,26 +5,22 @@ skipped warning with its original severity, affected file, full explanation,
 exception ID and saved report path. The output identifies these as accepted
 risks that remain present while installation is permitted.
 
-Use `sudo pacman -Syu` or `yay` normally. `/usr/local/bin/pacman` is the guarded
-launcher; `/usr/bin/pacman` remains the original package manager. If a shell has
-cached the old command path, run `hash -r` or open a new shell. Yay is configured
-to use the guarded absolute path.
-
-To disable all configured package reviews for one command, use exactly `true`:
+AI package review is off by default for both yay and pacman; ordinary package
+validation is unchanged. To enable review for one command, set
+`PACKAGE_REVIEW` to exactly `true`:
 
 ```sh
-NO_PACKAGE_REVIEW=true yay -Syu
-sudo NO_PACKAGE_REVIEW=true pacman -Syu
+PACKAGE_REVIEW=true yay -Syu
+sudo PACKAGE_REVIEW=true /usr/local/bin/pacman -Syu
 ```
 
-Other values, including `false`, `TRUE`, and `1`, keep checks enabled. With yay,
-the bypass selects ordinary makepkg and a root-owned pacman launcher that carries
-the opt-out across sudo. For direct pacman calls, place the assignment after
-`sudo`; sudo normally drops a variable supplied before it. This skips AI reviews
-and their evidence checks, while retaining pacman's usual package validation.
+Unset or any other value leaves review off. On opt-in, yay enables AUR review
+and uses a dedicated root-owned launcher to pass the opt-in across sudo.
+For direct pacman calls, place the assignment after `sudo` and use the exact
+launcher path shown above; `/usr/bin/pacman` does not load the recorder.
 
 `/etc/pacman.d/hooks/00-bc250-codex-review.hook` runs before installation or
-upgrade. It reviews ONLY packages actually selected from `bc250-cachyos`.
+upgrade. When enabled, it reviews only packages selected from `bc250-cachyos`.
 Packages selected from Arch, CachyOS, or other repositories skip AI review, even
 when BC-250 also provides a package with the same name. The existing AUR review
 configuration remains separate.
@@ -100,8 +96,9 @@ Limits: 2 MiB per source/script, 32 MiB combined evidence, 500,000 archive entri
 ten minutes for Codex and eleven minutes for its runner. Exceeding a limit blocks.
 Source collection uses bounded HTTP requests with 45-second timeouts.
 
-Direct `/usr/bin/pacman` calls lack the recorded selection. The hook passes them
-only when no target name exists in the BC-250 database; otherwise it aborts and
+With review enabled, direct `/usr/bin/pacman` calls lack the recorded selection.
+The hook passes them only when no target name exists in the BC-250 database;
+otherwise it aborts and
 asks for `/usr/local/bin/pacman`. This is intentional: it cannot safely guess
 which repository supplied an overlapping name. Other frontends should use the
 launcher too. Local `pacman -U` packages are outside this repository-only policy;
@@ -112,7 +109,7 @@ Installed files are root-owned:
 
 - `/usr/local/bin/pacman`: launcher.
 - `/usr/local/lib/bc250-codex/transaction.so`: libalpm recorder.
-- `/usr/local/libexec/bc250-codex/`: collector, Codex runner and evidence reader.
+- `/usr/local/libexec/bc250-codex/`: yay opt-in launcher, collector, Codex runner and evidence reader.
 - `/etc/pacman.d/hooks/00-bc250-codex-review.hook`: blocking hook.
 
 Source code, tests, and this note are in
@@ -129,6 +126,9 @@ sudo install -o root -g root -m 755 transaction.so \
   /usr/local/lib/bc250-codex/transaction.so
 ```
 
-To disable, remove the `.hook` file and the `yay.opt.pacman_bin` assignment from
-`~/.config/yay/init.lua`. The launcher can then be removed from `/usr/local/bin`;
-the original `/usr/bin/pacman` remains untouched.
+Run the Python tests from the repository root with Python 3.14 or newer:
+
+```sh
+PYTHONPATH=hosts/bc250/system/usr/local/libexec/bc250-codex \
+  python3 -m unittest discover -s hosts/bc250/sources/codex
+```

@@ -27,7 +27,7 @@ TT_GOVERNOR = "cyan-skillfish-governor.service"
 TT_ENABLEMENT = f"etc/systemd/system/default.target.wants/{TT_GOVERNOR}"
 TT_VENDOR_UNIT = f"/usr/lib/systemd/system/{TT_GOVERNOR}"
 SYSTEMCTL = "/usr/bin/systemctl"
-PACMAN = "/usr/local/bin/pacman"  # Keep the BC250 transaction review hook informed.
+PACMAN = "/usr/local/bin/pacman"
 PACKAGES = {"wlroots0.20-shared-blend", "gamescope-dmabuf-extent", "winewayland-solid-window"}
 
 

@@ -22,7 +22,8 @@ Normal deployment does not stage or flash firmware.
 - [`system/`](system/) maps to `/`. This includes the live
   [pacman.conf](system/etc/pacman.conf) with `bc250-cachyos` ahead of the stock
   repositories, its three hooks and their helpers, and the package-review
-  policy. Mirrorlists, keyrings and `.pacnew` files stay with pacman. The
+  policy. AI package review is [opt-in](sources/codex/README.md) for both yay and
+  pacman. Mirrorlists, keyrings and `.pacnew` files stay with pacman. The
   existing custom repo uses `SigLevel = Optional TrustAll`; packages from
   that repo are not required to have a trusted signature.
 - The low-RAM and hardware setup is in the kernel command line, boot/initramfs

@@ -350,8 +350,7 @@ def broker_review(parent, targets):
 
 
 def main():
-    if os.environ.get("NO_PACKAGE_REVIEW") == "true":
-        print("[bc250-codex] Review disabled by NO_PACKAGE_REVIEW=true")
+    if os.environ.get("PACKAGE_REVIEW") != "true":
         return
     targets = set(sys.stdin.read().splitlines())
     worker = len(sys.argv) == 3 and sys.argv[1] == "--worker"

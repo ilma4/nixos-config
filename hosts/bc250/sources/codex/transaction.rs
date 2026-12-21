@@ -212,7 +212,7 @@ unsafe fn commit_with_review(handle: *mut c_void, data: *mut *mut c_void) -> io:
         return Err(io::Error::other("cannot resolve libalpm commit"));
     }
     let commit: Commit = unsafe { std::mem::transmute(symbol) };
-    if unsafe { geteuid() } != 0 || std::env::var("NO_PACKAGE_REVIEW").as_deref() == Ok("true") {
+    if unsafe { geteuid() } != 0 || std::env::var("PACKAGE_REVIEW").as_deref() != Ok("true") {
         return Ok(unsafe { commit(handle, data) });
     }
     let (contents, needs_review) = unsafe { manifest(handle)? };

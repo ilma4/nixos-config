@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+# Selected by yay on opt-in; restore the flag after crossing sudo.
+export PACKAGE_REVIEW=true
+exec /usr/local/bin/pacman "$@"

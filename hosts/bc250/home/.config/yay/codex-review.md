@@ -3,12 +3,10 @@
 When an exception skips review, the hook prints each accepted warning's
 severity, affected file and explanation, along with the exception and report.
 
-Enabled by `init.lua`. Use yay normally: `yay -S package` or `yay -Syu`.
-
-To skip AUR and BC-250 reviews for one command:
-`NO_PACKAGE_REVIEW=true yay -Syu`.
-For direct pacman: `sudo NO_PACKAGE_REVIEW=true pacman -Syu`.
-Only the exact value `true` disables reviews; unset/other values keep them enabled.
+Review is off by default. To enable AUR and BC-250 reviews for one yay command:
+`PACKAGE_REVIEW=true yay -Syu`.
+For direct repository review: `sudo PACKAGE_REVIEW=true /usr/local/bin/pacman -Syu`.
+Only the exact value `true` enables reviews; unset or any other value leaves them off.
 
 Documented accepted findings are stored in `/etc/package-review/exceptions.json`.
 An AUR exception skips review only when the complete packaging snapshot and
@@ -21,8 +19,7 @@ and archive hash. The policy is root-owned; new versions are not auto-approved.
 operation. The hook stops the AUR operation on any security finding, incomplete
 review, invalid response, Codex failure, or timeout. Findings of every severity
 block; ordinary packaging practices alone should not be classified as findings.
-No interactive override is provided by the hook; the environment opt-out above
-bypasses it explicitly.
+No interactive override is provided by the hook once review is enabled.
 
 The configured makepkg wrapper verifies file fingerprints before invoking
 `/usr/bin/makepkg`. Unchanged files can reuse that operation's approval for up to
@@ -58,6 +55,3 @@ Files:
 - `~/.config/yay/init.lua`: hook and makepkg guard configuration.
 - `~/.local/bin/yay-codex-review`: static review and verdict validation.
 - `~/.local/bin/yay-codex-makepkg`: guard before real makepkg.
-
-To disable, remove the Codex autocmd and `yay.opt.makepkg_bin` assignment from
-`init.lua`. This file currently contains only those additions.

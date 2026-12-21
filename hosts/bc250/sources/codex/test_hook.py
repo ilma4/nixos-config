@@ -2,7 +2,6 @@
 import contextlib
 from compression import zstd
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -13,14 +12,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location("hook", Path(__file__).with_name("hook.py"))
-hook = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(hook)
+import hook
 
 
 class ReviewTests(unittest.TestCase):
     def setUp(self):
-        review_env = patch.dict(os.environ, {"NO_PACKAGE_REVIEW": "false"})
+        review_env = patch.dict(os.environ, {"PACKAGE_REVIEW": "true"})
         review_env.start()
         self.addCleanup(review_env.stop)
         argv = patch.object(hook.sys, "argv", ["hook.py", "--worker", "123"])
@@ -101,22 +98,18 @@ class ReviewTests(unittest.TestCase):
             hook.main()
             run.assert_not_called()
 
-    def test_explicit_bypass_skips_all_checks(self):
-        with patch.dict(os.environ, {"NO_PACKAGE_REVIEW": "true"}), \
-             patch.object(hook, "select_transaction") as select, \
-             patch.object(hook.subprocess, "run") as run, contextlib.redirect_stdout(io.StringIO()):
-            hook.main()
-            select.assert_not_called()
-            run.assert_not_called()
-
-    def test_other_values_keep_checks_enabled(self):
-        for value in ("", "false", "TRUE", "1"):
-            with self.subTest(value=value), patch.dict(os.environ, {"NO_PACKAGE_REVIEW": value}), \
-                 patch.object(hook, "select_transaction", return_value=([], [])) as select, \
-                 patch.object(hook.sys, "stdin", io.StringIO("bash\n")), \
-                 contextlib.redirect_stdout(io.StringIO()):
+    def test_without_exact_opt_in_skips_all_checks(self):
+        for value in (None, "", "false", "TRUE", "1"):
+            with self.subTest(value=value), patch.dict(os.environ), \
+                 patch.object(hook, "select_transaction") as select, \
+                 patch.object(hook.subprocess, "run") as run:
+                if value is None:
+                    del os.environ["PACKAGE_REVIEW"]
+                else:
+                    os.environ["PACKAGE_REVIEW"] = value
                 hook.main()
-                select.assert_called_once()
+                select.assert_not_called()
+                run.assert_not_called()
 
     def test_one_session_for_both_inputs(self):
         evidence = hook.archive_evidence(self.archive, self.package)
