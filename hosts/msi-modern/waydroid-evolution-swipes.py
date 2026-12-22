@@ -20,7 +20,13 @@ ACTIONS = {
     "r": "waydroid-evolution-gun",
     "t": "waydroid-evolution-teammate",
 }
-MOVEMENT_ALIASES = {"w": "Up", "a": "Left", "s": "Down", "d": "Right"}
+# w/s are intentionally reversed relative to the arrow keys: w swipes down,
+# s swipes up (a/d still map to Left/Right).
+MOVEMENT_ALIASES = {"w": "Down", "a": "Left", "s": "Up", "d": "Right"}
+# Duration of one swipe, in milliseconds. Shorter than the previous 180 ms:
+# the game recognises a swipe from its start/end positions, and a shorter
+# duration also unblocks the event loop sooner for the next key press.
+SWIPE_DURATION_MS = 80
 ACTIONS.update({key: ACTIONS[arrow] for key, arrow in MOVEMENT_ALIASES.items()})
 # Relative targets measured in the battlefield view. The reload gauge follows
 # the player, so its vertical position differs when standing and in cover.
@@ -67,42 +73,91 @@ def set_bindings(enabled):
     log(f"Waydroid Evolution keybindings {'enabled' if enabled else 'disabled'}")
 
 
-def send_touch(key):
-    key = MOVEMENT_ALIASES.get(key, key)
-    if not game_focused():
-        return
+# Cached ADB target and display size. Resolving them takes ~200 ms
+# (`waydroid status` alone) plus an `adb get-state`, so they are resolved
+# once and reused; the cache is dropped only when an ADB call fails, and
+# the size is refreshed when the game gains Sway focus (see main()).
+_state = {"serial": None, "size": None}
+
+
+def _invalidate():
+    _state["serial"] = None
+    _state["size"] = None
+
+
+def _discover_serial():
     status = run("waydroid", "status")
     address = re.search(r"^IP address:\s*(\d+\.\d+\.\d+\.\d+)$", status, re.M)
     if not address or not re.search(r"^Container:\s*RUNNING$", status, re.M):
-        return
+        return None
     serial = address[1] + ":5555"
     if run("adb", "-s", serial, "get-state", check=False).strip() != "device":
         run("adb", "connect", serial)
+    return serial
 
+
+def _query_size(serial):
+    # Take the last size reported by `wm size` (the Override size when one
+    # is set, otherwise the Physical size), as before.
+    sizes = re.findall(r"(\d+)x(\d+)", run("adb", "-s", serial, "shell", "wm size"))
+    if not sizes:
+        return None
+    w, h = sizes[-1]
+    return (int(w), int(h)) if int(w) > 0 and int(h) > 0 else None
+
+
+def _ensure_state():
+    if _state["serial"] is None:
+        _state["serial"] = _discover_serial()
+        if not _state["serial"]:
+            return False
+    if _state["size"] is None:
+        _state["size"] = _query_size(_state["serial"])
+        if not _state["size"]:
+            return False
+    return True
+
+
+def _touch_command(key, w, h):
     if key in TAPS:
-        touch = "\n".join(
-            f'input touchscreen tap "$((w * {x} / 100))" "$((h * {y} / 100))"'
+        return "\n".join(
+            f"input touchscreen tap {w * x // 100} {h * y // 100}"
             for x, y in TAPS[key]
         )
-    else:
-        start, end = (3, 1) if key in ("Left", "Up") else (1, 3)
-        if key in ("Up", "Down"):
-            touch = f'swipe "$((w / 2))" "$((h * {start} / 4))" "$((w / 2))" "$((h * {end} / 4))" 180'
-        else:
-            touch = f'swipe "$((w * {start} / 4))" "$((h / 2))" "$((w * {end} / 4))" "$((h / 2))" 180'
-        touch = "input touchscreen " + touch
-    # Waydroid may have changed Android windows since the Sway focus event.
-    # Use the current Android resolution (including any wm size override).
-    run(
-        "adb", "-s", serial, "shell",
-        f"""dumpsys window | grep 'mCurrentFocus=.* {re.escape(PACKAGE)}/' >/dev/null || exit 0
-size=$(wm size | tail -n 1)
-size=${{size##* }}
-w=${{size%x*}}
-h=${{size#*x}}
-[ "$w" -gt 0 ] && [ "$h" -gt 0 ] || exit 1
-{touch}""",
+    start, end = (3, 1) if key in ("Left", "Up") else (1, 3)
+    if key in ("Up", "Down"):
+        return (
+            f"input touchscreen swipe {w // 2} {h * start // 4} "
+            f"{w // 2} {h * end // 4} {SWIPE_DURATION_MS}"
+        )
+    return (
+        f"input touchscreen swipe {w * start // 4} {h // 2} "
+        f"{w * end // 4} {h // 2} {SWIPE_DURATION_MS}"
     )
+
+
+def send_touch(key):
+    key = MOVEMENT_ALIASES.get(key, key)
+    # Bindings are only registered while the game is focused, so no Sway
+    # focus re-check is needed here; the Android foreground check inside
+    # the shell script still guards against the Android window having
+    # changed since the Sway focus event.
+    for attempt in range(2):
+        if not _ensure_state():
+            return
+        try:
+            run(
+                "adb", "-s", _state["serial"], "shell",
+                f"""dumpsys window | grep 'mCurrentFocus=.* {re.escape(PACKAGE)}/' >/dev/null || exit 0
+{_touch_command(key, *_state['size'])}""",
+            )
+            return
+        except (subprocess.SubprocessError, OSError):
+            # Cached serial/size may be stale (container restarted, display
+            # resized): drop them and retry once with fresh values.
+            _invalidate()
+            if attempt == 1:
+                raise
 
 
 def main():
@@ -136,6 +191,14 @@ def main():
                 if focused != enabled:
                     set_bindings(focused)
                     enabled = focused
+                    if focused and _state["serial"] is not None:
+                        # Best effort: keep cached coordinates fresh for
+                        # the next press; failures fall back to discovery
+                        # on the next key press.
+                        try:
+                            _state["size"] = _query_size(_state["serial"])
+                        except (subprocess.SubprocessError, OSError):
+                            _state["size"] = None
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 # Transient Sway/ADB failures must not kill the daemon;
                 # the next event retries.

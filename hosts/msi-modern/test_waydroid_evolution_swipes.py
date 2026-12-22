@@ -1,0 +1,210 @@
+"""Tests for waydroid-evolution-swipes.py.
+
+`waydroid`, `adb` and `swaymsg` are replaced by stub executables that log
+every invocation, so no Waydroid container or Sway session is needed.
+Run from the repo root:
+
+    python3 -m unittest discover -s hosts/msi-modern -p 'test_*.py'
+"""
+
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+MODULE_PATH = Path(__file__).with_name("waydroid-evolution-swipes.py")
+
+WAYDROID_STUB = r"""#!/usr/bin/env python3
+import json, os, sys
+
+with open(os.environ["STUB_LOG"], "a") as log:
+    log.write(json.dumps(["waydroid"] + sys.argv[1:]) + "\n")
+if sys.argv[1:] == ["status"]:
+    print("Session:\tRUNNING")
+    print("Container:\tRUNNING")
+    print("IP address:\t192.168.240.99")
+else:
+    sys.exit(1)
+"""
+
+ADB_STUB = r"""#!/usr/bin/env python3
+import json, os, sys
+
+with open(os.environ["STUB_LOG"], "a") as log:
+    log.write(json.dumps(["adb"] + sys.argv[1:]) + "\n")
+args = sys.argv[1:]
+if args[-1:] == ["get-state"]:
+    print("device")
+elif args and args[0] == "connect":
+    print(f"connected to {args[1]}")
+elif args[3:] == ["wm size"]:
+    print(os.environ.get("STUB_WM_SIZE", "Physical size: 1920x1080"))
+elif args[2:3] == ["shell"]:
+    flag = os.environ.get("STUB_FAIL_NEXT_TOUCH")
+    if flag and os.path.exists(flag):
+        os.unlink(flag)
+        sys.exit(1)
+else:
+    sys.exit(1)
+"""
+
+SWAYMSG_STUB = r"""#!/usr/bin/env python3
+import json, os, sys
+
+with open(os.environ["STUB_LOG"], "a") as log:
+    log.write(json.dumps(["swaymsg"] + sys.argv[1:]) + "\n")
+print("{}")
+"""
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location(
+        "waydroid_evolution_swipes", MODULE_PATH
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class SwipesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.log_path = root / "invocations.jsonl"
+        self.fail_flag = root / "fail-next-touch"
+        for name, source in (
+            ("waydroid", WAYDROID_STUB),
+            ("adb", ADB_STUB),
+            ("swaymsg", SWAYMSG_STUB),
+        ):
+            stub = root / name
+            stub.write_text(source)
+            stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+        self._old_environ = dict(os.environ)
+        os.environ.update(
+            {
+                "PATH": f"{root}:{os.environ['PATH']}",
+                "STUB_LOG": str(self.log_path),
+                "STUB_FAIL_NEXT_TOUCH": str(self.fail_flag),
+            }
+        )
+        self.addCleanup(lambda: os.environ.clear() or os.environ.update(self._old_environ))
+        self.swipes = load_module()
+        self.swipes._state["serial"] = None
+        self.swipes._state["size"] = None
+
+    def tearDown(self):
+        if self.log_path.exists():
+            self.log_path.unlink()
+
+    def calls(self):
+        if not self.log_path.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.log_path.read_text().splitlines()
+            if line.strip()
+        ]
+
+    def touch_scripts(self):
+        return [
+            call[-1]
+            for call in self.calls()
+            if call[0] == "adb" and len(call) > 4 and call[3] == "shell" and call[4] != "wm size"
+        ]
+
+    def test_w_and_s_are_swapped(self):
+        self.swipes.send_touch("w")
+        self.swipes.send_touch("s")
+        self.swipes.send_touch("Up")
+        self.swipes.send_touch("Down")
+        scripts = self.touch_scripts()
+        self.assertEqual(len(scripts), 4)
+        # w -> Down (270 -> 810), s -> Up (810 -> 270), arrows unchanged.
+        self.assertIn("input touchscreen swipe 960 270 960 810 80", scripts[0])
+        self.assertIn("input touchscreen swipe 960 810 960 270 80", scripts[1])
+        self.assertIn("input touchscreen swipe 960 810 960 270 80", scripts[2])
+        self.assertIn("input touchscreen swipe 960 270 960 810 80", scripts[3])
+
+    def test_a_and_d_unchanged(self):
+        self.swipes.send_touch("a")
+        self.swipes.send_touch("d")
+        scripts = self.touch_scripts()
+        self.assertIn("input touchscreen swipe 1440 540 480 540 80", scripts[0])
+        self.assertIn("input touchscreen swipe 480 540 1440 540 80", scripts[1])
+
+    def test_first_press_discovers_once_then_reuses_cache(self):
+        self.swipes.send_touch("w")
+        first = self.calls()
+        self.assertEqual([c[0] for c in first].count("waydroid"), 1)
+        self.assertIn(["adb", "-s", "192.168.240.99:5555", "get-state"], first)
+        self.assertIn(["adb", "-s", "192.168.240.99:5555", "shell", "wm size"], first)
+        self.assertEqual(len(self.touch_scripts()), 1)
+
+        before = len(first)
+        self.swipes.send_touch("d")
+        second = self.calls()[before:]
+        # Fast path: exactly one adb shell, no status/get-state/wm size,
+        # and no Sway focus re-check.
+        self.assertEqual(
+            second,
+            [
+                [
+                    "adb",
+                    "-s",
+                    "192.168.240.99:5555",
+                    "shell",
+                    second[0][-1],
+                ]
+            ],
+        )
+        self.assertIn("input touchscreen swipe 480 540 1440 540 80", second[0][-1])
+        self.assertNotIn("swaymsg", [c[0] for c in self.calls()])
+
+    def test_fast_path_keeps_android_foreground_guard(self):
+        self.swipes.send_touch("s")
+        script = self.touch_scripts()[0]
+        self.assertIn(
+            "dumpsys window | grep 'mCurrentFocus=.* com\\.my\\.evolution\\.android/' "
+            ">/dev/null || exit 0",
+            script,
+        )
+
+    def test_tap_uses_cached_size(self):
+        self.swipes.send_touch("r")
+        self.swipes.send_touch("space")
+        scripts = self.touch_scripts()
+        self.assertIn("input touchscreen tap 1804 993", scripts[0])
+        self.assertIn("input touchscreen tap 825 756", scripts[1])
+        self.assertIn("input touchscreen tap 825 864", scripts[1])
+
+    def test_override_size_wins(self):
+        os.environ["STUB_WM_SIZE"] = (
+            "Physical size: 1920x1080\nOverride size: 1280x720"
+        )
+        self.swipes.send_touch("w")
+        self.assertIn(
+            "input touchscreen swipe 640 180 640 540 80", self.touch_scripts()[0]
+        )
+
+    def test_failed_touch_invalidates_cache_and_retries_once(self):
+        self.fail_flag.touch()
+        self.swipes.send_touch("w")
+        self.assertEqual(len(self.touch_scripts()), 2)
+        self.assertEqual([c[0] for c in self.calls()].count("waydroid"), 2)
+        self.assertIn(
+            "input touchscreen swipe 960 270 960 810 80", self.touch_scripts()[1]
+        )
+
+    def test_swipe_duration_is_fast(self):
+        self.assertEqual(self.swipes.SWIPE_DURATION_MS, 80)
+
+
+if __name__ == "__main__":
+    unittest.main()
