@@ -48,9 +48,9 @@ in {
         "--offline"
       ] ++ allowedHostArgs ++ [
         "--kv-format"
-        "q4_gs32_zpf16"
+        "int8"
         "--max-context"
-        "67584"
+        "131072"
         "--max-concurrent-requests"
         "1"
         "--persistent-cache"
