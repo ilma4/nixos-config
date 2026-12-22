@@ -91,15 +91,21 @@ def _discover_serial():
     if not address or not re.search(r"^Container:\s*RUNNING$", status, re.M):
         return None
     serial = address[1] + ":5555"
+    if run("adb", "-s", serial, "get-state", check=False).strip() == "device":
+        return serial
+    # `adb connect` exits 0 even when it fails (e.g. "failed to connect ...:
+    # No route to host"), so verify the state rather than the exit code.
+    run("adb", "connect", serial, check=False)
     if run("adb", "-s", serial, "get-state", check=False).strip() != "device":
-        run("adb", "connect", serial)
+        return None
     return serial
 
 
 def _query_size(serial):
     # Take the last size reported by `wm size` (the Override size when one
     # is set, otherwise the Physical size), as before.
-    sizes = re.findall(r"(\d+)x(\d+)", run("adb", "-s", serial, "shell", "wm size"))
+    output = run("adb", "-s", serial, "shell", "wm size", check=False)
+    sizes = re.findall(r"(\d+)x(\d+)", output)
     if not sizes:
         return None
     w, h = sizes[-1]
@@ -107,14 +113,21 @@ def _query_size(serial):
 
 
 def _ensure_state():
-    if _state["serial"] is None:
-        _state["serial"] = _discover_serial()
-        if not _state["serial"]:
-            return False
-    if _state["size"] is None:
-        _state["size"] = _query_size(_state["serial"])
-        if not _state["size"]:
-            return False
+    try:
+        if _state["serial"] is None:
+            serial = _discover_serial()
+            if serial is None:
+                return False
+            _state["serial"] = serial
+        if _state["size"] is None:
+            size = _query_size(_state["serial"])
+            if size is None:
+                _invalidate()
+                return False
+            _state["size"] = size
+    except (subprocess.SubprocessError, OSError):
+        _invalidate()
+        return False
     return True
 
 
@@ -191,14 +204,13 @@ def main():
                 if focused != enabled:
                     set_bindings(focused)
                     enabled = focused
-                    if focused and _state["serial"] is not None:
-                        # Best effort: keep cached coordinates fresh for
-                        # the next press; failures fall back to discovery
-                        # on the next key press.
-                        try:
-                            _state["size"] = _query_size(_state["serial"])
-                        except (subprocess.SubprocessError, OSError):
-                            _state["size"] = None
+                    if focused:
+                        # Establish/refresh the ADB connection when the
+                        # game gains focus so the first key press takes
+                        # the fast path. Failures are retried on the next
+                        # key press.
+                        _invalidate()
+                        _ensure_state()
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 # Transient Sway/ADB failures must not kill the daemon;
                 # the next event retries.

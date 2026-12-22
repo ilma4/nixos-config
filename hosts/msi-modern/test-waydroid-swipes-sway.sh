@@ -101,8 +101,17 @@ for _ in $(seq 1 50); do
 done
 SWAYSOCK="$test_sock" swaymsg -r -t get_tree > /dev/null
 
+# Stub waydroid/adb so the focus-gain pre-connect never touches the real
+# container; this test only exercises Sway binding enable/disable.
+mkdir -p "$tmp/bin"
+for tool in waydroid adb; do
+  printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/$tool"
+  chmod +x "$tmp/bin/$tool"
+done
+
 # Point the daemon at the test session only.
-SWAYSOCK="$test_sock" WAYLAND_DISPLAY="$display" XDG_RUNTIME_DIR="$tmp" \
+PATH="$tmp/bin:$PATH" \
+  SWAYSOCK="$test_sock" WAYLAND_DISPLAY="$display" XDG_RUNTIME_DIR="$tmp" \
   python3 "$daemon" > "$daemon_log" 2>&1 &
 daemon_pid=$!
 

@@ -38,10 +38,21 @@ import json, os, sys
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write(json.dumps(["adb"] + sys.argv[1:]) + "\n")
 args = sys.argv[1:]
+marker = os.environ["STUB_CONNECTED"]
+if args and args[0] == "connect":
+    fail = os.environ.get("STUB_FAIL_CONNECT")
+    if fail and os.path.exists(fail):
+        print(f"failed to connect to '{args[1]}': No route to host")
+    else:
+        open(marker, "a").close()
+        print(f"connected to {args[1]}")
+    sys.exit(0)
+if not os.path.exists(marker):
+    serial = args[1] if len(args) > 1 else "unknown"
+    print(f"adb: device '{serial}' not found", file=sys.stderr)
+    sys.exit(1)
 if args[-1:] == ["get-state"]:
     print("device")
-elif args and args[0] == "connect":
-    print(f"connected to {args[1]}")
 elif args[3:] == ["wm size"]:
     print(os.environ.get("STUB_WM_SIZE", "Physical size: 1920x1080"))
 elif args[2:3] == ["shell"]:
@@ -78,6 +89,9 @@ class SwipesTest(unittest.TestCase):
         root = Path(self.tmp.name)
         self.log_path = root / "invocations.jsonl"
         self.fail_flag = root / "fail-next-touch"
+        self.connected_marker = root / "adb-connected"
+        self.fail_connect_flag = root / "fail-connect"
+        self.connected_marker.touch()
         for name, source in (
             ("waydroid", WAYDROID_STUB),
             ("adb", ADB_STUB),
@@ -92,6 +106,8 @@ class SwipesTest(unittest.TestCase):
                 "PATH": f"{root}:{os.environ['PATH']}",
                 "STUB_LOG": str(self.log_path),
                 "STUB_FAIL_NEXT_TOUCH": str(self.fail_flag),
+                "STUB_CONNECTED": str(self.connected_marker),
+                "STUB_FAIL_CONNECT": str(self.fail_connect_flag),
             }
         )
         self.addCleanup(lambda: os.environ.clear() or os.environ.update(self._old_environ))
@@ -201,6 +217,40 @@ class SwipesTest(unittest.TestCase):
         self.assertIn(
             "input touchscreen swipe 960 270 960 810 80", self.touch_scripts()[1]
         )
+
+    def test_failed_connect_is_retried_on_next_press(self):
+        # Simulate the container having no network yet when the game gains
+        # focus: adb connect fails (while still exiting 0) and the device
+        # never becomes available.
+        self.connected_marker.unlink()
+        self.fail_connect_flag.touch()
+        self.swipes.send_touch("w")
+        self.swipes.send_touch("w")
+        self.assertEqual(self.touch_scripts(), [])
+        connects = [c for c in self.calls() if c[:2] == ["adb", "connect"]]
+        # A failed connect must not poison the cache: each press retries.
+        self.assertEqual(len(connects), 2)
+        self.assertEqual([c[0] for c in self.calls()].count("waydroid"), 2)
+
+        # Once the container network is up, the next press connects and
+        # sends the swipe.
+        self.fail_connect_flag.unlink()
+        self.swipes.send_touch("w")
+        scripts = self.touch_scripts()
+        self.assertEqual(len(scripts), 1)
+        self.assertIn("input touchscreen swipe 960 270 960 810 80", scripts[0])
+
+    def test_adb_shell_failure_reconnects(self):
+        # Cached state from a previous session can be stale after the
+        # container restarts; the first shell failure invalidates it and
+        # reconnects within the same press.
+        self.swipes.send_touch("w")
+        self.connected_marker.unlink()
+        self.swipes.send_touch("w")
+        # First press: 1 swipe; second press: 1 failed attempt + 1 retry.
+        self.assertEqual(len(self.touch_scripts()), 3)
+        connects = [c for c in self.calls() if c[:2] == ["adb", "connect"]]
+        self.assertEqual(len(connects), 1)
 
     def test_swipe_duration_is_fast(self):
         self.assertEqual(self.swipes.SWIPE_DURATION_MS, 80)
