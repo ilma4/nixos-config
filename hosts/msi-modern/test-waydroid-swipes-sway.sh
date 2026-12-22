@@ -43,7 +43,6 @@ while pending:
     pending.extend(node.get("nodes", []))
     pending.extend(node.get("floating_nodes", []))
 print("none")
-sys.exit(1)
 '
 }
 

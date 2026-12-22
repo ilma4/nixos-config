@@ -135,20 +135,31 @@ class SwipesTest(unittest.TestCase):
             if call[0] == "adb" and len(call) > 4 and call[3] == "shell" and call[4] != "wm size"
         ]
 
-    def test_w_and_s_are_swapped(self):
+    def test_shield_up_and_down_directions(self):
         self.swipes.send_touch("w")
         self.swipes.send_touch("s")
         self.swipes.send_touch("Up")
         self.swipes.send_touch("Down")
         scripts = self.touch_scripts()
         self.assertEqual(len(scripts), 4)
-        # w -> Down (270 -> 810), s -> Up (810 -> 270), arrows unchanged.
+        # Finger swipes down (top -> bottom) to raise the shield / go into
+        # cover, and up (bottom -> top) to lower it / stand up.
+        # w / Up arrow raise the shield: 270 -> 810.
         self.assertIn("input touchscreen swipe 960 270 960 810 80", scripts[0])
+        self.assertIn("input touchscreen swipe 960 270 960 810 80", scripts[2])
+        # s / Down arrow lower the shield: 810 -> 270.
         self.assertIn("input touchscreen swipe 960 810 960 270 80", scripts[1])
-        self.assertIn("input touchscreen swipe 960 810 960 270 80", scripts[2])
-        self.assertIn("input touchscreen swipe 960 270 960 810 80", scripts[3])
+        self.assertIn("input touchscreen swipe 960 810 960 270 80", scripts[3])
 
-    def test_a_and_d_unchanged(self):
+    def test_wasd_matches_arrow_keys(self):
+        for wasd, arrow in (("w", "Up"), ("s", "Down"), ("a", "Left"), ("d", "Right")):
+            self.swipes.send_touch(wasd)
+            self.swipes.send_touch(arrow)
+        scripts = self.touch_scripts()
+        for i in range(0, len(scripts), 2):
+            self.assertEqual(scripts[i], scripts[i + 1])
+
+    def test_a_and_d_target_left_and_right(self):
         self.swipes.send_touch("a")
         self.swipes.send_touch("d")
         scripts = self.touch_scripts()
@@ -192,13 +203,16 @@ class SwipesTest(unittest.TestCase):
             script,
         )
 
-    def test_tap_uses_cached_size(self):
+    def test_reload_and_fast_reload_taps(self):
         self.swipes.send_touch("r")
         self.swipes.send_touch("space")
         scripts = self.touch_scripts()
-        self.assertIn("input touchscreen tap 1804 993", scripts[0])
-        self.assertIn("input touchscreen tap 825 756", scripts[1])
-        self.assertIn("input touchscreen tap 825 864", scripts[1])
+        # r taps the equipped weapon panel (bottom-right).
+        self.assertIn("input touchscreen tap 1864 1034", scripts[0])
+        # space taps the reload-bar indicator in both poses (crouched and
+        # standing) so it works regardless of the current pose.
+        self.assertIn("input touchscreen tap 912 692", scripts[1])
+        self.assertIn("input touchscreen tap 866 639", scripts[1])
 
     def test_override_size_wins(self):
         os.environ["STUB_WM_SIZE"] = (

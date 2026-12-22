@@ -20,17 +20,23 @@ ACTIONS = {
     "r": "waydroid-evolution-gun",
     "t": "waydroid-evolution-teammate",
 }
-# w/s are intentionally reversed relative to the arrow keys: w swipes down,
-# s swipes up (a/d still map to Left/Right).
-MOVEMENT_ALIASES = {"w": "Down", "a": "Left", "s": "Up", "d": "Right"}
+MOVEMENT_ALIASES = {"w": "Up", "a": "Left", "s": "Down", "d": "Right"}
 # Duration of one swipe, in milliseconds. Shorter than the previous 180 ms:
 # the game recognises a swipe from its start/end positions, and a shorter
 # duration also unblocks the event loop sooner for the next key press.
 SWIPE_DURATION_MS = 80
 ACTIONS.update({key: ACTIONS[arrow] for key, arrow in MOVEMENT_ALIASES.items()})
-# Relative targets measured in the battlefield view. The reload gauge follows
-# the player, so its vertical position differs when standing and in cover.
-TAPS = {"space": ((43, 70), (43, 80)), "r": ((94, 92),), "t": ((21, 67),)}
+# Relative targets measured in the battlefield view, as (x, y) fractions.
+#  * space: reload-bar indicator when the game is in cover (crouched) and
+#    when standing; the bar follows the unit's pose, so tap both spots.
+#  * r: equipped weapon panel in the bottom-right corner, which starts a
+#    reload when tapped.
+#  * t: teammate target.
+TAPS = {
+    "space": ((0.4753, 0.6412), (0.4513, 0.5917)),
+    "r": ((0.971, 0.958),),
+    "t": ((0.21, 0.67),),
+}
 
 
 def log(msg):
@@ -134,15 +140,21 @@ def _ensure_state():
 def _touch_command(key, w, h):
     if key in TAPS:
         return "\n".join(
-            f"input touchscreen tap {w * x // 100} {h * y // 100}"
+            f"input touchscreen tap {int(w * x)} {int(h * y)}"
             for x, y in TAPS[key]
         )
-    start, end = (3, 1) if key in ("Left", "Up") else (1, 3)
     if key in ("Up", "Down"):
+        # The game moves the shield independently of the swipe direction:
+        # finger down (top -> bottom) goes into cover / raises the shield,
+        # finger up (bottom -> top) stands up / lowers the shield.
+        # Up must move the shield up (finger down), Down moves it down
+        # (finger up).
+        start, end = (1, 3) if key == "Up" else (3, 1)
         return (
             f"input touchscreen swipe {w // 2} {h * start // 4} "
             f"{w // 2} {h * end // 4} {SWIPE_DURATION_MS}"
         )
+    start, end = (3, 1) if key == "Left" else (1, 3)
     return (
         f"input touchscreen swipe {w * start // 4} {h // 2} "
         f"{w * end // 4} {h // 2} {SWIPE_DURATION_MS}"
