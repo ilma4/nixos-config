@@ -64,6 +64,7 @@ in {
 
     home.file.".pi/agent/extensions/notify-finish.ts".source = ../dotfiles/pi/extensions/notify-finish.ts;
     home.file.".pi/agent/extensions/compaction-count.ts".source = ../dotfiles/pi/extensions/compaction-count.ts;
+    home.file.".pi/agent/extensions/codex-stall-watch.ts".source = ../dotfiles/pi/extensions/codex-stall-watch.ts;
 
     home.packages = [
       nodejs
