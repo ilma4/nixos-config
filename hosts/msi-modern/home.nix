@@ -8,6 +8,7 @@
     ../../home/base.nix
 
     ./sway.nix
+    ./waydroid.nix
     ./theme.nix
     ./ssh-tpm.nix
     ./homelab-trust.nix
