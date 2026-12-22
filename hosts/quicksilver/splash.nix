@@ -5,7 +5,7 @@
   pkgs,
   ...
 }: let
-  modelsDirectory = "${config.home.homeDirectory}/llama-cpp/models";
+  modelsDirectory = "${config.home.homeDirectory}/models";
   homebrewPrefix = osConfig.homebrew.prefix or (lib.removeSuffix "/bin" osConfig.homebrew.brewPrefix);
   tailscale = lib.getExe' osConfig.services.tailscale.package "tailscale";
   port = "8080";
@@ -39,25 +39,28 @@ in {
         "${homebrewPrefix}/bin/splash"
         "serve"
         "--model"
-        "unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL"
+        "unsloth/Muse-Glimmer-1.5-30B-GGUF:UD-Q4_K_XL"
         "--model-dir"
-        "${modelsDirectory}/Qwen3.8-27B/Qwen3.8-27B-UD-Q4_K_XL.gguf"
-        "--mmproj"
-        "${modelsDirectory}/Qwen3.8-27B/mmproj-F16.gguf"
+        "${modelsDirectory}/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
         "--draft-model"
-        "${modelsDirectory}/drafts/Qwen3.8-27B-DFlash2"
+        "${modelsDirectory}/Muse-Glimmer-1.5-30B-INT4-assistant"
+        "--language-only"
         "--offline"
       ] ++ allowedHostArgs ++ [
         "--kv-format"
-        "bf16"
+        "q4_gs32_zpf16"
         "--max-context"
-        "65536"
+        "67584"
+        "--max-concurrent-requests"
+        "1"
+        "--persistent-cache"
+        "--max-cache-disk"
+        "32G"
         "--idle-release"
         "off"
         "--served-model-name"
-        "Qwen3.8"
-        "--served-model-name"
-        "Qwen3.8-27B-UD-Q4_K_XL"
+        "Muse-Glimmer-1.5"
+        "--announce-served-name"
       ];
       RunAtLoad = true;
       KeepAlive = true;
