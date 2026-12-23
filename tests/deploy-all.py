@@ -39,6 +39,7 @@ import deploy_core as core
 import deploy_github as github
 import deploy_hosts as hosts
 import deploy_jobs as targets
+import deploy_kindle as kindle
 import deploy_keys as ssh_keys
 import deploy_recovery as recovery
 import deploy_repo as repo
@@ -604,6 +605,89 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(bc250.live_bc250(), (
                 "pending", "inactive: cyan-skillfish-governor.service",
             ))
+
+    def test_kindle_foot_terminfo_source_strips_infocmp_header(self):
+        with patch.object(core, "output",
+                          return_value="# Reconstructed via infocmp from file: /nix/store/x/f/foot\n"
+                                       "foot|foot terminal emulator,\n\tam,") as output:
+            self.assertEqual(kindle.foot_terminfo_source(), "foot|foot terminal emulator,\n\tam,\n")
+        output.assert_called_once_with("infocmp", "-1", "foot")
+
+    def test_kindle_foot_terminfo_source_rejects_unexpected_entry(self):
+        with patch.object(core, "output", return_value="linux|linux console,"):
+            with self.assertRaisesRegex(core.DeployError, "does not describe a foot"):
+                kindle.foot_terminfo_source()
+
+    def test_kindle_job_desired_hashes_keys_and_terminfo(self):
+        keys = {device_key(b"a"): "", device_key(b"b"): "comment"}
+        with (patch.object(ssh_keys, "public_keys", return_value=keys),
+              patch.object(kindle, "foot_terminfo_source", return_value="foot|...")):
+            job = targets.extra_job("kindle", REVISION)
+        self.assertEqual(job.desired, {
+            "keys": ssh_keys.key_fingerprint(keys),
+            "terminfo": core.sha256(b"foot|..."),
+            "destination": f"{cfg.KINDLE}:{cfg.KINDLE_PORT}",
+        })
+        self.assertIn("kindle", cfg.EXTRAS)
+        self.assertEqual(cfg.TARGET_GROUPS["kindle"], ("kindle", "config"))
+
+    def test_kindle_live_status_reports_missing_keys_and_terminfo(self):
+        keys = {device_key(b"a"): "", device_key(b"b"): ""}
+        with (patch.object(ssh_keys, "public_keys", return_value=keys),
+              patch.object(kindle, "foot_terminfo_source", return_value="foot|..."),
+              patch.object(kindle, "live_authorized_keys", return_value=device_key(b"a") + "\n"),
+              patch.object(kindle, "terminfo_matches", return_value=False)):
+            self.assertEqual(targets.live_status(targets.Job("kindle", {}), {}), (
+                "pending", "1 SSH key(s) missing from KOReader; "
+                           "foot terminfo missing or differs from the local entry",
+            ))
+        with (patch.object(ssh_keys, "public_keys", return_value=keys),
+              patch.object(kindle, "foot_terminfo_source", return_value="foot|..."),
+              patch.object(kindle, "live_authorized_keys",
+                           return_value="\n".join(keys) + "\n"),
+              patch.object(kindle, "terminfo_matches", return_value=True)):
+            self.assertEqual(targets.live_status(targets.Job("kindle", {}), {}), ("deployed", ""))
+
+    def test_kindle_terminfo_matches_compares_remote_hashes(self):
+        for stdout, expected in (("expected abc\nactual abc\n", True),
+                                 ("expected abc\nactual def\n", False),
+                                 ("expected abc\nactual missing\n", False)):
+            with (self.subTest(stdout=stdout),
+                  patch.object(core, "probe", return_value=SimpleNamespace(stdout=stdout)) as probe):
+                self.assertIs(kindle.terminfo_matches("foot|..."), expected)
+            self.assertEqual(probe.call_args.kwargs["input"], "foot|...")
+        with patch.object(core, "probe", return_value=SimpleNamespace(stdout="garbage\n")):
+            with self.assertRaisesRegex(core.DeployError, "Unexpected terminfo check"):
+                kindle.terminfo_matches("foot|...")
+
+    def test_kindle_deploy_adds_only_missing_keys_to_koreader(self):
+        desired, extra = device_key(b"d"), device_key(b"e")
+        with (patch.object(kindle, "live_authorized_keys", return_value=f"{extra}\n"),
+              patch.object(core, "run") as run):
+            self.assertEqual(kindle.deploy_kindle_keys({desired: ""}), 1)
+        self.assertEqual(run.call_args.args[:len(core.STRICT_SSH) + 4],
+                         (*core.STRICT_SSH, "-p", cfg.KINDLE_PORT, "--", cfg.KINDLE))
+        self.assertIn('/mnt/us/koreader/settings/SSH"', run.call_args.args[-1])
+        self.assertEqual(run.call_args.kwargs["input"], desired + "\n")
+
+    def test_kindle_deploy_installs_keys_and_terminfo(self):
+        with (patch.object(kindle, "deploy_kindle_keys", return_value=2) as keys,
+              patch.object(kindle, "deploy_kindle_terminfo") as terminfo):
+            self.assertEqual(kindle.deploy_kindle({"k": ""}, "foot|..."),
+                             "added 2 SSH key(s) to KOReader, installed foot terminfo")
+        keys.assert_called_once_with({"k": ""})
+        terminfo.assert_called_once_with("foot|...")
+
+    def test_explicit_kindle_deploys_without_push(self):
+        job = targets.Job("kindle", {"keys": "new"}, lambda: "deployed")
+        with (patch.object(repo, "clean_revision", return_value=REVISION),
+              patch.object(repo, "publish") as publish,
+              patch.object(targets, "extra_job", return_value=job) as extra,
+              patch.object(deploy, "execute_plan", return_value=0) as execute):
+            self.assertEqual(deploy.deploy("kindle", self.cache_file, {}), 0)
+        extra.assert_called_once_with("kindle", REVISION)
+        self.assertEqual(execute.call_args.args[0], [job])
+        publish.assert_not_called()
 
     def test_all_declined_or_noninteractive_never_pushes(self):
         for interactive in (True, False):

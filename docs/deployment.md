@@ -276,6 +276,30 @@ token.
 Test SSH with `ssh -T git@github.com` and check that a commit signed locally
 with a registered key shows as **Verified** on GitHub.
 
+## Kindle
+
+```sh
+./utils/deploy-all.py kindle
+```
+
+Deploys to `root@192.168.1.78` on port `2222` (the `kindle` SSH entry in
+[`hosts/msi-modern/home.nix`](../hosts/msi-modern/home.nix)):
+
+- the `main-pub-keys` from `constants.nix` to KOReader's
+  `/mnt/us/koreader/settings/SSH/authorized_keys` (missing keys only,
+  existing entries are preserved);
+- the `foot` terminfo entry, recompiled on the Kindle. The local entry is
+  exported with `infocmp -1 foot` and rebuilt with the Kindle's own `tic`
+  into `/usr/share/terminfo/f/foot`, because the Kindle's ncurses 5.6
+  cannot read the ncurses 6.6 extended-number format. The root filesystem
+  is temporarily remounted read-write for the install and remounted
+  read-only afterwards.
+
+The live check recompiles the source into a private `/tmp` directory and
+compares its SHA-256 with the installed entry, and verifies that all main
+keys are present. Like other extras, `kindle` is part of the default
+`deploy` plan and is only offered when the live check finds drift.
+
 ## Tailscale
 
 ```sh

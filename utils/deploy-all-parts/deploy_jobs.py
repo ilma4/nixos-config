@@ -8,6 +8,7 @@ import deploy_config as cfg
 import deploy_core as core
 import deploy_github as github
 import deploy_hosts as hosts
+import deploy_kindle as kindle
 import deploy_keys as ssh_keys
 import deploy_recovery as recovery
 import deploy_repo as repo
@@ -30,6 +31,12 @@ def extra_job(name, revision):
         return Job(name, desired, lambda: bc250.deploy_bc250(receiver, payloads))
     if name == "tailscale":
         return Job(name, {"config": tailscale.tailscale_fingerprint()}, tailscale.deploy_tailscale)
+    if name == "kindle":
+        keys = ssh_keys.public_keys()
+        source = kindle.foot_terminfo_source()
+        desired = {"keys": ssh_keys.key_fingerprint(keys), "terminfo": core.sha256(source.encode()),
+                   "destination": f"{cfg.KINDLE}:{cfg.KINDLE_PORT}"}
+        return Job(name, desired, lambda: kindle.deploy_kindle(keys, source))
     key_job = cfg.KEY_CLEANUP_JOBS.get(name, name)
     remove_extra = name in cfg.KEY_CLEANUP_JOBS
     # Distinguish separate actions from cached observations that measured both.
@@ -75,6 +82,8 @@ def live_status(job, entry):
         return github.live_github_keys(remove_extra)
     if key_job in cfg.KEY_JOBS:
         return ssh_keys.live_keys(key_job, job, remove_extra)
+    if name == "kindle":
+        return kindle.live_kindle(ssh_keys.public_keys(), kindle.foot_terminfo_source())
     if name == "tailscale":
         return tailscale.live_tailscale()
     return recovery.live_recovery(job)

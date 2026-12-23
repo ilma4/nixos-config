@@ -89,6 +89,7 @@ _deploy-all.py() {
         "${refresh_targets[@]}"
         "${yes_targets[@]}"
         'bc250:deploy CachyOS configuration files to BC250'
+        'kindle:deploy SSH keys and foot terminfo to the Kindle'
         'tailscale:apply the Tailscale Terraform configuration'
         'recovery:build and deploy the BC250 recovery ISO'
         'zed:list unmanaged Zed extensions and downloads (read-only)'
