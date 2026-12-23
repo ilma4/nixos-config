@@ -15,6 +15,7 @@
   reverseProxySubnet = "10.20.0.0/24";
   reverseProxyGateway = constants.nas.reverse-proxy-gateway;
   obsidian = constants.nas.obsidian-livesync;
+  rsshub = constants.nas.rsshub;
 
   genScript = pkgs.writeShellScript "traefik-rp-gen-certs.sh" ''
     set -euo pipefail
@@ -68,6 +69,12 @@
             - websecure
           service: ntfy
           tls: {}
+        rsshub:
+          rule: "Host(`${rsshub.host}`)"
+          entryPoints:
+            - websecure
+          service: rsshub
+          tls: {}
         qbittorrent:
           rule: "Host(`qbittorrent.ilma4.home.arpa`)"
           entryPoints:
@@ -99,6 +106,10 @@
           loadBalancer:
             servers:
               - url: "http://${reverseProxyGateway}:${toString constants.ntfy.port}"
+        rsshub:
+          loadBalancer:
+            servers:
+              - url: "http://${reverseProxyGateway}:${toString rsshub.port}"
         qbittorrent:
           loadBalancer:
             servers:

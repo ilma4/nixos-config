@@ -57,6 +57,7 @@ in {
     ./docker-services/error-page.nix
 
     ./docker-services/mallard.nix
+    ./rsshub.nix
 
     # ./docker-services/rssalchemy.nix
 

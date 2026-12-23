@@ -120,6 +120,10 @@ in {
     tailscale-host = nasTailscaleHost;
     matrix-tailscale-port = 8443;
     immich-tailscale-port = 9443;
+    rsshub = {
+      host = "rsshub.ilma4.home.arpa";
+      port = 1200;
+    };
     obsidian-livesync = {
       host = nasTailscaleHost;
       ip = "10.20.0.3";
