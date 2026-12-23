@@ -3,7 +3,12 @@
 Splash runs in `malakhov`'s macOS login session. It loads Unsloth's
 Muse Glimmer 1.5 30B UD-Q4_K_XL and Meta's packed INT4 DFlash2 assistant
 offline from `/Users/malakhov/models`. The service is text-only with a
-67,584-token context and 4-bit KV for full-attention layers.
+131,072-token context, bf16 KV, and up to 4 concurrent requests.
+
+No `--max-memory` is set: Splash's automatic budget on the 64 GiB M3 Max
+is 50.8 GiB. Fixed runtime (target and draft weights, ANE FFN, reserves)
+is 18.3 GiB and four bf16 KV caches at 131,072 tokens need 6.5 GiB, for
+~24.8 GiB total, leaving ~26 GiB for the shared KV/prefix-cache pool.
 A small Rust proxy starts Splash on demand
 and stops the entire Splash process after 10 minutes without active requests.
 The first request after idle waits for model warm-up, which can take around

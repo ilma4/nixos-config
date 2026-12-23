@@ -47,12 +47,19 @@ in {
         "--language-only"
         "--offline"
       ] ++ allowedHostArgs ++ [
+        # No --max-memory: auto already gives the M3 Max (64 GiB unified)
+        # a 50.8 GiB hard budget, per the live /status memory_plan. Fixed
+        # runtime (target + draft weights, ANE FFN, reserves) is 18.3 GiB
+        # and four bf16 KV caches at 131072 tokens are 6.5 GiB (13 full-
+        # attention layers x 2 KV heads x 128 dim), totalling ~24.8 GiB,
+        # leaving ~26 GiB of KV-pool headroom. Pinning a lower cap would
+        # only shrink that pool.
         "--kv-format"
-        "int8"
+        "bf16"
         "--max-context"
         "131072"
         "--max-concurrent-requests"
-        "1"
+        "4"
         "--persistent-cache"
         "--max-cache-disk"
         "32G"
