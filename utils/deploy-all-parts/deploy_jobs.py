@@ -34,9 +34,10 @@ def extra_job(name, revision):
     if name == "kindle":
         keys = ssh_keys.public_keys()
         source = kindle.foot_terminfo_source()
+        rss_text = kindle.rss_config_text()
         desired = {"keys": ssh_keys.key_fingerprint(keys), "terminfo": core.sha256(source.encode()),
-                   "destination": f"{cfg.KINDLE}:{cfg.KINDLE_PORT}"}
-        return Job(name, desired, lambda: kindle.deploy_kindle(keys, source))
+                   "rss": core.sha256(rss_text.encode()), "destination": f"{cfg.KINDLE}:{cfg.KINDLE_PORT}"}
+        return Job(name, desired, lambda: kindle.deploy_kindle(keys, source, rss_text))
     key_job = cfg.KEY_CLEANUP_JOBS.get(name, name)
     remove_extra = name in cfg.KEY_CLEANUP_JOBS
     # Distinguish separate actions from cached observations that measured both.
@@ -83,7 +84,8 @@ def live_status(job, entry):
     if key_job in cfg.KEY_JOBS:
         return ssh_keys.live_keys(key_job, job, remove_extra)
     if name == "kindle":
-        return kindle.live_kindle(ssh_keys.public_keys(), kindle.foot_terminfo_source())
+        return kindle.live_kindle(ssh_keys.public_keys(), kindle.foot_terminfo_source(),
+                                  kindle.rss_config_text())
     if name == "tailscale":
         return tailscale.live_tailscale()
     return recovery.live_recovery(job)

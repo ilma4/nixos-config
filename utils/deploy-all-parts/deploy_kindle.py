@@ -1,9 +1,81 @@
+import json
 import shlex
 from uuid import uuid4
 
 import deploy_config as cfg
 import deploy_core as core
 import deploy_keys as ssh_keys
+
+# KOReader RSS feeds deployed to /mnt/us/books/RSS/feed_config.lua.
+# Add a feed by appending one dict here, then run: utils/deploy-all.py kindle
+# Fields mirror the Lua table KOReader's newsdownloader reads:
+#   url, limit, download_full_article, include_images, enable_filter,
+#   filter_element (CSS selector for the article body when filtering),
+#   block_element (CSS selector to remove), http_auth ({username, password}).
+RSS_FEEDS = [
+    {
+        "url": "https://github.com/koreader/koreader/releases.atom",
+        "limit": 3,
+        "download_full_article": False,
+        "include_images": False,
+        "enable_filter": True,
+        "filter_element": "div.release-main-section",
+    },
+    {
+        "url": "https://rssalchemy.efprojects.com",
+        "limit": 5,
+        "download_full_article": False,
+        "include_images": True,
+        "enable_filter": False,
+        "filter_element": "",
+    },
+    {
+        "url": "https://rsshub.ilma4.home.arpa/hackernews",
+        "limit": 10,
+        "download_full_article": False,
+        "include_images": False,
+        "enable_filter": False,
+        "filter_element": "",
+    },
+    {
+        "url": "https://meduza.io/rss/all",
+        "limit": 10,
+        "download_full_article": False,
+        "include_images": True,
+        "enable_filter": False,
+        "filter_element": "",
+    },
+]
+
+RSS_CONFIG = "/mnt/us/books/RSS/feed_config.lua"
+
+
+def _lua_bool(value):
+    return "true" if value else "false"
+
+
+def _lua_http_auth(auth):
+    if not auth:
+        return "{}"
+    if not all(isinstance(value, str) for value in auth.values()):
+        raise core.DeployError(f"http_auth values must be strings, got: {auth!r}")
+    return "{ " + ", ".join(f"{key} = {json.dumps(value)}" for key, value in auth.items()) + " }"
+
+
+def rss_config_text(feeds=RSS_FEEDS):
+    entries = []
+    for feed in feeds:
+        entries.append("  {\n"
+                       f"    [1] = {json.dumps(feed['url'])},\n"
+                       f"    limit = {feed['limit']},\n"
+                       f"    download_full_article = {_lua_bool(feed['download_full_article'])},\n"
+                       f"    include_images = {_lua_bool(feed['include_images'])},\n"
+                       f"    enable_filter = {_lua_bool(feed['enable_filter'])},\n"
+                       f"    filter_element = {json.dumps(feed.get('filter_element', ''))},\n"
+                       f"    block_element = {json.dumps(feed.get('block_element', ''))},\n"
+                       f"    http_auth = {_lua_http_auth(feed.get('http_auth', {}))},\n"
+                       "  },")
+    return "return {\n" + "\n".join(entries) + "\n}\n"
 
 
 def ssh_target():
@@ -129,8 +201,46 @@ def deploy_kindle_terminfo(source):
     command = ssh_command(f"stage={shlex.quote(stage)}\n" + INSTALL_TERMINFO)
     core.run(*core.STRICT_SSH, *ssh_target(), command, input=source, text=True)
 
+RSS_SHA256 = r"""
+set -eu
+if [ -f "$config" ]; then
+    sha256sum "$config" | cut -d' ' -f1
+else
+    echo missing
+fi
+"""
 
-def live_kindle(keys, source):
+
+def live_rss_sha256():
+    command = ssh_command(f"config={shlex.quote(RSS_CONFIG)}\n" + RSS_SHA256)
+    return core.probe(*core.PROBE_SSH, *ssh_target(), command).stdout.strip()
+
+
+def rss_matches(text):
+    return live_rss_sha256() == core.sha256(text.encode())
+
+
+INSTALL_RSS = r"""
+set -eu
+stage="/tmp/$stage"
+cat > "$stage"
+trap 'rm -f -- "$stage"' EXIT
+mkdir -p /mnt/us/books/RSS
+mv "$stage" "$config"
+chmod 644 "$config"
+"""
+
+
+def deploy_kindle_rss(text):
+    if rss_matches(text):
+        return False
+    stage = ".i4-kindles-rss-" + uuid4().hex
+    command = ssh_command(f"stage={shlex.quote(stage)}\nconfig={shlex.quote(RSS_CONFIG)}\n" + INSTALL_RSS)
+    core.run(*core.STRICT_SSH, *ssh_target(), command, input=text, text=True)
+    return True
+
+
+def live_kindle(keys, source, rss_text):
     before = live_authorized_keys()
     missing = ssh_keys.missing_authorized_keys(keys, list(ssh_keys.authorized_key_entries(before)))
     pending = []
@@ -141,12 +251,16 @@ def live_kindle(keys, source):
         pending.append(f"{len(missing)} SSH key(s) missing from KOReader")
     if not terminfo_matches(source):
         pending.append("foot terminfo missing or differs from the local entry")
+    if not rss_matches(rss_text):
+        pending.append("RSS feed config missing or differs from the deployment script")
     if pending:
         return "pending", "; ".join(pending)
     return "deployed", ""
 
 
-def deploy_kindle(keys, source):
+def deploy_kindle(keys, source, rss_text):
     added = deploy_kindle_keys(keys)
     deploy_kindle_terminfo(source)
-    return f"added {added} SSH key(s) to KOReader, installed foot terminfo"
+    rss_updated = deploy_kindle_rss(rss_text)
+    return (f"added {added} SSH key(s) to KOReader, installed foot terminfo, "
+            f"{'updated' if rss_updated else 'RSS feeds already up to date'}")
