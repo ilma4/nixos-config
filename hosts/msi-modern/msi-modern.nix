@@ -259,6 +259,7 @@
   # Keep the container service available without starting it at boot.
   systemd.services.waydroid-container.wantedBy = lib.mkForce [];
   services.udisks2.enable = true;
+  services.gvfs.enable = true;
   programs.ausweisapp.enable = true;
   # Allow smartphone card reader discovery from the LAN only.
   networking.firewall.extraCommands = ''
