@@ -231,11 +231,14 @@ estimates, not changes in whole-system free memory.
 
 ## Headphone-only audio
 
-WirePlumber and pipewire-pulse are masked for this user. The only route is
-mono/stereo playback → Sony WH-1000XM5 EQ → KT USB Audio (48 kHz stereo).
-Use native PipeWire or ALSA through PipeWire. Select stereo in games;
-there's no surround downmix, microphone, HDMI fallback or Bluetooth audio.
-PulseAudio-only clients and clients that need a session manager may not work.
+WirePlumber is masked for this user; pipewire-pulse is enabled via
+`pipewire-pulse.socket` (see
+[home/.config/systemd/user/sockets.target.wants/pipewire-pulse.socket](home/.config/systemd/user/sockets.target.wants/pipewire-pulse.socket)),
+so PulseAudio clients work through it. The only route is mono/stereo
+playback → Sony WH-1000XM5 EQ → KT USB Audio (48 kHz stereo). Use native
+PipeWire, ALSA through PipeWire, or PulseAudio through pipewire-pulse.
+Select stereo in games; there's no surround downmix, microphone, HDMI
+fallback or Bluetooth audio.
 
 - [kt-headphones.path](home/.config/systemd/user/kt-headphones.path) watches
   the adapter's stable ALSA by-id link. [kt-headphones](home/.local/bin/kt-headphones)
@@ -254,7 +257,8 @@ After deployment, reboot or start a fresh user session. To check routing
 while playing audio:
 
 ```sh
-systemctl --user status kt-headphones.path kt-headphones.service
+systemctl --user status kt-headphones.path kt-headphones.service pipewire-pulse.socket
+pactl info
 pw-link -l
 ```
 
