@@ -22,15 +22,22 @@
  * Polling `/status` is passive through the idle proxy (it does not wake
  * Splash or reset its idle timer). Override the origin with
  * `PI_SPLASH_BASE_URL` if the model's baseUrl should not be used.
+ *
+ * Splash detection is lazy, not one-shot: a 200 with `active_requests` or a
+ * 503 (the idle proxy's signature while Splash is stopped) means Splash;
+ * other statuses (e.g. 404 from another OpenAI-compatible server) mean not
+ * Splash. While the state is still unknown — notably when Splash is cold at
+ * `session_start`/`model_select` — polling starts anyway and the first
+ * definitive `/status` response resolves it, so the first request after an
+ * idle period shows "waking" instead of disabling the extension.
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const WIDGET_KEY = "splash-prefill";
 const POLL_INTERVAL_MS = 400;
 const STATUS_TIMEOUT_MS = 2000;
 const BASELINE_TIMEOUT_MS = 800;
-const HEALTH_CHECK_INTERVAL_MS = 2000;
 const STALL_AFTER_MS = 8000;
 
 type SplashPhase =
@@ -49,7 +56,7 @@ interface SplashActiveRequest {
 	prompt_processed: number;
 	generated_tokens: number;
 	max_new_tokens: number;
-age_ms: number;
+	age_ms: number;
 }
 
 interface SplashStatus {
@@ -62,6 +69,8 @@ interface RequestExpectation {
 	maxTokens: number | undefined;
 	startedAt: number;
 }
+
+type SplashState = "unknown" | "splash" | "not-splash";
 
 const originOf = (baseUrl: string): string | undefined => {
 	try {
@@ -112,27 +121,26 @@ const progressBar = (processed: number, total: number, width = 20): string => {
 
 export default function (pi: ExtensionAPI) {
 	let origin: string | undefined;
-	let splashOriginConfirmed = false;
-	let probing: Promise<void> | undefined;
+	let splashState: SplashState = "unknown";
+	let probing: { target: string; promise: Promise<void> } | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
+	let pollInFlight = false;
 	let expectation: RequestExpectation | undefined;
 	let baselineIds: ReadonlySet<number> | undefined;
 	let trackedId: number | undefined;
 	let lastRendered: string | undefined;
 	let consecutiveFailures = 0;
-	let lastHealthCheckAt = 0;
-	let backendReady: boolean | undefined;
 	let lastProgressAt = 0;
 	let lastProgressValue = -1;
 
-	const clearWidget = (ui: Parameters<Parameters<ExtensionAPI["on"]>[1]>[1]["ui"]) => {
+	const clearWidget = (ui: ExtensionContext["ui"]) => {
 		if (lastRendered !== undefined) {
 			ui.setWidget(WIDGET_KEY, undefined);
 			lastRendered = undefined;
 		}
 	};
 
-	const render = (ui: Parameters<Parameters<ExtensionAPI["on"]>[1]>[1]["ui"], lines: string[] | undefined) => {
+	const render = (ui: ExtensionContext["ui"], lines: string[] | undefined) => {
 		const next = lines?.join("\n");
 		if (next === lastRendered) return;
 		lastRendered = next;
@@ -150,19 +158,33 @@ export default function (pi: ExtensionAPI) {
 		return process.env.PI_SPLASH_BASE_URL ? originOf(process.env.PI_SPLASH_BASE_URL) : originOf(ctx.model?.baseUrl ?? "");
 	};
 
-	const confirmSplash = async (target: string) => {
-		if (probing) return probing;
-		probing = (async () => {
+	// Best-effort identification of the origin. Fire-and-forget: a cold Splash
+	// (503) or a slow network must not block startup or model selection, and
+	// `before_provider_request` polls regardless while the state is unknown.
+	const probe = (target: string): Promise<void> => {
+		if (probing?.target === target) return probing.promise;
+		const promise = (async () => {
 			try {
 				const result = await fetchJson<SplashStatus>(`${target}/status`, STATUS_TIMEOUT_MS);
-				splashOriginConfirmed = result.status === 200 && Array.isArray(result.body?.active_requests);
+				if (origin !== target) return; // Origin moved on while probing.
+				if (result.status === 200 && Array.isArray(result.body?.active_requests)) {
+					splashState = "splash";
+				} else if (result.status === 503) {
+					// The idle proxy answers 503 for passive endpoints while Splash is stopped.
+					splashState = "splash";
+				} else if (result.status !== 200) {
+					splashState = "not-splash";
+				}
+				// A 200 without active_requests is ambiguous; leave the state unknown.
 			} catch {
-				splashOriginConfirmed = false;
-			} finally {
-				probing = undefined;
+				// Network error or timeout: leave the state unknown; polling retries.
 			}
 		})();
-		return probing;
+		probing = { target, promise };
+		void promise.finally(() => {
+			if (probing?.promise === promise) probing = undefined;
+		});
+		return promise;
 	};
 
 	const pickRequest = (requests: SplashActiveRequest[]): { request: SplashActiveRequest; index: number } | undefined => {
@@ -188,55 +210,63 @@ export default function (pi: ExtensionAPI) {
 		return byAge[0];
 	};
 
-	const pollOnce = async (ui: Parameters<Parameters<ExtensionAPI["on"]>[1]>[1]["ui"]) => {
-		if (!origin || !expectation || !splashOriginConfirmed) return;
+	const pollOnce = async (ui: ExtensionContext["ui"]) => {
+		if (pollInFlight) return;
+		pollInFlight = true;
+		try {
+			await poll(ui);
+		} finally {
+			pollInFlight = false;
+		}
+	};
+
+	const poll = async (ui: ExtensionContext["ui"]) => {
+		if (!origin || !expectation || splashState === "not-splash") return;
 		let result: { status: number; body?: SplashStatus };
 		try {
 			result = await fetchJson<SplashStatus>(`${origin}/status`, STATUS_TIMEOUT_MS);
 		} catch {
 			// Network error: keep the last render for one failed poll, then warn.
-			if (++consecutiveFailures >= 2) {
+			// Only warn once we know this is Splash (or the user pointed us at it
+			// explicitly), so other providers stay quiet.
+			if (++consecutiveFailures >= 2 && (splashState === "splash" || process.env.PI_SPLASH_BASE_URL)) {
 				render(ui, [`⚠ Splash unreachable at ${origin} · retrying…`, `waiting ${formatElapsed(expectation.startedAt)}`]);
 			}
 			return;
 		}
 		consecutiveFailures = 0;
 
-		if (result.status !== 200 || !result.body) {
-			// The idle proxy answers 503 (and /health reports backend_ready:
-			// false) while Splash is stopped and loading after an idle period.
-			if (Date.now() - lastHealthCheckAt >= HEALTH_CHECK_INTERVAL_MS) {
-				lastHealthCheckAt = Date.now();
-				try {
-					const health = await fetchJson<{ status?: string; backend_ready?: boolean }>(`${origin}/health`, 1000);
-					if (health.status === 200 && health.body) {
-						backendReady = health.body.backend_ready ?? true;
-					}
-				} catch {
-					backendReady = undefined;
-				}
-			}
-			if (backendReady === false) {
-				render(ui, [
-					`⏳ Splash waking up — loading model…`,
-					`backend not ready · waiting ${formatElapsed(expectation.startedAt)}`,
-				]);
-			} else if (result.status === 503) {
-				render(ui, [`⏳ Splash starting…`, `waiting ${formatElapsed(expectation.startedAt)}`]);
-			} else {
-				render(ui, [`⚠ Splash status unavailable (HTTP ${result.status}) · retrying…`]);
-			}
+		if (result.status === 200 && Array.isArray(result.body?.active_requests)) {
+			splashState = "splash";
+		} else if (result.status === 503) {
+			// Idle proxy with Splash stopped or still loading: the first request
+			// after idle wakes it, which can take around 100 seconds.
+			splashState = "splash";
+			render(ui, [
+				`⏳ Splash waking up — loading model…`,
+				`backend not ready · waiting ${formatElapsed(expectation.startedAt)}`,
+			]);
+			return;
+		} else if (splashState === "splash") {
+			render(ui, [`⚠ Splash status unavailable (HTTP ${result.status}) · retrying…`]);
+			return;
+		} else {
+			// Still unknown and not a Splash-shaped response (e.g. 404 from a
+			// non-Splash server): stop watching this origin.
+			splashState = "not-splash";
+			stopPolling();
+			clearWidget(ui);
 			return;
 		}
 
-		backendReady = true;
-		const requests = result.body.active_requests ?? [];
+		const requests = result.body!.active_requests!;
+		const wasTracked = trackedId !== undefined;
 		const picked = trackedId !== undefined
 			? requests.map((request, index) => ({ request, index })).find(({ request }) => request.id === trackedId)
 			: pickRequest(requests);
 		if (!picked) {
 			trackedId = undefined;
-			if ((result.body.admission?.waiting ?? 0) > 0) {
+			if ((result.body!.admission?.waiting ?? 0) > 0) {
 				render(ui, [`⏳ Splash: request admitted, waiting for capacity…`, `waiting ${formatElapsed(expectation.startedAt)}`]);
 			} else {
 				render(ui, [
@@ -250,8 +280,11 @@ export default function (pi: ExtensionAPI) {
 		const { request, index } = picked;
 		trackedId = request.id;
 
-		// First token out: the built-in working indicator takes over.
+		// First token out: the built-in working indicator takes over. Stop
+		// polling once the request was already tracked, so a first-poll decode
+		// sighting (possibly a fallback pick) gets one more confirming poll.
 		if (request.generated_tokens > 0 || request.phase === "decode") {
+			if (wasTracked) stopPolling();
 			render(ui, undefined);
 			return;
 		}
@@ -283,60 +316,65 @@ export default function (pi: ExtensionAPI) {
 		render(ui, [`⚙ Splash prefill ${progressBar(request.prompt_processed, request.prompt_tokens)} ${percent}%`, detail.join(" · ")]);
 	};
 
-	const startPolling = (ui: Parameters<Parameters<ExtensionAPI["on"]>[1]>[1]["ui"]) => {
+	const startPolling = (ui: ExtensionContext["ui"]) => {
 		if (timer !== undefined) return;
 		timer = setInterval(() => void pollOnce(ui), POLL_INTERVAL_MS);
 		void pollOnce(ui);
 	};
 
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", (_event, ctx) => {
 		if (!ctx.hasUI) return;
 		origin = currentOrigin(ctx);
-		splashOriginConfirmed = false;
-		if (origin) await confirmSplash(origin);
+		splashState = "unknown";
+		if (origin) void probe(origin);
 	});
 
-	pi.on("model_select", async (_event, ctx) => {
+	pi.on("model_select", (_event, ctx) => {
 		if (!ctx.hasUI) return;
 		stopPolling();
 		origin = currentOrigin(ctx);
-		splashOriginConfirmed = false;
+		splashState = "unknown";
 		lastRendered = undefined;
 		ctx.ui.setWidget(WIDGET_KEY, undefined);
-		if (origin) await confirmSplash(origin);
+		if (origin) void probe(origin);
 	});
 
 	pi.on("before_provider_request", async (event, ctx) => {
-		if (!ctx.hasUI || !origin || !splashOriginConfirmed) return;
+		if (!ctx.hasUI) return;
+		// Re-derive the origin from the current model instead of trusting the
+		// one captured at session_start/model_select.
+		const nextOrigin = currentOrigin(ctx);
+		if (nextOrigin && nextOrigin !== origin) {
+			origin = nextOrigin;
+			splashState = "unknown";
+		}
+		if (!origin || splashState === "not-splash") return;
 		expectation = describeExpectation(event.payload);
 		trackedId = undefined;
-		backendReady = undefined;
 		lastProgressValue = -1;
 		lastProgressAt = Date.now();
 		consecutiveFailures = 0;
 		// Snapshot the requests already on the server *before* this request is
 		// sent, so the new id that appears is identifiable as ours. Bounded by
-		// BASELINE_TIMEOUT_MS: if the snapshot is slow, proceed without one and
-		// fall back to prompt-size/max-tokens matching.
+		// BASELINE_TIMEOUT_MS: if the snapshot is slow or Splash is still waking
+		// (503), proceed without one and fall back to prompt-size/max-tokens
+		// matching.
 		baselineIds = undefined;
 		try {
 			const result = await fetchJson<SplashStatus>(`${origin}/status`, BASELINE_TIMEOUT_MS);
-			if (result.status === 200 && result.body) {
-				baselineIds = new Set((result.body.active_requests ?? []).map((request) => request.id));
+			if (result.status === 200 && result.body && Array.isArray(result.body.active_requests)) {
+				splashState = "splash";
+				baselineIds = new Set(result.body.active_requests.map((request) => request.id));
+			} else if (result.status === 503) {
+				splashState = "splash";
 			}
 		} catch {
 			baselineIds = undefined;
 		}
-		render(ctx.ui, [`⏳ Splash: sending request…`]);
+		// Only announce once Splash is identified; while the state is unknown
+		// the first poll resolves it and renders the proper state instead.
+		if (splashState === "splash") render(ctx.ui, [`⏳ Splash: sending request…`]);
 		startPolling(ctx.ui);
-	});
-
-	pi.on("message_start", (_event, ctx) => {
-		if (!ctx.hasUI) return;
-		// First assistant message means prefill finished and tokens are flowing.
-		if ((_event as { message?: { role?: string } }).message?.role === "assistant") {
-			render(ctx.ui, undefined);
-		}
 	});
 
 	pi.on("agent_settled", (_event, ctx) => {
