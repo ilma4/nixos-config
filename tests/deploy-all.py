@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -2674,6 +2675,96 @@ class BC250ReceiverTest(unittest.TestCase):
         directory.mkdir(parents=True)
         with self.assertRaisesRegex(ValueError, "refusing to replace non-file"):
             self.receiver.payload_files(self.root, "home", {".local/dir": entry})
+
+    def test_q36_plan_reports_pending_build_until_artifacts_match_pin(self):
+        r = self.receiver
+        self.assertRegex(r.Q36_REVISION, r"^[0-9a-f]{40}$")
+        self.assertTrue(r.Q36_SOURCE_URL.endswith(f"/{r.Q36_REVISION}.tar.gz"))
+        key, build_pending, _, _ = r.q36_plan(self.root)
+        self.assertEqual(len(key), 64)
+        self.assertTrue(build_pending)
+        self.assertEqual(r.q36_key(), key)
+        with patch.object(r, "Q36_REVISION", "0" * 40):
+            self.assertNotEqual(r.q36_key(), key)
+        artifacts = {
+            f"{r.Q36_INSTALL}/q36-server": b"server",
+            f"{r.Q36_INSTALL}/vulkan/x.spv": b"shader",
+        }
+        for rel, data in artifacts.items():
+            r.replace(self.root / rel, (data, 0o755 if rel.endswith("q36-server") else 0o644))
+        manifest = "".join(f"{r.sha256(data)}  {rel}\n" for rel, data in sorted(artifacts.items())).encode()
+        r.replace(self.root / r.Q36_STAMP, ((key + "\n").encode(), 0o644))
+        r.replace(self.root / r.Q36_MANIFEST, (manifest, 0o644))
+        self.assertFalse(r.q36_plan(self.root)[1])
+        r.replace(self.root / f"{r.Q36_INSTALL}/q36-server", (b"drifted", 0o755))
+        self.assertTrue(r.q36_plan(self.root)[1])
+
+    def test_q36_extract_strips_top_directory_and_preserves_executable_bits(self):
+        r = self.receiver
+        top = f"q36-{r.Q36_REVISION}"
+        def write_tarball(path, entries):
+            with tarfile.open(path, "w:gz") as bundle:
+                for name, data, mode, kind in entries:
+                    info = tarfile.TarInfo(name)
+                    info.mode = mode
+                    if kind == "dir":
+                        info.type = tarfile.DIRTYPE
+                        bundle.addfile(info)
+                    elif kind == "symlink":
+                        info.type = tarfile.SYMTYPE
+                        info.linkname = "/etc/passwd"
+                        bundle.addfile(info)
+                    else:
+                        info.size = len(data)
+                        bundle.addfile(info, io.BytesIO(data))
+        archive = self.root / "q36.tar.gz"
+        write_tarball(archive, [
+            (top + "/", None, 0o755, "dir"),
+            (top + "/glslc", b"#!/bin/sh\n", 0o775, "file"),
+            (top + "/Makefile", b"all:\n", 0o644, "file"),
+            (top + "/vulkan/x.spv", b"shader", 0o644, "file"),
+        ])
+        src = self.root / "q36-src"
+        r.extract_q36_source(archive, src)
+        self.assertEqual((src / "glslc").read_bytes(), b"#!/bin/sh\n")
+        self.assertEqual((src / "glslc").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((src / "Makefile").stat().st_mode & 0o777, 0o644)
+        self.assertEqual((src / "vulkan/x.spv").read_bytes(), b"shader")
+        bad = {
+            "wrong top directory": [(f"q36-{'0' * 40}/glslc", b"x", 0o644, "file")],
+            "path traversal": [(top + "/../evil", b"x", 0o644, "file")],
+            "symlink": [(top + "/glslc", None, 0o777, "symlink"),
+                        (top + "/Makefile", b"all:\n", 0o644, "file")],
+            "missing glslc": [(top + "/Makefile", b"all:\n", 0o644, "file")],
+        }
+        for label, entries in bad.items():
+            with self.subTest(label):
+                write_tarball(archive, entries)
+                with self.assertRaises(ValueError):
+                    r.extract_q36_source(archive, self.root / "bad")
+
+    def test_q36_download_verifies_size_and_sha256(self):
+        r = self.receiver
+        payload = b"pinned q36 tarball"
+        def fake_curl(command, **kwargs):
+            Path(command[command.index("-o") + 1]).write_bytes(payload)
+            return subprocess.CompletedProcess(command, 0)
+        with (patch.object(r, "Q36_SOURCE_SHA256", r.sha256(payload)),
+              patch.object(r, "Q36_SOURCE_SIZE", len(payload)),
+              patch.object(r.subprocess, "run", side_effect=fake_curl) as run):
+            stage = self.root / "stage"
+            stage.mkdir()
+            archive = r.download_q36_source(stage)
+            self.assertEqual(archive.read_bytes(), payload)
+            self.assertEqual(run.call_args.args[0][-1], r.Q36_SOURCE_URL)
+        with (patch.object(r, "Q36_SOURCE_SHA256", r.sha256(payload)),
+              patch.object(r, "Q36_SOURCE_SIZE", len(payload)),
+              patch.object(r.subprocess, "run", side_effect=lambda cmd, **kw: (
+                  Path(cmd[cmd.index("-o") + 1]).write_bytes(b"corrupt"),
+                  subprocess.CompletedProcess(cmd, 0))[1])):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                r.download_q36_source(stage)
+            self.assertFalse((stage / "q36.tar.gz").exists())
 
     def test_build_stamp_detects_source_and_binary_drift(self):
         sources = {name: "eA==" for name in self.receiver.BUILDS}

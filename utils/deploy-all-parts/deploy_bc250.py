@@ -32,6 +32,8 @@ def bc250_bundle(shared=None):
 
 def _build_bc250_bundle():
     host = core.ROOT / "hosts" / "bc250"
+    # q36 source is not shipped: receive.py downloads the pinned upstream
+    # tarball from GitHub on bc250 whenever a rebuild is pending.
     payloads = {scope: {"files": bc250_tree(host / scope)} for scope in ("system", "home")}
     profile = "Dell_U2725QE_DisplayP3_v2.icm"
     archive = core.ROOT / "hosts" / "msi-modern" / f"{profile}.xz"

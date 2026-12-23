@@ -375,6 +375,41 @@ partitions, run pacman, rebuild the initramfs, change files under `/boot`, or re
 Review boot-related changes before updating the initramfs/boot entries
 using the host's normal maintenance workflow. Reload Sway separately if desired.
 
+## Q36 Muse Glimmer 1.5 inference
+
+The system unit [`q36-muse.service`](system/etc/systemd/system/q36-muse.service)
+starts a [q36](https://github.com/Ninnix/q36) Vulkan inference server as the
+dedicated system user `q36`, so it runs at boot without a login session.
+The upstream source is not vendored in this repo: it is pinned to commit
+`a18f173842c6f807b3256ddc313ffebba5e69617` in `receive.py`, which downloads
+the SHA-256-verified GitHub tarball from `https://github.com/Ninnix/q36`
+onto bc250 whenever a rebuild is pending, then builds
+`make -B q36-server VULKAN_CFLAGS=-DQ36_VULKAN_REQUIRE_BC250` as `ilma4`
+when the pinned revision, build flags, or installed artifacts differ, and installs
+the binary and compiled `vulkan/*.spv` shaders to `/usr/local/lib/q36/`
+(the server loads shaders from its working directory). The build needs
+`make`, a C compiler, `glslangValidator`, and the Vulkan loader on bc250.
+
+Deployment downloads the recommended pair from `download_model.sh` into
+`/var/lib/q36/models/`, verifying size and SHA-256 before installing:
+
+- `Muse-Glimmer-1.5-30B-UD-IQ3_XXS.gguf` (unsloth, 12,124,419,872 bytes)
+- `Muse-Glimmer-1.5-30B-DFlash2-Q2-600M.gguf` (Ninnix96, 596,810,112 bytes)
+
+The server starts with a 16k context, `--prefill-chunk 256`, KV cache
+`-ctk q8_0 -ctv q4_0`, DFlash2 speculative decoding (`--mtp-draft 4
+--mtp-margin 0`), and a disk KV cache under `/var/lib/q36/kv`
+(`--kv-disk-space-mb 8192`), binding `192.168.1.101:8000`. It has no
+authentication; keep the bind address on the LAN. Deployment restarts the
+service when the build, models, user, or unit changes, or when it is not
+running. To check it from another host:
+
+```sh
+curl http://192.168.1.101:8000/v1/models
+curl http://192.168.1.101:8000/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model": "Muse-Glimmer-1.5-30B", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
 ## Automatic boot recovery
 
 The guarded CachyOS entry gets one attempt. A failed filesystem check or root

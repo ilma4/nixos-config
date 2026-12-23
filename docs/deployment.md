@@ -367,9 +367,14 @@ and NAS to apply Terraform **before** switching NAS.
 
 `./utils/deploy-all.py bc250` copies the managed files in
 [`hosts/bc250/`](../hosts/bc250/README.md) to `ilma4@bc250` over SSH, with
-noninteractive sudo for system files. It doesn't require Nix, run package
-transactions, or write to the recovery partitions. This target is also part of
-the default and `hosts` plans; unlike the Nix hosts, it doesn't need a push.
+noninteractive sudo for system files. It doesn't require Nix or write to the
+recovery partitions. In addition to the managed files, the system apply
+downloads the pinned [q36](https://github.com/Ninnix/q36) source tarball
+from GitHub and SHA-256-verifies it before building the server, downloads
+and SHA-256-verifies the Muse Glimmer 1.5 model pair, creates the `q36`
+system user, and (re)starts
+`q36-muse.service`. This target is also part of the default and `hosts`
+plans; unlike the Nix hosts, it doesn't need a push.
 
 ## Recovery ISO on BC250
 
