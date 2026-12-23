@@ -155,15 +155,15 @@ class SwipesTest(unittest.TestCase):
         self.assertEqual(len(scripts), 4)
         # Finger swipes down (top -> bottom) to raise the shield / go into
         # cover, and up (bottom -> top) to lower it / stand up.
-        # w / Up arrow raise the shield: 270 -> 810.
-        self.assertIn("cmd input touchscreen swipe 960 270 960 810 1", scripts[0])
-        self.assertIn("cmd input touchscreen swipe 960 270 960 810 1", scripts[2])
-        # s / Down arrow lower the shield: 810 -> 270.
-        self.assertIn("cmd input touchscreen swipe 960 810 960 270 1", scripts[1])
+        # w / Down arrow lower the shield (swipe up): 810 -> 270.
+        self.assertIn("cmd input touchscreen swipe 960 810 960 270 1", scripts[0])
         self.assertIn("cmd input touchscreen swipe 960 810 960 270 1", scripts[3])
+        # s / Up arrow raise the shield (swipe down): 270 -> 810.
+        self.assertIn("cmd input touchscreen swipe 960 270 960 810 1", scripts[1])
+        self.assertIn("cmd input touchscreen swipe 960 270 960 810 1", scripts[2])
 
     def test_wasd_matches_arrow_keys(self):
-        for wasd, arrow in (("w", "Up"), ("s", "Down"), ("a", "Left"), ("d", "Right")):
+        for wasd, arrow in (("w", "Down"), ("s", "Up"), ("a", "Left"), ("d", "Right")):
             self.swipes.send_touch(wasd)
             self.swipes.send_touch(arrow)
         scripts = self.touch_scripts()
@@ -224,7 +224,7 @@ class SwipesTest(unittest.TestCase):
         )
         self.swipes.send_touch("w")
         self.assertIn(
-            "cmd input touchscreen swipe 640 180 640 540 1",
+            "cmd input touchscreen swipe 640 540 640 180 1",
             self.touch_scripts()[0],
         )
 
@@ -234,7 +234,7 @@ class SwipesTest(unittest.TestCase):
         self.assertEqual(len(self.touch_scripts()), 2)
         self.assertEqual([c[0] for c in self.calls()].count("waydroid"), 2)
         self.assertIn(
-            "cmd input touchscreen swipe 960 270 960 810 1",
+            "cmd input touchscreen swipe 960 810 960 270 1",
             self.touch_scripts()[1],
         )
 
@@ -258,7 +258,7 @@ class SwipesTest(unittest.TestCase):
         self.swipes.send_touch("w")
         scripts = self.touch_scripts()
         self.assertEqual(len(scripts), 1)
-        self.assertIn("cmd input touchscreen swipe 960 270 960 810 1", scripts[0])
+        self.assertIn("cmd input touchscreen swipe 960 810 960 270 1", scripts[0])
 
     def test_adb_shell_failure_reconnects(self):
         # Cached state from a previous session can be stale after the

@@ -23,7 +23,7 @@ ACTIONS = {
     "r": "waydroid-evolution-gun",
     "t": "waydroid-evolution-teammate",
 }
-MOVEMENT_ALIASES = {"w": "Up", "a": "Left", "s": "Down", "d": "Right"}
+MOVEMENT_ALIASES = {"w": "Down", "a": "Left", "s": "Up", "d": "Right"}
 # Duration of one swipe in milliseconds. The game recognises a swipe from
 # its start/end positions, so the gesture does not need to be held across
 # multiple frames: 1 ms keeps the touch sequence down/up ordered while
