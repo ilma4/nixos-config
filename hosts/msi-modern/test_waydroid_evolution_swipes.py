@@ -35,9 +35,12 @@ else:
 ADB_STUB = r"""#!/usr/bin/env python3
 import json, os, sys
 
-with open(os.environ["STUB_LOG"], "a") as log:
-    log.write(json.dumps(["adb"] + sys.argv[1:]) + "\n")
+def log(entry):
+    with open(os.environ["STUB_LOG"], "a") as log:
+        log.write(json.dumps(entry) + "\n")
+
 args = sys.argv[1:]
+log(["adb"] + args)
 marker = os.environ["STUB_CONNECTED"]
 if args and args[0] == "connect":
     fail = os.environ.get("STUB_FAIL_CONNECT")
@@ -55,11 +58,20 @@ if args[-1:] == ["get-state"]:
     print("device")
 elif args[3:] == ["wm size"]:
     print(os.environ.get("STUB_WM_SIZE", "Physical size: 1920x1080"))
-elif args[2:3] == ["shell"]:
-    flag = os.environ.get("STUB_FAIL_NEXT_TOUCH")
-    if flag and os.path.exists(flag):
-        os.unlink(flag)
-        sys.exit(1)
+elif args[2:4] == ["shell", "sh"]:
+    for line in sys.stdin:
+        line = line.rstrip("\n")
+        log(["shell", line])
+        if not os.path.exists(marker):
+            sys.exit(1)
+        status = 0
+        if "cmd input" in line or "input touchscreen" in line:
+            flag = os.environ.get("STUB_FAIL_NEXT_TOUCH")
+            if flag and os.path.exists(flag):
+                os.unlink(flag)
+                status = 1
+        sys.stdout.write(f"__waydroid_swipes_done__{status}\n")
+        sys.stdout.flush()
 else:
     sys.exit(1)
 """
@@ -112,10 +124,10 @@ class SwipesTest(unittest.TestCase):
         )
         self.addCleanup(lambda: os.environ.clear() or os.environ.update(self._old_environ))
         self.swipes = load_module()
-        self.swipes._state["serial"] = None
-        self.swipes._state["size"] = None
+        self.swipes._invalidate()
 
     def tearDown(self):
+        self.swipes._invalidate()
         if self.log_path.exists():
             self.log_path.unlink()
 
@@ -128,12 +140,11 @@ class SwipesTest(unittest.TestCase):
             if line.strip()
         ]
 
+    def shell_commands(self):
+        return [c[1] for c in self.calls() if c[0] == "shell"]
+
     def touch_scripts(self):
-        return [
-            call[-1]
-            for call in self.calls()
-            if call[0] == "adb" and len(call) > 4 and call[3] == "shell" and call[4] != "wm size"
-        ]
+        return [cmd for cmd in self.shell_commands() if "cmd input" in cmd]
 
     def test_shield_up_and_down_directions(self):
         self.swipes.send_touch("w")
@@ -145,11 +156,11 @@ class SwipesTest(unittest.TestCase):
         # Finger swipes down (top -> bottom) to raise the shield / go into
         # cover, and up (bottom -> top) to lower it / stand up.
         # w / Up arrow raise the shield: 270 -> 810.
-        self.assertIn("input touchscreen swipe 960 270 960 810 80", scripts[0])
-        self.assertIn("input touchscreen swipe 960 270 960 810 80", scripts[2])
+        self.assertIn("cmd input touchscreen swipe 960 270 960 810 1", scripts[0])
+        self.assertIn("cmd input touchscreen swipe 960 270 960 810 1", scripts[2])
         # s / Down arrow lower the shield: 810 -> 270.
-        self.assertIn("input touchscreen swipe 960 810 960 270 80", scripts[1])
-        self.assertIn("input touchscreen swipe 960 810 960 270 80", scripts[3])
+        self.assertIn("cmd input touchscreen swipe 960 810 960 270 1", scripts[1])
+        self.assertIn("cmd input touchscreen swipe 960 810 960 270 1", scripts[3])
 
     def test_wasd_matches_arrow_keys(self):
         for wasd, arrow in (("w", "Up"), ("s", "Down"), ("a", "Left"), ("d", "Right")):
@@ -163,8 +174,8 @@ class SwipesTest(unittest.TestCase):
         self.swipes.send_touch("a")
         self.swipes.send_touch("d")
         scripts = self.touch_scripts()
-        self.assertIn("input touchscreen swipe 1440 540 480 540 80", scripts[0])
-        self.assertIn("input touchscreen swipe 480 540 1440 540 80", scripts[1])
+        self.assertIn("cmd input touchscreen swipe 1440 540 480 540 1", scripts[0])
+        self.assertIn("cmd input touchscreen swipe 480 540 1440 540 1", scripts[1])
 
     def test_first_press_discovers_once_then_reuses_cache(self):
         self.swipes.send_touch("w")
@@ -172,34 +183,27 @@ class SwipesTest(unittest.TestCase):
         self.assertEqual([c[0] for c in first].count("waydroid"), 1)
         self.assertIn(["adb", "-s", "192.168.240.99:5555", "get-state"], first)
         self.assertIn(["adb", "-s", "192.168.240.99:5555", "shell", "wm size"], first)
+        self.assertIn(["adb", "-s", "192.168.240.99:5555", "shell", "sh"], first)
         self.assertEqual(len(self.touch_scripts()), 1)
 
-        before = len(first)
+        before = len(self.calls())
         self.swipes.send_touch("d")
         second = self.calls()[before:]
-        # Fast path: exactly one adb shell, no status/get-state/wm size,
-        # and no Sway focus re-check.
-        self.assertEqual(
-            second,
-            [
-                [
-                    "adb",
-                    "-s",
-                    "192.168.240.99:5555",
-                    "shell",
-                    second[0][-1],
-                ]
-            ],
-        )
-        self.assertIn("input touchscreen swipe 480 540 1440 540 80", second[0][-1])
+        # Fast path: no new adb/waydroid/swaymsg process, just one command
+        # sent to the already-open Android shell (no status/get-state/wm
+        # size, and no Sway focus re-check).
+        self.assertEqual(len(second), 1)
+        self.assertEqual(second[0][0], "shell")
+        self.assertIn("cmd input touchscreen swipe 480 540 1440 540 1", second[0][1])
         self.assertNotIn("swaymsg", [c[0] for c in self.calls()])
+        self.assertNotIn("waydroid", [c[0] for c in second])
 
     def test_fast_path_keeps_android_foreground_guard(self):
         self.swipes.send_touch("s")
         script = self.touch_scripts()[0]
         self.assertIn(
-            "dumpsys window | grep 'mCurrentFocus=.* com\\.my\\.evolution\\.android/' "
-            ">/dev/null || exit 0",
+            "dumpsys window displays | grep 'mCurrentFocus=.* "
+            "com\\.my\\.evolution\\.android/' >/dev/null || exit 0",
             script,
         )
 
@@ -208,11 +212,11 @@ class SwipesTest(unittest.TestCase):
         self.swipes.send_touch("space")
         scripts = self.touch_scripts()
         # r taps the equipped weapon panel (bottom-right).
-        self.assertIn("input touchscreen tap 1864 1034", scripts[0])
+        self.assertIn("cmd input touchscreen tap 1864 1034", scripts[0])
         # space taps the reload-bar indicator in both poses (crouched and
         # standing) so it works regardless of the current pose.
-        self.assertIn("input touchscreen tap 912 692", scripts[1])
-        self.assertIn("input touchscreen tap 866 639", scripts[1])
+        self.assertIn("cmd input touchscreen tap 912 692", scripts[1])
+        self.assertIn("cmd input touchscreen tap 866 639", scripts[1])
 
     def test_override_size_wins(self):
         os.environ["STUB_WM_SIZE"] = (
@@ -220,7 +224,8 @@ class SwipesTest(unittest.TestCase):
         )
         self.swipes.send_touch("w")
         self.assertIn(
-            "input touchscreen swipe 640 180 640 540 80", self.touch_scripts()[0]
+            "cmd input touchscreen swipe 640 180 640 540 1",
+            self.touch_scripts()[0],
         )
 
     def test_failed_touch_invalidates_cache_and_retries_once(self):
@@ -229,7 +234,8 @@ class SwipesTest(unittest.TestCase):
         self.assertEqual(len(self.touch_scripts()), 2)
         self.assertEqual([c[0] for c in self.calls()].count("waydroid"), 2)
         self.assertIn(
-            "input touchscreen swipe 960 270 960 810 80", self.touch_scripts()[1]
+            "cmd input touchscreen swipe 960 270 960 810 1",
+            self.touch_scripts()[1],
         )
 
     def test_failed_connect_is_retried_on_next_press(self):
@@ -252,7 +258,7 @@ class SwipesTest(unittest.TestCase):
         self.swipes.send_touch("w")
         scripts = self.touch_scripts()
         self.assertEqual(len(scripts), 1)
-        self.assertIn("input touchscreen swipe 960 270 960 810 80", scripts[0])
+        self.assertIn("cmd input touchscreen swipe 960 270 960 810 1", scripts[0])
 
     def test_adb_shell_failure_reconnects(self):
         # Cached state from a previous session can be stale after the
@@ -267,7 +273,7 @@ class SwipesTest(unittest.TestCase):
         self.assertEqual(len(connects), 1)
 
     def test_swipe_duration_is_fast(self):
-        self.assertEqual(self.swipes.SWIPE_DURATION_MS, 80)
+        self.assertEqual(self.swipes.SWIPE_DURATION_MS, 1)
 
 
 if __name__ == "__main__":
