@@ -42,6 +42,12 @@
     Port = 2222;
   };
 
+  programs.ssh.settings.kindle = {
+    HostName = "192.168.1.78";
+    User = "root";
+    Port = 2222;
+  };
+
   programs.ssh.settings.quicksilver = {
     HostName = "quicksilver";
     User = "malakhov";
