@@ -1,6 +1,8 @@
 import hashlib
+import json
 import os
 from pathlib import Path
+import shutil
 import platform
 import re
 import shlex
@@ -18,9 +20,28 @@ BUILDER = "msi-modern.local"
 ISO_OUTPUT = "packages.x86_64-linux.bc250-recovery-iso"
 
 
-def receiver_command(receiver, mode, *args):
+def receiver_header(receiver):
+    # The receiver is the first line of stdin, JSON-encoded; any payload
+    # (the ISO image) follows it verbatim.
+    return json.dumps(receiver) + "\n"
+
+
+def receiver_command(mode, *args):
+    # Dropbear rejects SSH commands over 9000 bytes and the receiver is
+    # ~15 KiB, so it must not ride in the command string. A short Python
+    # bootstrap reads it from stdin one byte at a time -- a buffered read
+    # would swallow the first bytes of a following binary payload -- and
+    # execs it with $0 set to the mode, as before.
+    bootstrap = "\n".join([
+        "import json, os, subprocess, sys",
+        "data = b''",
+        "while (byte := os.read(0, 1)) not in (b'', b'\\n'):",
+        "    data += byte",
+        "sys.exit(subprocess.call(['bash', '-c', json.loads(data.decode()),"
+        " sys.argv[1], *sys.argv[2:]]))",
+    ])
     return shlex.join(("sudo", "-n", "unshare", "--mount", "--propagation", "private",
-                       "bash", "-c", receiver, f"{mode}-recovery-bc250", *args))
+                       "/usr/bin/python", "-I", "-c", bootstrap, f"{mode}-recovery-bc250", *args))
 
 
 def build_iso(workdir, revision):
@@ -60,10 +81,10 @@ def deploy_recovery(revision):
     receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
     pin = core.output("nix", "eval", "--raw", "--file", str(core.ROOT / "constants.nix"),
                       "bc250.recovery-ssh", "--apply", 'r: r.host-public-key or ""')
-    prepare = receiver_command(receiver, "prepare", core.sha256(pin.encode()))
+    prepare = receiver_command("prepare", core.sha256(pin.encode()))
     # Stream diagnostics so a new public key is visible even on failure.
     try:
-        core.run(*core.STRICT_SSH, "--", cfg.BC250, prepare, stdin=subprocess.DEVNULL)
+        core.run(*core.STRICT_SSH, "--", cfg.BC250, prepare, input=receiver_header(receiver))
     except subprocess.CalledProcessError as error:
         if core.target_unavailable(error):
             raise
@@ -73,17 +94,24 @@ def deploy_recovery(revision):
         repo.check_revision(revision)
         with iso.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            stream.seek(0)
             size = os.fstat(stream.fileno()).st_size
-            command = receiver_command(receiver, "deploy", digest, str(size))
-            core.run(*core.STRICT_SSH, "--", cfg.BC250, command, stdin=stream)
+            stream.seek(0)
+            # Prefix the receiver header, then stream the ISO behind it.
+            with tempfile.TemporaryFile() as upload:
+                upload.write(receiver_header(receiver).encode())
+                shutil.copyfileobj(stream, upload)
+                upload.seek(0)
+                command = receiver_command("deploy", digest, str(size))
+                core.run(*core.STRICT_SSH, "--", cfg.BC250, command, stdin=upload)
         return f"{cfg.BC250}:{cfg.RECOVERY_PARTITION} (SHA-256 {digest})"
 
 
 def live_recovery(job):
     receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
-    command = receiver_command(receiver, "status")
-    version, boot, before = core.probe(*core.PROBE_SSH, "--", cfg.BC250, command, timeout=60).stdout.split("\n", 2)
+    command = receiver_command("status")
+    result = core.probe(*core.PROBE_SSH, "--", cfg.BC250, command,
+                        input=receiver_header(receiver), timeout=60)
+    version, boot, before = result.stdout.split("\n", 2)
     release = re.match(r"\d{2}\.\d{2}(?=\.|$)", version)
     if not release or boot not in ("match", "mismatch"):
         raise core.DeployError("unexpected recovery partition status")
@@ -95,7 +123,8 @@ def live_recovery(job):
         keys = ssh_keys.public_keys()
         entries = list(ssh_keys.authorized_key_entries(before))
         missing = keys.keys() - {entry.key for entry in entries if not entry.options}
-        print(ssh_keys.authorized_key_report(f"{cfg.BC250}:{cfg.RECOVERY_PARTITION}", keys, before, entries, missing), flush=True)
+        # Recovery keys are plain main keys: no protected/service updates.
+        print(ssh_keys.authorized_key_report(f"{cfg.BC250}:{cfg.RECOVERY_PARTITION}", keys, before, entries, missing, {}, {}), flush=True)
     if boot != "match":
         pending.append("boot entry or files differ")
     return ("pending" if pending else "deployed", "; ".join([version, *pending]))

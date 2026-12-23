@@ -1642,15 +1642,28 @@ else:
         image = self.home / "recovery.iso"
         image.write_bytes(data)
 
-        def ssh(*args, stdin):
+        receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
+
+        def ssh(*args, input=None, stdin=None):
             self.assertEqual(args[-2], cfg.BC250)
-            self.assertEqual(shlex.split(args[-1])[:6],
+            tokens = shlex.split(args[-1])
+            self.assertEqual(tokens[:6],
                              ["sudo", "-n", "unshare", "--mount", "--propagation", "private"])
-            if stdin == subprocess.DEVNULL:
-                self.assertTrue(args[-1].endswith(f"prepare-recovery-bc250 {core.sha256(pin.encode())}"))
+            self.assertEqual(tokens[6:9], ["/usr/bin/python", "-I", "-c"])
+            # The receiver rides as the first stdin line, never in the
+            # command string (Dropbear rejects commands over 9000 bytes).
+            self.assertLess(len(args[-1]), 9000)
+            if input is not None:
+                self.assertEqual(tokens[-2:], ["prepare-recovery-bc250", core.sha256(pin.encode())])
+                header, _, rest = input.partition("\n")
+                self.assertEqual(json.loads(header), receiver)
+                self.assertEqual(rest, "")
                 return
             self.assertTrue(args[-1].endswith(f"deploy-recovery-bc250 {core.sha256(data)} {len(data)}"))
-            self.assertEqual(stdin.read(), data)
+            stdin.seek(0)
+            header, _, rest = stdin.read().partition(b"\n")
+            self.assertEqual(json.loads(header), receiver)
+            self.assertEqual(rest, data)
 
         with (
             patch.object(recovery, "build_iso", return_value=image) as build,
@@ -1662,6 +1675,17 @@ else:
         self.assertEqual(build.call_args.args[1], REVISION)
         self.assertEqual(call.call_count, 2)
         self.assertIn("/dev/nvme0n1p3", result)
+
+    def test_recovery_command_is_under_dropbear_limit_and_preserves_binary_payload(self):
+        tokens = shlex.split(recovery.receiver_command("status"))
+        self.assertLess(len(recovery.receiver_command("status")), 9000)
+        self.assertEqual(tokens[6:9], ["/usr/bin/python", "-I", "-c"])
+        payload = b"\x00\xffpayload\nsecond\x00"
+        stdin = (json.dumps('cat; printf "\\n$0 %s" "$1"') + "\n").encode() + payload
+        result = subprocess.run((sys.executable, "-I", "-c", tokens[9], "mode-test", "arg1"),
+                                input=stdin, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, payload + b"\nmode-test arg1")
 
     def test_recovery_does_not_build_or_upload_when_host_key_preflight_fails(self):
         error = subprocess.CalledProcessError(1, ["ssh"])
