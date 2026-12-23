@@ -12,6 +12,12 @@
     ${pkgs.hdparm}/bin/hdparm -S 12 /dev/sdb
     ${pkgs.hdparm}/bin/hdparm -S 12 /dev/sda
   '';
+
+  # NAS /srv backups run as root. The Hetzner remote is served by rclone over
+  # SSH on port 23, restricted to the append-only /home/nas-server endpoint.
+  backupKnownHosts = "/var/lib/i4-backup/known_hosts";
+  nasServerToHetzerKey = constants.backup-ssh-keys.nas-to-hetzer-storage-nas-server;
+  hetzerStorageBoxRcloneProgram = "${lib.getExe pkgs.openssh} -F /dev/null -i ${config.sops.secrets.${nasServerToHetzerKey.private-secret}.path} -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${backupKnownHosts} -p 23 u478838@u478838.your-storagebox.de rclone";
 in {
   imports = let
     modules = ../../modules;
@@ -118,7 +124,21 @@ in {
 
   networking.nameservers = ["192.168.1.200" "1.1.1.1" "8.8.8.8"];
 
-  sops.secrets."restic/server" = {
+  sops.secrets.${constants.nas.restic-server.password-secret} = {
+    owner = "root";
+    group = "root";
+  };
+  sops.secrets.${constants.nas-server-hetzner.password-secret} = {
+    owner = "root";
+    group = "root";
+    mode = "0400";
+  };
+  sops.secrets.${nasServerToHetzerKey.private-secret} = {
+    owner = "root";
+    group = "root";
+    mode = "0400";
+  };
+  sops.secrets.${nasServerToHetzerKey.public-secret} = {
     owner = "root";
     group = "root";
   };
@@ -136,11 +156,40 @@ in {
     paths = ["/srv"];
     backupHour = 4;
     backupMinute = 0;
+    # Snapshots are first created on the SSD staging repo, then copied to
+    # the HDD repo and the append-only Hetzner repo by i4-backup.
     localRepo = {
-      location = "/mnt/hdd/restic-server";
-      passwordFile = "/run/secrets/restic/server";
+      location = constants.nas.restic-server.local-location;
+      passwordFile = config.sops.secrets.${constants.nas.restic-server.password-secret}.path;
+    };
+    remoteRepos = {
+      hdd = {
+        location = constants.nas.restic-server.hdd-location;
+        passwordFile = config.sops.secrets.${constants.nas.restic-server.password-secret}.path;
+      };
+      hetzner = {
+        location = "rclone:${constants.nas-server-hetzner.repo}";
+        passwordFile = config.sops.secrets.${constants.nas-server-hetzner.password-secret}.path;
+        extraResticArgs = [
+          "-o"
+          "rclone.program=${hetzerStorageBoxRcloneProgram}"
+          "-o"
+          "rclone.args=serve restic --stdio --append-only"
+        ];
+      };
     };
   };
+
+  systemd.tmpfiles.rules = [
+    "d /var/lib/i4-backup 0700 root root -"
+    "f ${backupKnownHosts} 0600 root root -"
+  ];
+
+  # /mnt/ssd and /mnt/hdd are automounts; mount them for the backup
+  # services instead of relying on first access.
+  systemd.services.i4-backup-init-local.unitConfig.RequiresMountsFor = ["/mnt/ssd" "/mnt/hdd"];
+  systemd.services.i4-backup-rotate-keys.unitConfig.RequiresMountsFor = ["/mnt/ssd" "/mnt/hdd"];
+  systemd.services.i4-backup.unitConfig.RequiresMountsFor = ["/mnt/ssd" "/mnt/hdd"];
 
   # suspend sata hdds after 1 minute of inactivity
   systemd.services.hdd-standby-timeout = {

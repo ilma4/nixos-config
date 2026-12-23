@@ -1,7 +1,10 @@
 let
   nasTailscaleHost = "nas.tail09544e.ts.net";
   hetznerResticRepo = "/home/restic";
+  nasServerHetznerResticRepo = "/home/nas-server";
   nasToHetznerStoragePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIRQBAjkq3ZCygIdMaOzz0mn81oBqMuldBrCgSK0NSaP nas-to-hetzer-storage-backup";
+  # Public key for the NAS /srv (nas-server) Hetzner backup key, ECDSA P-384.
+  nasToHetznerStorageNasServerPublicKey = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBGOfu1Tk0iqwAPNisRK3lm5U2yY7S5ePN+GHKBB5FJjaEglwswU2d04lS5N6OQf72iE5ShLDEC4xUsKi7/ex9hlpv451XIcG11OoKfuJPPn+gQsVx/ZNMpRz4YeZc/jNOw== nas-to-hetzer-storage-nas-server";
 
   # msi-modern TPM2 P-384 GitHub authentication and signing key
   msiModernGithubP384Key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBKUmqLLrQQ0L5PLVXheC/1zX+1L9EwrJg0vp9Bt75QQCl1gctaQEt0GpmcqxrhxPE2PqUF7B8aB7YA5kx0RX+Mn/cHhTZ7CVw5qLpUUPaLKWTbfeze/7o8Ayz/ltyYogyQ== ilma4@msi-modern | GitHub SSH authentication and signing | TPM 2.0 ECDSA P-384";
@@ -61,6 +64,19 @@ in {
     };
   };
 
+  # NAS /srv backup on the Hetzner Storage Box: a separate repository from
+  # hetzer-restic, served append-only to its own key only.
+  nas-server-hetzner = rec {
+    repo = nasServerHetznerResticRepo;
+    password-secret = "restic_password/nas_server_hetzner";
+    password-file = "/run/secrets/${password-secret}";
+    old-password-secret = null;
+    old-password-file =
+      if old-password-secret == null
+      then null
+      else "/run/secrets/${old-password-secret}";
+  };
+
   hetzer-restic = rec {
     repo = hetznerResticRepo;
     password-secret = "restic_password/hetzer_storage_box";
@@ -86,12 +102,25 @@ in {
       public-secret = "backup_ssh/nas_to_hetzer_storage/public_key";
       public-key = nasToHetznerStoragePublicKey;
     };
+    nas-to-hetzer-storage-nas-server = {
+      private-secret = "backup_ssh/nas_to_hetzer_storage_nas_server/private_key";
+      public-secret = "backup_ssh/nas_to_hetzer_storage_nas_server/public_key";
+      public-key = nasToHetznerStorageNasServerPublicKey;
+    };
   };
 
   # Install and preserve restricted authorized_keys entries on their designated target.
-  protected-ssh-keys.hetzner-keys = [
-    ''restrict,command="rclone serve restic --stdio --append-only ${hetznerResticRepo}" ${nasToHetznerStoragePublicKey}''
-  ];
+  protected-ssh-keys.hetzner-keys =
+    [
+      ''restrict,command="rclone serve restic --stdio --append-only ${hetznerResticRepo}" ${nasToHetznerStoragePublicKey}''
+    ]
+    ++ (
+      if nasToHetznerStorageNasServerPublicKey == ""
+      then []
+      else [
+        ''restrict,command="rclone serve restic --stdio --append-only ${nasServerHetznerResticRepo}" ${nasToHetznerStorageNasServerPublicKey}''
+      ]
+    );
 
   bc250 = {
     lan-ip = "192.168.1.101";
@@ -141,11 +170,18 @@ in {
         then null
         else "/run/secrets/${old-password-secret}";
     };
-    # for servers data backup
-    restic-server = {
-      repo = "/mnt/hdd/restic";
-      password-file = "restic/server";
-      old-password-file = null; # used to migrate password on repo
+    # for servers data backup: snapshots are created on the SSD staging
+    # repo and copied to the HDD repo, both using this password.
+    restic-server = rec {
+      local-location = "/mnt/ssd/restic-server";
+      hdd-location = "/mnt/hdd/restic-server";
+      password-secret = "restic/server";
+      password-file = "/run/secrets/${password-secret}";
+      old-password-secret = null; # used to migrate password on repo
+      old-password-file =
+        if old-password-secret == null
+        then null
+        else "/run/secrets/${old-password-secret}";
     };
   };
 }
