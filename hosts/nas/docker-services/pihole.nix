@@ -24,10 +24,8 @@ in {
           FTLCONF_misc_dnsmasq_lines: |-
             address=/ilma4.home.arpa/${constants.nas.lan-ip}
             host-record=${constants.nas.obsidian-livesync.host},${constants.nas.lan-ip}
-            address=/news.ycombinator.com/0.0.0.0
             address=/habr.com/0.0.0.0
             address=/www.phoronix.com/0.0.0.0
-            address=/meduza.io/0.0.0.0
         volumes:
           - "${dataDir}:/etc/pihole"
           # Uncomment if you’re migrating from v5 and need dnsmasq configs
