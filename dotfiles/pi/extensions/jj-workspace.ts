@@ -23,10 +23,33 @@
  * again on session_start by scanning the active branch. It is only honoured
  * when the entry's workspaceRoot is the current cwd, so resuming the original
  * session does not expose /apply.
+ *
+ * Pi only writes a session file once it holds a user/assistant message, so an
+ * empty session's file does not exist yet when /workspace runs; the marker
+ * append alone stays in memory. `materializeSessionFile` writes the header and
+ * in-memory entries out first, or `pi --fork` fails on the missing file.
+ *
+ * direnv allows are keyed by absolute .envrc path, so the sibling workspace's
+ * .envrc is unallowed even when the origin's is. When (and only when) the
+ * origin's .envrc is already allowed, `allowDirenvInWorkspace` allows the
+ * workspace's copy too.
+ *
+ * Project trust is keyed by directory in trust.json, so the sibling workspace
+ * would prompt again even when the origin is trusted. `carryProjectTrust`
+ * copies a saved trust for the origin root onto the workspace, and the child
+ * is spawned with `--approve` when this session is trusted, so session-only
+ * trust carries over too.
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type {
@@ -161,6 +184,123 @@ async function runJj(
 	return result.stdout.trim();
 }
 
+/**
+ * Write the in-memory session to its file if pi has not done so yet.
+ * Pi defers creating the file until a user/assistant message exists, so on a
+ * fresh empty session appending the spawn marker (a custom entry) leaves
+ * `getSessionFile()` pointing at a file that does not exist and `pi --fork`
+ * fails. The header plus `getEntries()` are exactly what pi itself writes,
+ * in the same order, so writing them out here makes the fork work without
+ * injecting a fake message to trigger pi's own persistence.
+ */
+function materializeSessionFile(ctx: ExtensionContext, sessionFile: string): void {
+	if (existsSync(sessionFile)) return;
+	const header = ctx.sessionManager.getHeader();
+	if (!header) {
+		throw new Error("cannot materialize session file: no session header");
+	}
+	mkdirSync(dirname(sessionFile), { recursive: true });
+	writeFileSync(
+		sessionFile,
+		[header, ...ctx.sessionManager.getEntries()]
+			.map((entry) => JSON.stringify(entry))
+			.join("\n") + "\n",
+		{ flag: "wx" },
+	);
+}
+
+/**
+ * Carry a direnv allow over from the origin workspace to the new one.
+ * direnv allows are keyed by absolute .envrc path, so the sibling workspace's
+ * .envrc (checked out from the same parent, hence the same content) is a
+ * different, unallowed file. Only propagate when the origin's .envrc is
+ * already allowed: `direnv exec <originRoot> true` exits 0 exactly when
+ * direnv loads it. A missing direnv, a blocked/unloadable origin .envrc, or
+ * no .envrc in the destination all leave the destination untouched, and a
+ * failed `allow` only warns - the workspace move itself still succeeds.
+ */
+async function allowDirenvInWorkspace(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	originRoot: string,
+	destination: string,
+): Promise<void> {
+	const destinationEnvrc = join(destination, ".envrc");
+	if (!existsSync(destinationEnvrc)) return;
+	try {
+		const probe = await pi.exec("direnv", ["exec", originRoot, "true"], {
+			cwd: originRoot,
+			timeout: 30_000,
+		});
+		if (probe.code !== 0) return;
+		const allowed = await pi.exec("direnv", ["allow", destinationEnvrc], {
+			cwd: destination,
+			timeout: 30_000,
+		});
+		if (allowed.code !== 0) {
+			const detail = (allowed.stderr || allowed.stdout || "").trim();
+			ctx.ui.notify(
+				`jj-workspace: direnv allow for ${destination} failed${detail ? `: ${detail}` : ""} - run \`direnv allow\` there manually`,
+				"warning",
+			);
+		}
+	} catch {
+		// direnv missing or unusable: leave the workspace for a manual `direnv allow`.
+		return;
+	}
+}
+
+/** The agent directory pi uses: $PI_CODING_AGENT_DIR (--agent-dir) or ~/.pi/agent. */
+function resolveAgentDir(): string {
+	const envDir = process.env.PI_CODING_AGENT_DIR;
+	if (envDir) {
+		return envDir.startsWith("~/") ? join(homedir(), envDir.slice(2)) : resolve(envDir);
+	}
+	return join(homedir(), ".pi", "agent");
+}
+
+/**
+ * Carry a saved project trust over from the origin root to the new workspace.
+ * trust.json is a flat `{ path: true | false | null }` map resolved by
+ * nearest-ancestor lookup, so a decision recorded for an ancestor of the
+ * origin root already covers the sibling workspace - only a `true` recorded
+ * for the origin root itself needs copying. A `false`/missing decision is
+ * left alone (the child will prompt as usual), and any failure only warns:
+ * the workspace move itself still succeeds.
+ */
+function carryProjectTrust(ctx: ExtensionContext, originRoot: string, destination: string): void {
+	const trustFile = join(resolveAgentDir(), "trust.json");
+	if (!existsSync(trustFile)) return;
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(trustFile, "utf-8"));
+		if (!isRecord(parsed)) {
+			throw new Error("expected a JSON object");
+		}
+		const data: Record<string, unknown> = { ...parsed };
+		for (const value of Object.values(data)) {
+			if (value !== true && value !== false && value !== null) {
+				throw new Error("values must be true, false, or null");
+			}
+		}
+		const originKey = Object.keys(data).find((key) => samePath(key, originRoot));
+		if (originKey === undefined || data[originKey] !== true) return;
+		if (Object.keys(data).some((key) => samePath(key, destination) && data[key] === true)) return;
+		for (const key of Object.keys(data)) {
+			if (samePath(key, destination)) delete data[key];
+		}
+		data[existsSync(destination) ? realpathSync(destination) : resolve(destination)] = true;
+		const sorted: Record<string, unknown> = {};
+		for (const key of Object.keys(data).sort()) sorted[key] = data[key];
+		// Write atomically so a concurrent pi process never reads a torn file.
+		const tmpFile = `${trustFile}.${process.pid}.tmp`;
+		writeFileSync(tmpFile, `${JSON.stringify(sorted, null, 2)}\n`, "utf-8");
+		renameSync(tmpFile, trustFile);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		ctx.ui.notify(`jj-workspace: could not carry project trust to ${destination} (${message})`, "warning");
+	}
+}
+
 function notifyError(ctx: ExtensionContext, error: unknown): void {
 	const message = error instanceof Error ? error.message : String(error);
 	ctx.ui.notify(`jj-workspace: ${message}`, "error");
@@ -220,8 +360,9 @@ export default function jjWorkspaceExtension(pi: ExtensionAPI) {
 			}
 
 			const sessionFile = ctx.sessionManager.getSessionFile();
-			// A persisted session's file may not exist yet (it is written on the
-			// first appendEntry); the marker append below creates it before forking.
+			// A persisted session's path is known from the start, but its file
+			// may not exist yet (pi writes it only after the first message);
+			// materializeSessionFile() below writes it before forking.
 			if (!sessionFile) {
 				ctx.ui.notify(
 					"jj-workspace: /workspace needs a persisted session to fork (not --no-session)",
@@ -269,12 +410,26 @@ export default function jjWorkspaceExtension(pi: ExtensionAPI) {
 				createdAt: new Date().toISOString(),
 			} satisfies SpawnRecord);
 
-			const child = spawn(resolvePiBinary(), ["--fork", sessionFile], {
-				cwd: destination,
-				detached: true,
-				stdio: "inherit",
-				env: process.env,
-			});
+			// pi has not written the file yet if this session is still empty;
+			// --fork reads the file, so materialize it (marker included) first.
+			materializeSessionFile(ctx, sessionFile);
+
+			await allowDirenvInWorkspace(pi, ctx, originRoot, destination);
+
+			carryProjectTrust(ctx, originRoot, destination);
+
+			// --approve carries session-only/CLI trust into the child; a saved
+			// trust carried above covers future sessions in this workspace.
+			const child = spawn(
+				resolvePiBinary(),
+				["--fork", sessionFile, ...(ctx.isProjectTrusted() ? ["--approve"] : [])],
+				{
+					cwd: destination,
+					detached: true,
+					stdio: "inherit",
+					env: process.env,
+				},
+			);
 			child.on("error", () => {});
 			child.unref();
 
