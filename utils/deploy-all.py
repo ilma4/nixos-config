@@ -34,6 +34,47 @@ def deployment_groups():
     }
 
 
+def all_target_names():
+    return (*cfg.HOSTS, *cfg.EXTRAS, *inventory.audit_targets(cfg.AUDIT_APPS))
+
+
+def target_groups_map():
+    """Leaf names for each group name; leaves map to themselves in expand_targets."""
+    return {
+        "all": all_target_names(),
+        "hosts": tuple(cfg.HOSTS),
+        **cfg.KEY_SELECTIONS,
+        **{app: inventory.audit_targets((app,)) for app in cfg.AUDIT_APPS},
+    }
+
+
+def expand_targets(requested):
+    """Expand leaf targets and groups to canonical leaf names, in order, de-duplicated.
+
+    Aliases ``local`` and the bare local hostname resolve to ``cfg.LOCAL``,
+    unless that string is itself a real target (e.g. ``nas`` when running on
+    the NAS). Raises ValueError for an unknown target.
+    """
+    leaves = set(all_target_names())
+    groups = target_groups_map()
+    local_host = cfg.LOCAL.removeprefix("local:").split(".")[0]
+    aliases = {"local": cfg.LOCAL, local_host: cfg.LOCAL}
+    expanded = []
+    for item in requested:
+        if item in leaves:
+            members = (item,)
+        elif item in groups:
+            members = groups[item]
+        elif item in aliases:
+            members = (aliases[item],)
+        else:
+            raise ValueError(f"unknown deployment target: {item}")
+        for name in members:
+            if name not in expanded:
+                expanded.append(name)
+    return tuple(expanded)
+
+
 def refresh_job(path, cache, job):
     try:
         state, detail = targets.live_status(job, cache.get(job.name, {}))
@@ -123,24 +164,27 @@ def check_targets(names, revision, path, cache, *, reuse_tailscale=False):
     return checks
 
 
-def show_status(path, cache, *, refresh=False, audit=None):
+def show_status(path, cache, *, refresh=False, audit=None, names=None):
     revision = repo.parent_revision()
-    names = inventory.audit_targets((audit,) if audit else cfg.AUDIT_APPS)
-    if not audit:
-        names = (*cfg.HOSTS, *cfg.EXTRAS, *names)
+    if names is not None:
+        selected = tuple(names)
+    elif audit:
+        selected = inventory.audit_targets((audit,))
+    else:
+        selected = all_target_names()
     print(f"Live status (last success dates from {path})" if refresh
           else f"Cached status (not a live check): {path}", flush=True)
     if repo.jj("diff", "--summary", "--color", "never"):
         print("Working copy is dirty: Nix hosts and the recovery release use @-; other inputs use this checkout.")
     if refresh:
-        checks = check_targets(names, revision, path, cache)
+        checks = check_targets(selected, revision, path, cache)
         print("\nLive status summary:")
         for name, label in summary_targets(checks):
             check = checks[name]
             print_status(label, check["last"], check["state"], check["detail"], checked_at=check.get("checked_at"))
         return int(any(check["state"] in cfg.STATUS_ERRORS for check in checks.values()))
     failed = False
-    for name, label in summary_targets(names):
+    for name, label in summary_targets(selected):
         entry = cache.get(name, {})
         last = entry.get("deployed_at", "read-only" if inventory.is_audit(name) else "never recorded")
         try:
@@ -223,10 +267,10 @@ def apply_job(name, desired, revision, path, cache, review):
     return detail
 
 
-def deploy(selection, path, cache, *, yes=False, refresh=False, selected_hosts=None):
+def deploy(selection, path, cache, *, yes=False, refresh=False, selected_hosts=None, names=None):
     summary = []
     try:
-        return deploy_targets(selection, path, cache, yes, summary, refresh=refresh, selected_hosts=selected_hosts)
+        return deploy_targets(selection, path, cache, yes, summary, refresh=refresh, selected_hosts=selected_hosts, names=names)
     except core.COMMAND_ERRORS as error:
         summary.append(("deployment", "unavailable" if core.target_unavailable(error) else "failed", str(error)))
         raise
@@ -246,19 +290,29 @@ def deploy(selection, path, cache, *, yes=False, refresh=False, selected_hosts=N
             print("  Nothing deployed.", flush=True)
 
 
-def deploy_targets(selection, path, cache, yes, summary, *, refresh=False, selected_hosts=None):
+def deploy_targets(selection, path, cache, yes, summary, *, refresh=False, selected_hosts=None, names=None):
     revision = repo.clean_revision()
-    if selection in (None, "deploy", "hosts"):
-        if selection == "hosts":
-            names = cfg.HOSTS if selected_hosts is None else selected_hosts
+    if names is not None and not any(name in cfg.NIX_HOSTS or inventory.is_audit(name) for name in names):
+        # Explicitly named extras only: deploy directly, without a preflight
+        # check, as a bare leaf/group target did before (e.g. `deploy recovery`).
+        jobs = [targets.extra_job(name, revision) for name in names]
+    elif selection not in (None, "deploy", "hosts"):
+        jobs = [targets.extra_job(name, revision) for name in cfg.KEY_SELECTIONS.get(selection, (selection,))]
+    else:
+        # The default, `hosts`, and any selection with a Nix host or audit
+        # target: check live, then offer only the pending targets.
+        if names is not None:
+            selected = list(names)
+        elif selection == "hosts":
+            selected = cfg.HOSTS if selected_hosts is None else selected_hosts
         else:
-            names = (*cfg.HOSTS, *cfg.EXTRAS, *inventory.audit_targets(cfg.AUDIT_APPS))
+            selected = all_target_names()
         # Don't start a second switch via SSH when running on that host.
         local_host = cfg.LOCAL.removeprefix("local:").split(".")[0]
-        names = [name for name in names if name not in cfg.NIX_HOSTS or name != local_host]
-        candidates = deployment_plan(names, revision, path, cache, summary, refresh=refresh)
+        selected = [name for name in selected if name not in cfg.NIX_HOSTS or name != local_host]
+        candidates = deployment_plan(selected, revision, path, cache, summary, refresh=refresh)
         if candidates and not (yes or sys.stdin.isatty()):
-            raise core.DeployError("No changes applied. Use a terminal to approve the plan, or hosts --yes.")
+            raise core.DeployError("No changes applied. Use a terminal to approve the plan, or rerun with --yes.")
         jobs = []
         for job in candidates:
             if job.name in cfg.KEY_CLEANUP_JOBS:
@@ -273,9 +327,6 @@ def deploy_targets(selection, path, cache, yes, summary, *, refresh=False, selec
         if not jobs:
             print("Nothing selected; nothing was pushed or deployed.")
             return 0
-    else:
-        names = cfg.KEY_SELECTIONS.get(selection, (selection,))
-        jobs = [targets.extra_job(name, revision) for name in names]
     repo.check_revision(revision)
     with tempfile.TemporaryDirectory(prefix="i4-deploy-plan-") as tmp:
         return execute_plan(jobs, revision, path, cache, summary, Path(tmp))
@@ -379,14 +430,18 @@ def main():
         host_choices[local_host] = cfg.LOCAL
     host_choices["local"] = cfg.LOCAL
     parser.add_argument("target", nargs="?",
-                        choices=("status", "deploy", "hosts", cfg.BC250_JOB, *cfg.KEY_SELECTIONS, *cfg.EXTRAS, *cfg.AUDIT_APPS),
-                        help="use 'deploy' or omit to check all targets; audit commands are read-only")
+                        help="mode: status, deploy, hosts; or a deployment target "
+                             "(implies deploy; audit apps zed/pi are read-only)")
+    parser.add_argument("targets", nargs="*",
+                        help="deployment targets (leaves or groups: all, hosts, keys, "
+                             "keys-remove-extra, zed, pi) after deploy/status; "
+                             "no targets means all targets")
     parser.add_argument("--host", action="append", choices=host_choices,
                         help="with 'hosts', check and deploy only this host (repeatable)")
     parser.add_argument("--refresh", action="store_true",
                         help="check live status or force a live Tailscale check during deployment preflight")
     parser.add_argument("--yes", action="store_true",
-                        help="approve the host-only plan; extra keys always require individual approval")
+                        help="approve the deployment plan; extra keys always require individual approval")
     revision = parser.add_mutually_exclusive_group()
     revision.add_argument("--revision", metavar="REVSET",
                           help="run in a temporary workspace at the selected Jujutsu revision")
@@ -394,17 +449,38 @@ def main():
                           help="alias for --revision @-")
     args = parser.parse_args()
     selection = args.target
-    if args.host and selection != "hosts":
+    # The first positional is a mode or a legacy bare target; every
+    # positional after it is a deployment target (leaf or group).
+    if selection in ("status", "deploy", "hosts"):
+        mode, requested = selection, args.targets
+    elif selection is None:
+        mode, requested = "deploy", []
+    else:
+        mode, requested = "deploy", [selection, *args.targets]
+    # Bare audit apps stay live, read-only checks, as before.
+    if selection in cfg.AUDIT_APPS:
+        mode, refresh = "status", True
+    else:
+        refresh = args.refresh
+    names = None
+    if requested:
+        try:
+            names = expand_targets(requested)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.host and (selection != "hosts" or args.targets):
         parser.error("--host requires the hosts target")
     selected_hosts = tuple(dict.fromkeys(host_choices[name] for name in args.host)) if args.host else None
-    if args.refresh and selection not in (None, "status", "deploy"):
+    if args.refresh and mode == "hosts":
         parser.error("--refresh is only supported with status or deploy")
-    if args.yes and selection not in ("hosts", *cfg.KEY_SELECTIONS, *cfg.ALL_KEY_JOBS):
-        parser.error("--yes requires hosts or a key target")
+    if args.yes and mode == "status":
+        parser.error("--yes requires a deployment target")
     path = storage.cache_file()
     checkout = repo.revision_workspace(args.revision) if args.revision is not None else nullcontext()
     try:
-        if selection == "status" and not args.refresh and args.revision is None:
+        if mode == "status" and not refresh and args.revision is None:
+            if names:
+                return show_status(path, storage.load_cache(path), names=names)
             return show_status(path, storage.load_cache(path))
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         with (path.parent / "deploy.lock").open("a") as lock:
@@ -413,12 +489,15 @@ def main():
             except BlockingIOError as error:
                 raise core.DeployError("Another deployment or status refresh is already running on this machine.") from error
             with checkout:
-                if selection == "status":
-                    return show_status(path, storage.load_cache(path), refresh=args.refresh)
-                if selection in cfg.AUDIT_APPS:
-                    return show_status(path, storage.load_cache(path), refresh=True, audit=selection)
-                return deploy(selection, path, storage.load_cache(path), yes=args.yes, refresh=args.refresh,
-                              selected_hosts=selected_hosts)
+                if mode == "status":
+                    status_kwargs = {"refresh": refresh}
+                    if names:
+                        status_kwargs["names"] = names
+                    return show_status(path, storage.load_cache(path), **status_kwargs)
+                deploy_kwargs = {"yes": args.yes, "refresh": refresh, "selected_hosts": selected_hosts}
+                if names:
+                    deploy_kwargs["names"] = names
+                return deploy(selection, path, storage.load_cache(path), **deploy_kwargs)
     except core.COMMAND_ERRORS as error:
         print(error, file=sys.stderr)
         return 1

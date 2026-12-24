@@ -8,6 +8,14 @@ SSH access used for the previous Bash script:
 ./utils/deploy-all.py status --refresh # check live state without deploying
 ./utils/deploy-all.py deploy   # check targets, ask what to deploy, then apply (also the default)
 ./utils/deploy-all.py deploy --refresh # force a fresh Tailscale check during preflight
+./utils/deploy-all.py deploy nas                # check and deploy only the NAS
+./utils/deploy-all.py deploy nas tailscale      # check and deploy only these targets
+./utils/deploy-all.py deploy hosts              # Nix hosts and BC250 only (like `hosts`)
+./utils/deploy-all.py deploy keys               # SSH keys only, no Nix hosts or push
+./utils/deploy-all.py deploy recovery           # always rebuild, even if nothing changed
+./utils/deploy-all.py status nas                # cached status for one target
+./utils/deploy-all.py status keys --refresh     # live status for a group
+./utils/deploy-all.py status zed --refresh      # live Zed inventory only
 ./utils/deploy-all.py hosts    # check and approve host updates only
 ./utils/deploy-all.py hosts --yes  # deploy pending hosts without asking
 ./utils/deploy-all.py hosts --host nas  # check and approve NAS updates only
@@ -27,6 +35,16 @@ the repository root in Zsh:
 fpath=("$PWD/scripts/completions" "${fpath[@]}")
 autoload -Uz compinit && compinit -D
 ```
+
+After `deploy` or `status`, every further argument is a deployment target:
+a leaf (`nas`, `quicksilver`, `local`, `tailscale`, `bc250-keys`,
+`nas-zed`, …) or a group (`all`, `hosts`, `keys`, `keys-remove-extra`,
+`zed`, `pi`). With no targets, all targets are used. Groups expand in
+place and duplicates are dropped. Selections with a Nix host or an audit
+target go through the live preflight and only offer pending targets;
+selections of extras only (`deploy tailscale`, `deploy keys`) deploy
+directly, as a bare target did. Bare targets without a mode still work
+(`./utils/deploy-all.py bc250-keys`, `./utils/deploy-all.py zed`).
 
 By default, deployments require a clean, empty working change on top of the
 revision to roll out. Use `--revision REVSET` (which must select one commit),

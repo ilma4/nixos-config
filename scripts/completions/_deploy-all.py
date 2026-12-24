@@ -24,14 +24,12 @@ _deploy-all.py() {
   if [[ -n $local_host && $local_host != (nas|quicksilver|bc250|local) ]]; then
     host_choices+=("$local_host")
   fi
-  local -a refresh_targets=(
-    'status:show deployment status'
-    'deploy:check all targets and deploy approved changes in parallel'
-  )
-  local -a yes_targets=(
-    'hosts:check and deploy pending host updates'
+  local -a target_names=(
+    'all:all targets'
+    'hosts:Nix hosts and BC250'
     'keys:deploy SSH keys to all key targets'
     'keys-remove-extra:review extra SSH keys for removal on all key targets'
+    'bc250:deploy CachyOS configuration files to BC250'
     'bc250-keys:deploy SSH keys to BC250'
     'bc250-keys-remove-extra:review extra SSH keys on BC250 for removal'
     'keenetic-keys:deploy SSH keys to Keenetic'
@@ -40,9 +38,20 @@ _deploy-all.py() {
     'hetzner-keys-remove-extra:review extra SSH keys on Hetzner for removal'
     'github-keys:register SSH authentication and signing keys on GitHub'
     'github-keys-remove-extra:review extra SSH registrations on GitHub for removal'
+    'kindle:deploy SSH keys and foot terminfo to the Kindle'
+    'tailscale:apply the Tailscale Terraform configuration'
+    'recovery:build and deploy the BC250 recovery ISO'
+    'zed:list unmanaged Zed extensions and downloads (read-only)'
+    'pi:list unmanaged global Pi extensions and packages (read-only)'
+    'nas:deploy the NAS'
+    'quicksilver:deploy Quicksilver'
+    'local:deploy this machine'
   )
+  if [[ -n $local_host && $local_host != (nas|quicksilver|bc250|local) ]]; then
+    target_names+=("$local_host:deploy this machine")
+  fi
 
-  # Options may precede the target. Skip separate option values.
+  # Options may precede the first positional. Skip separate option values.
   local -i skip=0 endopts=0
   for word in "${(@)words[2,CURRENT-1]}"; do
     if (( skip )); then
@@ -69,32 +78,26 @@ _deploy-all.py() {
     ''|status|deploy) specs+=('(--yes --host)--refresh[check live status or force a live Tailscale preflight check]') ;;
   esac
   case $target in
-    ''|hosts|keys|bc250-keys|keenetic-keys|hetzner-keys|github-keys|keys-remove-extra|*-keys-remove-extra)
+    ''|deploy|hosts|keys|bc250-keys|keenetic-keys|hetzner-keys|github-keys|keys-remove-extra|*-keys-remove-extra)
       specs+=('(--refresh)--yes[skip host plan prompts; key removals still require approval]') ;;
   esac
   case $target in
-    ''|hosts) specs+=('(--refresh)*--host=[select a host for the host-only plan]:host:($host_choices)') ;;
+    hosts) specs+=('(--refresh)*--host=[select a host for the host-only plan]:host:($host_choices)') ;;
   esac
 
-  _arguments -C -S "${specs[@]}" '1:deployment target:->target' && return
+  _arguments -C -S "${specs[@]}" '*:deployment target:->target' && return
   if [[ $state == target ]]; then
-    if (( ${+opt_args[--host]} )); then
-      targets=("${yes_targets[1]}")
-    elif (( ${+opt_args[--refresh]} )); then
-      targets=("${refresh_targets[@]}")
-    elif (( ${+opt_args[--yes]} )); then
-      targets=("${yes_targets[@]}")
-    else
+    if [[ -z $target ]]; then
       targets=(
-        "${refresh_targets[@]}"
-        "${yes_targets[@]}"
-        'bc250:deploy CachyOS configuration files to BC250'
-        'kindle:deploy SSH keys and foot terminfo to the Kindle'
-        'tailscale:apply the Tailscale Terraform configuration'
-        'recovery:build and deploy the BC250 recovery ISO'
-        'zed:list unmanaged Zed extensions and downloads (read-only)'
-        'pi:list unmanaged global Pi extensions and packages (read-only)'
+        'status:show deployment status'
+        'deploy:check targets and deploy approved changes in parallel'
+        'hosts:check and deploy pending host updates'
+        "${target_names[@]}"
       )
+    elif [[ $target != hosts ]]; then
+      # After deploy/status (or a bare target), further positionals are
+      # deployment targets, leaf or group.
+      targets=("${target_names[@]}")
     fi
     _describe 'deployment target' targets
   fi

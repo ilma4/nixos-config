@@ -400,6 +400,88 @@ class DeploymentTest(unittest.TestCase):
                 deploy.deploy_targets(selection, self.cache_file, {}, False, [])
                 self.assertEqual(tuple(job.name for job in execute.call_args.args[0]), names)
 
+    def test_expand_targets_groups_leaves_aliases_and_dedup(self):
+        audit = ("nas-zed", f"{cfg.LOCAL}-zed")
+        with patch.object(inventory, "audit_targets", return_value=audit):
+            self.assertEqual(deploy.expand_targets(("keys",)), cfg.KEY_JOBS)
+            self.assertEqual(deploy.expand_targets(("keys-remove-extra",)), tuple(cfg.KEY_CLEANUP_JOBS))
+            self.assertEqual(deploy.expand_targets(("hosts",)), cfg.HOSTS)
+            self.assertEqual(deploy.expand_targets(("zed",)), audit)
+            self.assertEqual(deploy.expand_targets(("all",)), (*cfg.HOSTS, *cfg.EXTRAS, *audit))
+            self.assertEqual(
+                deploy.expand_targets(("nas", "keys", "bc250-keys", "local")),
+                ("nas", *cfg.KEY_JOBS, cfg.LOCAL),
+            )
+            with patch.object(cfg, "LOCAL", "local:msi-modern"):
+                self.assertEqual(deploy.expand_targets(("msi-modern",)), ("local:msi-modern",))
+        with self.assertRaisesRegex(ValueError, "unknown deployment target: bogus"):
+            deploy.expand_targets(("bogus",))
+
+    def test_main_forwards_named_targets_to_deploy_and_status(self):
+        with (
+            patch.object(sys, "argv", ["deploy-all.py", "deploy", "nas", "keys"]),
+            patch.object(storage, "cache_file", return_value=self.cache_file),
+            patch.object(deploy, "deploy", return_value=0) as rollout,
+        ):
+            self.assertEqual(deploy.main(), 0)
+        rollout.assert_called_once_with("deploy", self.cache_file, {}, yes=False, refresh=False,
+                                        selected_hosts=None, names=("nas", *cfg.KEY_JOBS))
+        with (
+            patch.object(sys, "argv", ["deploy-all.py", "status", "nas"]),
+            patch.object(storage, "cache_file", return_value=self.cache_file),
+            patch.object(storage, "load_cache", return_value={}),
+            patch.object(deploy, "show_status", return_value=0) as status,
+        ):
+            self.assertEqual(deploy.main(), 0)
+        status.assert_called_once_with(self.cache_file, {}, names=("nas",))
+        with (
+            patch.object(sys, "argv", ["deploy-all.py", "status", "--refresh", "zed"]),
+            patch.object(storage, "cache_file", return_value=self.cache_file),
+            patch.object(inventory, "audit_targets", return_value=("nas-zed",)),
+            patch.object(deploy, "show_status", return_value=0) as status,
+        ):
+            self.assertEqual(deploy.main(), 0)
+        status.assert_called_once_with(self.cache_file, {}, refresh=True, names=("nas-zed",))
+        with (
+            patch.object(sys, "argv", ["deploy-all.py", "nas"]),
+            patch.object(storage, "cache_file", return_value=self.cache_file),
+            patch.object(deploy, "deploy", return_value=0) as rollout,
+        ):
+            self.assertEqual(deploy.main(), 0)
+        rollout.assert_called_once_with("nas", self.cache_file, {}, yes=False, refresh=False,
+                                        selected_hosts=None, names=("nas",))
+
+    def test_deploy_targets_named_extras_skip_preflight(self):
+        with (
+            patch.object(repo, "clean_revision", return_value=REVISION),
+            patch.object(targets, "extra_job", side_effect=lambda name, _: targets.Job(name, {})),
+            patch.object(deploy, "deployment_plan") as plan,
+            patch.object(deploy, "execute_plan", return_value=0) as execute,
+        ):
+            deploy.deploy_targets("deploy", self.cache_file, {}, False, [], names=("tailscale", "kindle"))
+        plan.assert_not_called()
+        self.assertEqual(tuple(job.name for job in execute.call_args.args[0]), ("tailscale", "kindle"))
+
+    def test_deploy_targets_named_host_uses_preflight(self):
+        with (
+            patch.object(repo, "clean_revision", return_value=REVISION),
+            patch.object(deploy, "deployment_plan", return_value=[]) as plan,
+        ):
+            self.assertEqual(deploy.deploy_targets("deploy", self.cache_file, {}, False, [], names=("nas",)), 0)
+        plan.assert_called_once()
+        self.assertEqual(plan.call_args.args[0], ["nas"])
+
+    def test_show_status_with_names_only_reports_those_targets(self):
+        with (
+            patch.object(repo, "parent_revision", return_value=REVISION),
+            patch.object(repo, "jj", return_value=""),
+            patch.object(targets, "target_job", side_effect=lambda name, _: targets.Job(name, {}, lambda: None)),
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+        ):
+            self.assertEqual(deploy.show_status(self.cache_file, {}, names=("nas",)), 0)
+        self.assertIn("nas", stdout.getvalue())
+        self.assertNotIn("tailscale", stdout.getvalue())
+
     def test_device_cleanup_waits_for_add_and_keeps_unapproved_duplicates(self):
         desired, extra = device_key(b"d"), device_key(b"e")
         # As in ADD_KEYS, adding a key can terminate a previously unterminated line.
