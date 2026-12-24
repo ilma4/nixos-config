@@ -1,6 +1,5 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-import re
 
 import deploy_audit as inventory
 import deploy_bc250 as bc250
@@ -11,7 +10,6 @@ import deploy_hosts as hosts
 import deploy_kindle as kindle
 import deploy_keys as ssh_keys
 import deploy_recovery as recovery
-import deploy_repo as repo
 import deploy_tailscale as tailscale
 
 
@@ -50,11 +48,7 @@ def extra_job(name, revision):
     keys = ssh_keys.public_keys()
     desired = {"keys": ssh_keys.key_fingerprint(keys)}
     if name == "recovery":
-        with repo.flake_ref(revision) as flake:
-            release = core.output("nix", "eval", "--no-update-lock-file", "--raw",
-                                  f"{flake}#nixosConfigurations.bc250-recovery.config.system.nixos.release")
-        if not re.fullmatch(r"\d{2}\.\d{2}", release):
-            raise core.DeployError(f"Unexpected NixOS release: {release!r}")
+        release = recovery.recovery_release(revision)
         desired.update(release=release, destination=f"{cfg.BC250}:{cfg.RECOVERY_PARTITION}")
         return Job(name, desired, lambda: recovery.deploy_recovery(revision))
     target, port = ssh_keys.key_target(key_job)

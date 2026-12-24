@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+import deploy_cache as storage
 import deploy_config as cfg
 import deploy_core as core
 import deploy_keys as ssh_keys
@@ -26,22 +27,39 @@ def receiver_header(receiver):
     return json.dumps(receiver) + "\n"
 
 
-def receiver_command(mode, *args):
+def receiver_command(mode, header_size, *args):
     # Dropbear rejects SSH commands over 9000 bytes and the receiver is
-    # ~15 KiB, so it must not ride in the command string. A short Python
-    # bootstrap reads it from stdin one byte at a time -- a buffered read
-    # would swallow the first bytes of a following binary payload -- and
-    # execs it with $0 set to the mode, as before.
+    # ~15 KiB, so it must not ride in the command string. Read the exact
+    # JSON header byte length in chunks -- avoiding buffered reads that
+    # could swallow a following binary payload -- and exec bash with $0
+    # set to the mode, as before.
     bootstrap = "\n".join([
         "import json, os, subprocess, sys",
-        "data = b''",
-        "while (byte := os.read(0, 1)) not in (b'', b'\\n'):",
-        "    data += byte",
-        "sys.exit(subprocess.call(['bash', '-c', json.loads(data.decode()),"
-        " sys.argv[1], *sys.argv[2:]]))",
+        "n, buf = int(sys.argv[1]), bytearray()",
+        "while len(buf) < n:",
+        "    chunk = os.read(0, min(65536, n - len(buf)))",
+        "    if not chunk:",
+        "        raise SystemExit('truncated receiver header')",
+        "    buf.extend(chunk)",
+        "sys.exit(subprocess.call(['bash', '-c', json.loads(buf.decode()),"
+        " sys.argv[2], *sys.argv[3:]]))",
     ])
     return shlex.join(("sudo", "-n", "unshare", "--mount", "--propagation", "private",
-                       "/usr/bin/python", "-I", "-c", bootstrap, f"{mode}-recovery-bc250", *args))
+                       "/usr/bin/python", "-I", "-c", bootstrap,
+                       str(header_size), f"{mode}-recovery-bc250", *args))
+
+
+def recovery_release(revision):
+    cached = storage.load_recovery_release(revision)
+    if cached is not None:
+        return cached
+    with repo.flake_ref(revision) as flake:
+        release = core.output("nix", "eval", "--no-update-lock-file", "--raw",
+                              f"{flake}#nixosConfigurations.bc250-recovery.config.system.nixos.release")
+    if not re.fullmatch(r"\d{2}\.\d{2}", release):
+        raise core.DeployError(f"Unexpected NixOS release: {release!r}")
+    storage.save_recovery_release(revision, release)
+    return release
 
 
 def build_iso(workdir, revision):
@@ -79,12 +97,14 @@ def build_iso(workdir, revision):
 def deploy_recovery(revision):
     repo.check_revision(revision)
     receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
+    header = receiver_header(receiver)
+    header_bytes = header.encode()
     pin = core.output("nix", "eval", "--raw", "--file", str(core.ROOT / "constants.nix"),
                       "bc250.recovery-ssh", "--apply", 'r: r.host-public-key or ""')
-    prepare = receiver_command("prepare", core.sha256(pin.encode()))
+    prepare = receiver_command("prepare", len(header_bytes), core.sha256(pin.encode()))
     # Stream diagnostics so a new public key is visible even on failure.
     try:
-        core.run(*core.STRICT_SSH, "--", cfg.BC250, prepare, input=receiver_header(receiver))
+        core.run(*core.STRICT_SSH, "--", cfg.BC250, prepare, input=header)
     except subprocess.CalledProcessError as error:
         if core.target_unavailable(error):
             raise
@@ -98,19 +118,20 @@ def deploy_recovery(revision):
             stream.seek(0)
             # Prefix the receiver header, then stream the ISO behind it.
             with tempfile.TemporaryFile() as upload:
-                upload.write(receiver_header(receiver).encode())
+                upload.write(header_bytes)
                 shutil.copyfileobj(stream, upload)
                 upload.seek(0)
-                command = receiver_command("deploy", digest, str(size))
+                command = receiver_command("deploy", len(header_bytes), digest, str(size))
                 core.run(*core.STRICT_SSH, "--", cfg.BC250, command, stdin=upload)
         return f"{cfg.BC250}:{cfg.RECOVERY_PARTITION} (SHA-256 {digest})"
 
 
 def live_recovery(job):
     receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
-    command = receiver_command("status")
+    header = receiver_header(receiver)
+    command = receiver_command("status", len(header.encode()))
     result = core.probe(*core.PROBE_SSH, "--", cfg.BC250, command,
-                        input=receiver_header(receiver), timeout=60)
+                        input=header, timeout=60)
     version, boot, before = result.stdout.split("\n", 2)
     release = re.match(r"\d{2}\.\d{2}(?=\.|$)", version)
     if not release or boot not in ("match", "mismatch"):

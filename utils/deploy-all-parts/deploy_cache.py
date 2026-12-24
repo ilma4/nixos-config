@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 
 import deploy_config as cfg
@@ -132,3 +133,45 @@ def recent_tailscale_check(check, entry):
     if timedelta(0) <= age < cfg.TAILSCALE_STATUS_TTL:
         return dict(check, last=entry.get("deployed_at", "never recorded"), cached=True)
     return None
+
+
+def recovery_release_cache_file(path=None):
+    return (cache_file() if path is None else path).parent / "recovery-releases.json"
+
+
+def load_recovery_release(revision, path=None):
+    if not cfg.REV_RE.fullmatch(revision):
+        return None
+    target = recovery_release_cache_file(path)
+    try:
+        data = json.loads(target.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    release = data.get(revision)
+    return release if isinstance(release, str) and re.fullmatch(r"\d{2}\.\d{2}", release) else None
+
+
+def save_recovery_release(revision, release, path=None):
+    if not cfg.REV_RE.fullmatch(revision) or not re.fullmatch(r"\d{2}\.\d{2}", release):
+        return
+    target = recovery_release_cache_file(path)
+    try:
+        target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        with (target.parent / "cache.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                data = json.loads(target.read_text())
+            except (OSError, ValueError):
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            data.pop(revision, None)
+            data[revision] = release
+            while len(data) > 32:
+                data.pop(next(iter(data)))
+            write_cache(target, data)
+    except OSError:
+        # Optional optimization cache must not fail read-only status checks.
+        return

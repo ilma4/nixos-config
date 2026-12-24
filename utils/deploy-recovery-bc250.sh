@@ -18,15 +18,46 @@ identity_size=67108864
 
 fail() { echo "$*" >&2; exit 1; }
 
+read_lsblk() {
+    local dev=$1 cols=$2 line key val
+    LSBLK_PARTUUID='' LSBLK_PARTLABEL='' LSBLK_MOUNTPOINTS='' LSBLK_RO=''
+    line=$(lsblk -dnP -o "$cols" "$dev") || return
+    [[ -n $line ]] || fail "Empty lsblk output for $dev."
+    while [[ $line =~ ^([A-Z]+)=\"(([^\"\\]|\\.)*)\"[[:space:]]*(.*)$ ]]; do
+        key=${BASH_REMATCH[1]}
+        val=${BASH_REMATCH[2]}
+        line=${BASH_REMATCH[4]}
+        case $key in
+            PARTUUID) LSBLK_PARTUUID=$val ;;
+            PARTLABEL) LSBLK_PARTLABEL=$val ;;
+            MOUNTPOINTS) LSBLK_MOUNTPOINTS=$val ;;
+            RO) LSBLK_RO=$val ;;
+        esac
+    done
+    [[ -z $line ]] || fail "Unexpected lsblk output for $dev."
+}
+
+read_blkid() {
+    local dev=$1 output line status=0
+    BLKID_TYPE='' BLKID_LABEL=''
+    output=$(blkid -p -o export "$dev") || status=$?
+    ((status == 0)) || return "$status"
+    while IFS= read -r line; do
+        case $line in
+            TYPE=*) BLKID_TYPE=${line#TYPE=} ;;
+            LABEL=*) BLKID_LABEL=${line#LABEL=} ;;
+        esac
+    done <<<"$output"
+}
+
 check_identity_partition() {
-    local mounts
-    [[ -b $identity_device &&
-       $(lsblk -dnro PARTUUID "$identity_device") == "$identity_uuid" &&
-       $(lsblk -dno PARTLABEL "$identity_device") == "$identity_partlabel" &&
-       $(blockdev --getsize64 "$identity_device") == "$identity_size" ]] ||
+    [[ -b $identity_device ]] &&
+        read_lsblk "$identity_device" PARTUUID,PARTLABEL,MOUNTPOINTS &&
+        [[ $LSBLK_PARTUUID == "$identity_uuid" &&
+           $LSBLK_PARTLABEL == "$identity_partlabel" &&
+           $(blockdev --getsize64 "$identity_device") == "$identity_size" ]] ||
         fail "The expected 64 MiB BC250 recovery SSH partition is not at $identity_device."
-    mounts=$(lsblk -dnro MOUNTPOINTS "$identity_device") || fail "Could not check $identity_device mount state."
-    [[ -z $mounts ]] || fail "$identity_device is mounted. Unmount it before proceeding."
+    [[ -z $LSBLK_MOUNTPOINTS ]] || fail "$identity_device is mounted. Unmount it before proceeding."
     ! compgen -G "/sys/class/block/${identity_device##*/}/holders/*" >/dev/null ||
         fail "$identity_device is in use."
 }
@@ -63,10 +94,8 @@ create_identity_partition() {
 }
 
 identity_filesystem() {
-    local type label
-    type=$(blkid -p -s TYPE -o value "$identity_device") || return
-    label=$(blkid -p -s LABEL -o value "$identity_device") || return 1
-    [[ $type == ext4 && $label == "$identity_label" ]]
+    read_blkid "$identity_device" || return
+    [[ $BLKID_TYPE == ext4 && $BLKID_LABEL == "$identity_label" ]]
 }
 
 ensure_identity_partition() {
@@ -184,9 +213,8 @@ matches_recovery_identity() {
     fi
 }
 
-extract_boot() {
-    local iso=$1 dest=$2 id=$3 grub kernel placeholder options initrd extra
-    grub=$(bsdtar -xOf "$iso" EFI/BOOT/grub.cfg)
+parse_boot_entry() {
+    local grub=$1 id=$2 kernel placeholder options initrd extra
     # Use the normal ISO entry, not its copy-to-RAM or nomodeset variants.
     read -r _ kernel placeholder options <<<"$(awk '$1 == "linux" {print; exit}' <<<"$grub")"
     read -r _ initrd extra <<<"$(awk '$1 == "initrd" {print; exit}' <<<"$grub")"
@@ -198,25 +226,34 @@ extract_boot() {
        $options =~ ^init=/nix/store/[a-zA-Z0-9._+-]+/init[[:space:]] &&
        $options =~ [[:space:]]root=fstab([[:space:]]|$) ]] ||
         fail "Unexpected recovery ISO boot entry; refusing to write the partition."
-    bsdtar -xOf "$iso" "$kernel" > "$dest/vmlinuz"
-    bsdtar -xOf "$iso" "$initrd" > "$dest/initrd"
+    BOOT_KERNEL=$kernel
+    BOOT_INITRD=$initrd
+    BOOT_ENTRY=$(printf 'title NixOS emergency recovery\nlinux /nixos-recovery/%s/vmlinuz\ninitrd /nixos-recovery/%s/initrd\noptions %s\n' \
+        "$id" "$id" "$options")
+}
+
+extract_boot() {
+    local iso=$1 dest=$2 id=$3 grub
+    grub=$(bsdtar -xOf "$iso" EFI/BOOT/grub.cfg)
+    parse_boot_entry "$grub" "$id"
+    bsdtar -xOf "$iso" "$BOOT_KERNEL" > "$dest/vmlinuz"
+    bsdtar -xOf "$iso" "$BOOT_INITRD" > "$dest/initrd"
     [[ -s $dest/vmlinuz && -s $dest/initrd ]] || fail "Missing kernel or initrd in the ISO."
-    printf 'title NixOS emergency recovery\nlinux /nixos-recovery/%s/vmlinuz\ninitrd /nixos-recovery/%s/initrd\noptions %s\n' \
-        "$id" "$id" "$options"
+    printf '%s\n' "$BOOT_ENTRY"
 }
 
 check_partition() {
-    local mounts
-    [[ -b $device && $(lsblk -dnro PARTUUID "$device") == "$partuuid" &&
-       $(lsblk -dno PARTLABEL "$device") == 'NixOS recovery' &&
-       $(blockdev --getsize64 "$device") == 4294967296 ]] ||
+    [[ -b $device ]] &&
+        read_lsblk "$device" PARTUUID,PARTLABEL,MOUNTPOINTS,RO &&
+        [[ $LSBLK_PARTUUID == "$partuuid" &&
+           $LSBLK_PARTLABEL == 'NixOS recovery' &&
+           $(blockdev --getsize64 "$device") == 4294967296 ]] ||
         fail "The expected 4 GiB NixOS recovery partition is not at $device."
-    mounts=$(lsblk -dnro MOUNTPOINTS "$device")
-    [[ $(lsblk -dnro RO "$device") == 0 && -z $mounts ]] &&
+    [[ $LSBLK_RO == 0 && -z $LSBLK_MOUNTPOINTS ]] &&
         ! compgen -G "/sys/class/block/${device##*/}/holders/*" >/dev/null ||
         fail "The recovery partition is mounted, in use, or read-only."
-    [[ $(blkid -p -s LABEL -o value "$device") == "$label" &&
-       $(blkid -p -s TYPE -o value "$device") == iso9660 ]] ||
+    read_blkid "$device" &&
+        [[ $BLKID_LABEL == "$label" && $BLKID_TYPE == iso9660 ]] ||
         fail "$device does not contain the expected NixOS recovery filesystem."
 }
 
@@ -236,7 +273,7 @@ check_devices() {
 
 # Status mounts the ISO, its store, and the host key filesystem read-only.
 read_status() {
-    local config="$esp/loader/entries/$entry" boot=mismatch kernel initrd options system etc keys
+    local config="$esp/loader/entries/$entry" boot=mismatch kernel initrd options system etc keys iso_kernel iso_initrd
     exec 9>>"$lock"
     flock -sn 9 || fail "A recovery deployment is running."
     check_partition
@@ -245,14 +282,22 @@ read_status() {
     cleanup_status() {
         umount "$scratch/store" 2>/dev/null || :
         umount "$scratch/iso" 2>/dev/null || :
-        rm -f -- "$scratch"/{entry,vmlinuz,initrd}
+        rm -f -- "$scratch/entry"
         rmdir "$scratch"/{store,iso} "$scratch" 2>/dev/null || :
     }
     trap cleanup_status EXIT
     mkdir "$scratch/iso" "$scratch/store"
     mount -t iso9660 -o ro,nosuid,nodev,noexec "$device" "$scratch/iso"
     mount -t squashfs -o loop,ro,nosuid,nodev,noexec "$scratch/iso/nix-store.squashfs" "$scratch/store"
-    extract_boot "$device" "$scratch" check > "$scratch/entry"
+    [[ -f $scratch/iso/EFI/BOOT/grub.cfg && ! -L $scratch/iso/EFI/BOOT/grub.cfg ]] ||
+        fail "Missing GRUB configuration in the recovery ISO."
+    parse_boot_entry "$(<"$scratch/iso/EFI/BOOT/grub.cfg")" check
+    iso_kernel="$scratch/iso/$BOOT_KERNEL"
+    iso_initrd="$scratch/iso/$BOOT_INITRD"
+    [[ -f $iso_kernel && ! -L $iso_kernel && -s $iso_kernel &&
+       -f $iso_initrd && ! -L $iso_initrd && -s $iso_initrd ]] ||
+        fail "Missing kernel or initrd in the recovery ISO."
+    printf '%s\n' "$BOOT_ENTRY" > "$scratch/entry"
 
     options=$(sed -n 's/^options //p' "$scratch/entry")
     system=${options#init=/nix/store/}
@@ -269,8 +314,8 @@ read_status() {
               $initrd =~ ^/nixos-recovery/([a-zA-Z0-9_+-][a-zA-Z0-9._+-]*/)?initrd$ ]] &&
             matches_recovery_identity "$scratch/entry" &&
             diff -Z <(grep '^options ' "$scratch/entry") <(grep '^options ' "$config") >/dev/null &&
-            cmp -s "$scratch/vmlinuz" "$esp$kernel" &&
-            cmp -s "$scratch/initrd" "$esp$initrd"; then
+            cmp -s "$iso_kernel" "$esp$kernel" &&
+            cmp -s "$iso_initrd" "$esp$initrd"; then
             boot=match
         fi
     fi
@@ -299,8 +344,8 @@ main() {
     head -c "$((size + 1))" > "$iso_dir/recovery.iso"
     [[ $(stat -c %s "$iso_dir/recovery.iso") == "$size" ]] || fail "Incomplete or oversized ISO upload."
     printf '%s  %s\n' "$digest" "$iso_dir/recovery.iso" | sha256sum --check
-    [[ $(blkid -p -s LABEL -o value "$iso_dir/recovery.iso") == "$label" &&
-       $(blkid -p -s TYPE -o value "$iso_dir/recovery.iso") == iso9660 ]] ||
+    read_blkid "$iso_dir/recovery.iso" &&
+        [[ $BLKID_LABEL == "$label" && $BLKID_TYPE == iso9660 ]] ||
         fail "Not a NixOS troubleshooting ISO."
 
     mkdir -p -- "$esp/nixos-recovery"

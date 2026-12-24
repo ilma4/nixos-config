@@ -1643,6 +1643,7 @@ else:
         image.write_bytes(data)
 
         receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
+        header_size = len(recovery.receiver_header(receiver).encode())
 
         def ssh(*args, input=None, stdin=None):
             self.assertEqual(args[-2], cfg.BC250)
@@ -1650,6 +1651,7 @@ else:
             self.assertEqual(tokens[:6],
                              ["sudo", "-n", "unshare", "--mount", "--propagation", "private"])
             self.assertEqual(tokens[6:9], ["/usr/bin/python", "-I", "-c"])
+            self.assertEqual(tokens[10], str(header_size))
             # The receiver rides as the first stdin line, never in the
             # command string (Dropbear rejects commands over 9000 bytes).
             self.assertLess(len(args[-1]), 9000)
@@ -1677,15 +1679,34 @@ else:
         self.assertIn("/dev/nvme0n1p3", result)
 
     def test_recovery_command_is_under_dropbear_limit_and_preserves_binary_payload(self):
-        tokens = shlex.split(recovery.receiver_command("status"))
-        self.assertLess(len(recovery.receiver_command("status")), 9000)
-        self.assertEqual(tokens[6:9], ["/usr/bin/python", "-I", "-c"])
         payload = b"\x00\xffpayload\nsecond\x00"
-        stdin = (json.dumps('cat; printf "\\n$0 %s" "$1"') + "\n").encode() + payload
-        result = subprocess.run((sys.executable, "-I", "-c", tokens[9], "mode-test", "arg1"),
-                                input=stdin, capture_output=True)
+        header = (json.dumps('cat; printf "\\n$0 %s" "$1"') + "\n").encode()
+        command = recovery.receiver_command("status", len(header))
+        tokens = shlex.split(command)
+        self.assertLess(len(command), 9000)
+        self.assertEqual(tokens[6:9], ["/usr/bin/python", "-I", "-c"])
+        result = subprocess.run((sys.executable, "-I", "-c", tokens[9], tokens[10], "mode-test", "arg1"),
+                                input=header + payload, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, payload + b"\nmode-test arg1")
+        # Truncated header must fail rather than execute partial script data.
+        short = subprocess.run((sys.executable, "-I", "-c", tokens[9], tokens[10], "mode-test"),
+                               input=header[:-1], capture_output=True)
+        self.assertNotEqual(short.returncode, 0)
+
+    def test_recovery_release_is_cached_by_revision(self):
+        flake = f"git+{self.home.as_uri()}?ref=HEAD"
+        with (
+            patch.object(storage, "cache_file", return_value=self.cache_file),
+            patch.object(repo, "flake_ref", return_value=nullcontext(flake)) as flake_ref,
+            patch.object(core, "output", return_value="26.11") as output,
+        ):
+            self.assertEqual(recovery.recovery_release(REVISION), "26.11")
+            self.assertEqual(recovery.recovery_release(REVISION), "26.11")
+        flake_ref.assert_called_once_with(REVISION)
+        output.assert_called_once()
+        cached = json.loads(storage.recovery_release_cache_file(self.cache_file).read_text())
+        self.assertEqual(cached, {REVISION: "26.11"})
 
     def test_recovery_does_not_build_or_upload_when_host_key_preflight_fails(self):
         error = subprocess.CalledProcessError(1, ["ssh"])
@@ -1836,14 +1857,12 @@ source "$1"
 identity_device=$2
 check_identity_partition() { :; }
 blkid() {
-    case "${3:-}:$PROBE" in
-        TYPE:existing) echo ext4 ;;
-        LABEL:existing) echo bc250-recovery ;;
-        TYPE:foreign) echo btrfs ;;
-        LABEL:foreign) echo data ;;
-        TYPE:ambiguous) return 8 ;;
-        TYPE:signature) return 2 ;;
-        :signature) return 0 ;;
+    case "${2:-}:$PROBE" in
+        -o:existing) printf 'DEVNAME=%s\nTYPE=ext4\nLABEL=bc250-recovery\n' "$4" ;;
+        -o:foreign) printf 'DEVNAME=%s\nTYPE=btrfs\nLABEL=data\n' "$4" ;;
+        -o:ambiguous) return 8 ;;
+        -o:signature) return 2 ;;
+        "$identity_device":signature) return 0 ;;
         *) return 2 ;;
     esac
 }
@@ -1895,6 +1914,136 @@ extract_boot fake.iso "$2" test-digest
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(result.stdout, "")
+
+    def test_recovery_status_reads_mounted_iso_without_bsdtar(self):
+        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        work = self.home / "status"
+        scratch = work / "scratch"
+        iso = scratch / "iso"
+        store = scratch / "store"
+        esp = work / "esp"
+        for directory in (
+            iso / "EFI/BOOT",
+            iso / "boot/nix/store/test-linux",
+            iso / "boot/nix/store/test-initrd",
+            store / "test-system",
+            store / "test-etc/etc/ssh/authorized_keys.d",
+            esp / "loader/entries",
+            esp / "nixos-recovery/digest",
+        ):
+            directory.mkdir(parents=True)
+        (iso / "version.txt").write_text("26.11.test\n")
+        (iso / "EFI/BOOT/grub.cfg").write_text(
+            "  linux /boot//nix/store/test-linux/bzImage ${isoboot} init=/nix/store/test-system/init root=fstab\n"
+            "  initrd /boot//nix/store/test-initrd/initrd\n"
+        )
+        (iso / "boot/nix/store/test-linux/bzImage").write_bytes(b"kernel")
+        (iso / "boot/nix/store/test-initrd/initrd").write_bytes(b"initrd")
+        (store / "test-keys").write_text("ssh-ed25519 AAAA test\n")
+        (store / "test-system/etc").symlink_to("/nix/store/test-etc/etc")
+        (store / "test-etc/etc/ssh/authorized_keys.d/ilma4").symlink_to("/nix/store/test-keys")
+        (esp / "loader/entries/nixos-troubleshooting.conf").write_text(
+            "title NixOS emergency recovery\n"
+            "linux /nixos-recovery/digest/vmlinuz\n"
+            "initrd /nixos-recovery/digest/initrd\n"
+            "options init=/nix/store/test-system/init root=fstab\n"
+        )
+        (esp / "nixos-recovery/digest/vmlinuz").write_bytes(b"kernel")
+        (esp / "nixos-recovery/digest/initrd").write_bytes(b"initrd")
+        script = r"""
+set -euo pipefail
+source "$1"
+work=$2
+esp="$work/esp"
+lock="$work/lock"
+bsdtar() { echo "bsdtar should not be called" >&2; return 99; }
+flock() { :; }
+check_partition() { :; }
+check_esp() { :; }
+matches_recovery_identity() { :; }
+mktemp() { printf '%s\n' "$work/scratch"; }
+mkdir() { :; }
+mount() { :; }
+umount() { :; }
+rmdir() { :; }
+read_status
+"""
+        for initrd_bytes, expected in ((b"initrd", "match"), (b"stale", "mismatch")):
+            with self.subTest(expected=expected):
+                (esp / "nixos-recovery/digest/initrd").write_bytes(initrd_bytes)
+                result = subprocess.run(
+                    ("bash", "-c", script, "--", str(receiver), str(work)),
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    result.stdout,
+                    f"26.11.test\n{expected}\nssh-ed25519 AAAA test\n",
+                )
+                self.assertEqual(sorted(p.name for p in scratch.iterdir()), ["iso", "store"])
+
+    def test_recovery_device_probes_are_consolidated(self):
+        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        script = r"""
+set -euo pipefail
+source "$1"
+log=$2
+device=$3
+identity_device=$4
+# Override -b check using a helper wrapper function via command substitution tests.
+blockdev() {
+    if [[ $2 == "$device" ]]; then echo 4294967296; else echo "$identity_size"; fi
+}
+lsblk() {
+    printf 'lsblk %s\n' "$*" >> "$log"
+    case $4 in
+        "$device")
+            printf 'PARTUUID="%s" PARTLABEL="NixOS recovery" MOUNTPOINTS="" RO="0"\n' "$partuuid" ;;
+        "$identity_device")
+            printf 'PARTUUID="%s" PARTLABEL="%s" MOUNTPOINTS=""\n' "$identity_uuid" "$identity_partlabel" ;;
+    esac
+}
+blkid() {
+    printf 'blkid %s\n' "$*" >> "$log"
+    case $4 in
+        "$device")
+            printf 'DEVNAME=%s\nLABEL=%s\nTYPE=iso9660\n' "$device" "$label" ;;
+        "$identity_device")
+            printf 'DEVNAME=%s\nTYPE=ext4\nLABEL=%s\n' "$identity_device" "$identity_label" ;;
+    esac
+}
+read_lsblk "$device" PARTUUID,PARTLABEL,MOUNTPOINTS,RO
+[[ $LSBLK_PARTUUID == "$partuuid" && $LSBLK_PARTLABEL == 'NixOS recovery' &&
+   -z $LSBLK_MOUNTPOINTS && $LSBLK_RO == 0 ]]
+read_blkid "$device"
+[[ $BLKID_LABEL == "$label" && $BLKID_TYPE == iso9660 ]]
+read_lsblk "$identity_device" PARTUUID,PARTLABEL,MOUNTPOINTS
+[[ $LSBLK_PARTUUID == "$identity_uuid" && $LSBLK_PARTLABEL == "$identity_partlabel" &&
+   -z $LSBLK_MOUNTPOINTS ]]
+identity_filesystem
+"""
+        log = self.home / "calls.log"
+        result = subprocess.run(
+            ("bash", "-c", script, "--", str(receiver), str(log), "/dev/fake3", "/dev/fake4"),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            log.read_text().splitlines(),
+            [
+                "lsblk -dnP -o PARTUUID,PARTLABEL,MOUNTPOINTS,RO /dev/fake3",
+                "blkid -p -o export /dev/fake3",
+                "lsblk -dnP -o PARTUUID,PARTLABEL,MOUNTPOINTS /dev/fake4",
+                "blkid -p -o export /dev/fake4",
+            ],
+        )
+        # Unexpected trailing garbage in lsblk output must be rejected.
+        bad = subprocess.run(
+            ("bash", "-c", 'source "$1"; lsblk() { echo "PARTUUID=\\"ok\\" garbage"; }; read_lsblk /dev/x PARTUUID',
+             "--", str(receiver)),
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(bad.returncode, 0)
 
 
 class BC250ReceiverTest(unittest.TestCase):
