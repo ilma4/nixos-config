@@ -73,7 +73,10 @@
     ${lib.getExe pkgs.zsh} -fc "zcompile -R -- '$out/autoenv.zsh.zwc' '$out/autoenv.zsh'"
   '';
 in {
-  imports = [./coding-agents.nix];
+  imports = [
+    ./antigravity-cli.nix
+    ./coding-agents.nix
+  ];
 
   options.i4.dev = {
     enable = lib.mkEnableOption "development tools";
