@@ -125,6 +125,7 @@
       inputs.rust-overlay.overlays.default
       (import ./overlays/dekit-overlay.nix)
       (_: prev: {gh-temp = prev.callPackage ./packages/gh-temp {};})
+      (_: prev: {pending-kernel = prev.callPackage ./packages/pending-kernel {};})
       (import ./overlays/monitor-input-overlay.nix)
       (import ./overlays/paperless-mcp-overlay.nix)
       (import ./overlays/prometheus-smartctl-exporter-overlay.nix)

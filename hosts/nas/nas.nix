@@ -39,6 +39,7 @@ in {
     ./samba.nix
 
     ./hdd-idle-guard.nix
+    ./pending-kernel.nix
     # ./hoopsnake.nix
     # ./agent-dev-box.nix # issues with nixpkgs not having overlays in container unlike on host
 

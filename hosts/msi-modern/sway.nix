@@ -222,6 +222,16 @@
     return-type = "json";
   };
 
+  # Hidden while the running kernel is the one that would boot next; shown
+  # (and click-to-reboot) after a rebuild installed a different kernel.
+  waybarPendingKernel = {
+    exec = "${lib.getExe pkgs.pending-kernel} --waybar";
+    on-click = "${confirmKernelReboot}";
+    interval = 60;
+    hide-empty-text = true;
+    return-type = "json";
+  };
+
   reloadWaybar = pkgs.writeShellScriptBin "reload-waybar" ''
     set -euo pipefail
     exec ${lib.getExe' pkgs.procps "pkill"} --signal USR2 --euid "$EUID" --exact '(waybar|\.waybar-wrapped)'
@@ -306,6 +316,17 @@
 
     if ! error="$(${lib.getExe rebootToWindows} 2>&1)"; then
       ${lib.getExe' pkgs.libnotify "notify-send"} --urgency=critical 'Could not reboot to Windows' "$error"
+      exit 1
+    fi
+  '';
+  confirmKernelReboot = pkgs.writeShellScript "confirm-kernel-reboot" ''
+    set -euo pipefail
+    choice="$(printf '%s\n' 'Cancel' 'Reboot now' |
+      ${tofi} ${tofi-flags} --prompt-text='Reboot to finish kernel update? ')" || exit 0
+    [[ "$choice" == 'Reboot now' ]] || exit 0
+
+    if ! error="$(${lib.getExe' pkgs.systemd "systemctl"} reboot 2>&1)"; then
+      ${lib.getExe' pkgs.libnotify "notify-send"} --urgency=critical 'Could not reboot' "$error"
       exit 1
     fi
   '';
@@ -402,6 +423,7 @@ in {
     screenshot
     reloadWaybar
     rebootToWindows
+    pkgs.pending-kernel
     connectHeadphones
     disconnectHeadphones
     (pkgs.makeDesktopItem {
@@ -466,6 +488,7 @@ in {
             "custom/power"' '"bluetooth",
             "custom/night-light",
             "custom/hdr",
+            "custom/pending-kernel",
             "tray"' \
       --replace-fail '"clock",' '"custom/date",
             "clock#time",' \
@@ -480,6 +503,7 @@ in {
       "custom/date": ${builtins.toJSON waybarDate},
       "custom/hdr": ${builtins.toJSON waybarHdr},
       "custom/night-light": ${builtins.toJSON waybarNightLight},
+      "custom/pending-kernel": ${builtins.toJSON waybarPendingKernel},
       "custom/system-stats": ${builtins.toJSON waybarStats},
       "image#sleep-mode": ${builtins.toJSON sleepControl},''}
 
@@ -513,6 +537,12 @@ in {
     #custom-system-stats.ram { background-color: #9b59b6; }
 
     #bluetooth, #custom-night-light, #custom-hdr { padding: 0 8px; }
+
+    #custom-pending-kernel {
+      padding: 0 10px;
+      color: #ffffff;
+      background-color: #e67e22;
+    }
 
     #image.sleep-mode {
       padding: 0 10px;
