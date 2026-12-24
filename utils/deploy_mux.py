@@ -120,8 +120,12 @@ def controlling_terminal():
 
 
 class Pane:
-    def __init__(self, command):
+    def __init__(self, command, *, expects_input=True):
         self.command = command
+        # Jobs that can never prompt (e.g. passwordless local deploys) must
+        # not be flagged as needing input from prompt-like output or a
+        # transient echo-off; see dashboard().
+        self.expects_input = expects_input
         self.state = "queued"
         self.proc = self.fd = None
         self.lines = deque(maxlen=2000)
@@ -136,7 +140,7 @@ class Pane:
     def label(self, now):
         state = self.state
         if state == "running":
-            state = self.browser_auth or ("input" if self.attention else state)
+            state = self.browser_auth or ("input" if self.attention and self.expects_input else state)
         label = STATE_STYLE[state][0]
         if self.started is not None:
             minutes, seconds = divmod(int((self.ended or now) - self.started), 60)
@@ -204,7 +208,7 @@ class Pane:
             else:
                 if any(row.strip() for row in rows[:-1]):
                     self.clear_browser_prompt()
-                if PROMPT.search(recent):
+                if self.expects_input and PROMPT.search(recent):
                     self.attention = True
         return data
 
@@ -497,7 +501,11 @@ def draw(screen, names, panes, deps, history, selected, exit_in, offset, styles,
 
 
 def dashboard(screen, commands, deps, history, groups):
-    panes = {name: Pane(command) for name, command in commands.items()}
+    # `local:` jobs (host deploys and their audits) are passwordless:
+    # `sudo -n update-to-latest.sh` and BatchMode probes never prompt, so
+    # never show the input icon for them.
+    panes = {name: Pane(command, expects_input=not name.startswith("local:"))
+             for name, command in commands.items()}
     names = ["Overview", *(name for _, members in target_groups(panes, groups) for name, _ in members)]
     selected = offset = 0
     deadline = None
@@ -544,7 +552,7 @@ def dashboard(screen, commands, deps, history, groups):
                         # write to /dev/tty instead of the usual output streams).
                         with suppress(termios.error):
                             echo = bool(termios.tcgetattr(pane.fd)[3] & termios.ECHO)
-                            if pane.echo and not echo:
+                            if pane.echo and not echo and pane.expects_input:
                                 pane.attention = True
                             pane.echo = echo
                 for key, _ in selector.select(0 if screen else 0.05):
@@ -583,7 +591,8 @@ def dashboard(screen, commands, deps, history, groups):
                     continue
                 pane = panes.get(names[selected])
                 # Don't steal letters from passwords or other detected text prompts.
-                typing = pane and pane.fd is not None and (not pane.echo or (pane.attention and not pane.browser_auth))
+                typing = (pane and pane.fd is not None and pane.expects_input
+                          and (not pane.echo or (pane.attention and not pane.browser_auth)))
                 if key == curses.KEY_MOUSE:
                     if target := clicked_target(targets):
                         if target.tab is None and pane:

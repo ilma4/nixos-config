@@ -194,6 +194,32 @@ else: sys.exit(1)
         os.write(master, b"\r")
         wait_for(b'{"login": "completed"}')
 
+    def test_no_input_pane_never_shows_input_from_prompt_like_output(self):
+        pane = deploy_mux.Pane([], expects_input=False)
+        pane.state = "running"
+        with patch.object(deploy_mux.os, "read", side_effect=[
+            b"Password: ", b"Continue? \r\n",
+        ]):
+            pane.drain()
+            pane.drain()
+        self.assertFalse(pane.attention)
+        self.assertEqual(pane.label(0)[0], "running")
+        # The same output still flags a pane that may prompt.
+        promptable = deploy_mux.Pane([])
+        promptable.state = "running"
+        with patch.object(deploy_mux.os, "read", return_value=b"Password: "):
+            promptable.drain()
+        self.assertTrue(promptable.attention)
+        self.assertEqual(promptable.label(0)[0], "input")
+
+    def test_local_dashboard_never_shows_input_icon(self):
+        worker = "print('Password: ', flush=True)\nimport time; time.sleep(1)"
+        _, transcript, wait_for = self.start_dashboard(
+            "local:msi-modern", [sys.executable, "-c", worker])
+        wait_for(b"Running")
+        self.assertNotIn(b"INPUT?", bytes(transcript))
+        wait_for(b'{"local:msi-modern": "completed"}', timeout=10)
+
     def test_tailscale_login_has_a_browser_hint_instead_of_a_text_prompt(self):
         pane = deploy_mux.Pane([])
         pane.state = "running"
