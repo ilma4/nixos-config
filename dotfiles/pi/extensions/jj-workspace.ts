@@ -18,6 +18,15 @@
  *   `@` in the spawned workspace so a second /apply does not re-duplicate the
  *   same changes. The spawned workspace and session are left in place.
  *
+ * The child pi must not start while this pi is still shutting down: both
+ * processes share one TTY, and shutdown drains input for up to a second
+ * then restores the terminal (cooked mode, alt-screen off, Kitty/mouse
+ * modes off) - starting the child first lets that restore clobber the
+ * child's just-initialized terminal state, so the first keystrokes are
+ * lost or kill it. So /workspace spawns a detached launcher that waits
+ * for this process to exit and only then `exec`s the child pi, leaving
+ * the child the sole owner of the terminal.
+ *
  * The "spawned by /workspace" state is a `jj-workspace` custom session entry
  * appended before the fork, so it survives in the forked session and is found
  * again on session_start by scanning the active branch. It is only honoured
@@ -420,18 +429,31 @@ export default function jjWorkspaceExtension(pi: ExtensionAPI) {
 
 			// --approve carries session-only/CLI trust into the child; a saved
 			// trust carried above covers future sessions in this workspace.
-			const child = spawn(
-				resolvePiBinary(),
-				["--fork", sessionFile, ...(ctx.isProjectTrusted() ? ["--approve"] : [])],
+			// Hand off through a detached launcher instead of spawning pi
+			// directly: the launcher waits until this process exits (the
+			// shutdown below restores the terminal, which must finish before
+			// the child initializes its own TUI on the same TTY), then execs
+			// pi in the new workspace. The 10s bound only fires if shutdown
+			// somehow never completes, so the child still starts.
+			const launcher = spawn(
+				"sh",
+				[
+					"-c",
+					`parent=$PPID; i=0; while kill -0 "$parent" 2>/dev/null && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; cd "$3" || exit 1; if [ "$4" = "1" ]; then exec "$1" --fork "$2" --approve; else exec "$1" --fork "$2"; fi`,
+					"sh",
+					resolvePiBinary(),
+					sessionFile,
+					destination,
+					ctx.isProjectTrusted() ? "1" : "0",
+				],
 				{
-					cwd: destination,
 					detached: true,
 					stdio: "inherit",
 					env: process.env,
 				},
 			);
-			child.on("error", () => {});
-			child.unref();
+			launcher.on("error", () => {});
+			launcher.unref();
 
 			ctx.ui.notify(`jj-workspace: moving session to ${destination}`, "info");
 			ctx.shutdown();
