@@ -1388,20 +1388,10 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(inventory.live_audit("nas-zed", REVISION), ("reported", "zed is not enabled for ilma4"))
         probe.assert_not_called()
 
-    def test_android_pi_audit_never_starts_lima_vm(self):
-        args = ("android-vm", "ilma4", "/home/ilma4.guest", "pi", {})
-        with (
-            patch.object(platform, "system", return_value="Darwin"),
-            patch.object(shutil, "which", return_value="/somewhere/limactl"),
-            patch.object(core, "probe", side_effect=[SimpleNamespace(stdout="Stopped")]) as probe,
-        ):
-            with self.assertRaisesRegex(core.TargetUnavailable, "not running"):
-                inventory.audit_probe(*args)
-            self.assertEqual(probe.call_args.args[:2], ("limactl", "list"))
-            probe.assert_called_once()
-            probe.side_effect = [SimpleNamespace(stdout="Running"), SimpleNamespace(stdout="[]")]
-            self.assertEqual(inventory.audit_probe(*args), "[]")
-            self.assertEqual(probe.call_args.args[:3], ("limactl", "shell", "--start=false"))
+    def test_android_vm_is_not_an_audit_target(self):
+        self.assertNotIn("android-vm", cfg.AUDIT_CONFIGS["pi"])
+        self.assertNotIn("android-vm-pi", inventory.audit_targets(("pi",)))
+        self.assertFalse(inventory.is_audit("android-vm-pi"))
 
     def test_refresh_can_cache_a_target_without_a_deployment_record(self):
         job = targets.Job("hetzner-keys", {"keys": "desired"}, lambda: None)

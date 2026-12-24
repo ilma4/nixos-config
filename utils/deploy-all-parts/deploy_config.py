@@ -15,7 +15,7 @@ BC250_JOB = "bc250"
 NIX_HOSTS = (LOCAL, "nas", "quicksilver")
 HOSTS = (*NIX_HOSTS, BC250_JOB)
 AUDIT_HOSTS = ("msi-modern", "quicksilver", "nas")
-AUDIT_CONFIGS = {"zed": AUDIT_HOSTS, "pi": (*AUDIT_HOSTS, "android-vm")}
+AUDIT_CONFIGS = {"zed": AUDIT_HOSTS, "pi": AUDIT_HOSTS}
 AUDIT_APPS = tuple(AUDIT_CONFIGS)
 TARGET_GROUPS = {
     BC250_JOB: ("bc250", "config"),

@@ -175,11 +175,6 @@ lists unmanaged global extension files, directories and explicit paths from
 Pi settings. It does not scan project-local extensions, temporary caches,
 or run Pi, npm, or extension code.
 
-To check the Android VM, run from the guest itself or from the macOS account
-that can access the running `android` Lima instance. The audit uses
-`LIMA_HOME` if set, otherwise `/Volumes/Extra/android-lima`. It does not
-start the VM if it is stopped.
-
 The cache does not detect drift on its own. Use `status --refresh` to check
 the running Nix host revisions and BC250's managed files, read installed SSH
 keys (port 23 on Hetzner and both key types on GitHub), run a Terraform plan

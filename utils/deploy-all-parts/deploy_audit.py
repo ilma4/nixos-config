@@ -1,9 +1,7 @@
 import json
-import os
 from pathlib import Path
 import platform
 import shlex
-import shutil
 import sys
 
 from deploy_mux import clean_line
@@ -73,18 +71,6 @@ def audit_probe(host, user, home, app, settings):
     command = shlex.join(remote)
     if host == "quicksilver":
         return hosts.quicksilver_probe(command)
-    if host == "android-vm":
-        if platform.system() != "Darwin" or not shutil.which("limactl"):
-            raise core.TargetUnavailable("Run this audit from the Android VM or its macOS Lima host")
-        lima_env = dict(os.environ, LIMA_HOME=os.environ.get("LIMA_HOME") or "/Volumes/Extra/android-lima")
-        try:
-            status = core.probe("limactl", "list", "--format", "{{.Status}}", "android", env=lima_env).stdout.strip()
-        except core.DeployError as error:
-            raise core.TargetUnavailable(f"Cannot locate the Android Lima VM: {error}") from error
-        if status != "Running":
-            raise core.TargetUnavailable("The Android Lima VM is not running or is not accessible to this user")
-        return core.probe("limactl", "shell", "--start=false", "--workdir", "/", "android", "--", *remote,
-                          env=lima_env).stdout
     try:
         return core.probe(*core.PROBE_SSH, "--", f"{user}@{host}.local", command).stdout
     except core.TargetUnavailable:
