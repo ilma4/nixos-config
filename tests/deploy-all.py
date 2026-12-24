@@ -878,6 +878,64 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(ssh_keys.key_fingerprint(original),
                          core.sha256("".join(f"{key}\n" for key in sorted(keys)).encode()))
 
+    def test_shared_inputs_compute_public_and_protected_keys_once(self):
+        first = device_key(b"a")
+
+        def output(*args):
+            if args[-1] == "main-pub-keys":
+                return json.dumps([first])
+            if args[-1] == "protected-ssh-keys":
+                return "{}"
+            raise AssertionError(args)
+
+        with patch.object(core, "output", side_effect=output) as eval_output:
+            with core.shared_inputs():
+                self.assertEqual(ssh_keys.public_keys(), ssh_keys.public_keys())
+                self.assertEqual(ssh_keys.protected_keys("bc250-keys"), {})
+                self.assertEqual(ssh_keys.protected_keys("keenetic-keys"), {})
+        self.assertEqual([call.args[-1] for call in eval_output.call_args_list],
+                         ["main-pub-keys", "protected-ssh-keys"])
+        # Outside a shared run, derivations are recomputed on every call.
+        with patch.object(core, "output", side_effect=output) as eval_output:
+            ssh_keys.public_keys()
+            self.assertEqual(eval_output.call_count, 1)
+
+    def test_bc250_live_check_reuses_bundle_built_for_desired(self):
+        with (
+            patch.object(bc250, "_build_bc250_bundle", return_value=("receiver", {"system": "{}", "home": "{}"})) as build,
+            patch.object(bc250, "bc250_request", side_effect=[{"drift": []}, {"drift": []}]),
+        ):
+            with core.shared_inputs():
+                job = targets.target_job(cfg.BC250_JOB, REVISION)
+                self.assertEqual(targets.live_status(job, {}), ("deployed", "managed files match"))
+        build.assert_called_once_with()
+
+    def test_kindle_live_check_reuses_keys_and_terminfo_built_for_desired(self):
+        keys = {device_key(b"a"): "", device_key(b"b"): ""}
+        with (
+            patch.object(core, "output", return_value=json.dumps(list(keys))) as eval_output,
+            patch.object(kindle, "_foot_terminfo_source", return_value="foot|...") as terminfo,
+            patch.object(kindle, "live_authorized_keys", return_value="\n".join(keys) + "\n"),
+            patch.object(kindle, "terminfo_matches", return_value=True),
+            patch.object(kindle, "rss_matches", return_value=True),
+        ):
+            with core.shared_inputs():
+                job = targets.target_job("kindle", REVISION)
+                self.assertEqual(targets.live_status(job, {}), ("deployed", ""))
+        eval_output.assert_called_once()
+        terminfo.assert_called_once_with()
+
+    def test_cached_status_skips_desired_derivation_for_unrecorded_targets(self):
+        with (
+            patch.object(repo, "parent_revision", return_value=REVISION),
+            patch.object(repo, "jj", return_value=""),
+            patch.object(targets, "target_job") as target_job,
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+        ):
+            self.assertEqual(deploy.show_status(self.cache_file, {}, names=("nas",)), 0)
+        target_job.assert_not_called()
+        self.assertIn("unrecorded", stdout.getvalue())
+
     def test_github_key_job_uses_dedicated_keys_and_only_adds_missing_registrations(self):
         first, second = "ssh-ed25519 Zmlyc3Q=", "ssh-ed25519 c2Vjb25k"
         keys = {first: "configured workstation", second: ""}

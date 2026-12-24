@@ -6,7 +6,11 @@ import sys
 import deploy_core as core
 
 
-def tailscale_fingerprint():
+def tailscale_fingerprint(shared=None):
+    return core.cached(shared, ("tailscale_fingerprint",), _tailscale_fingerprint)
+
+
+def _tailscale_fingerprint():
     directory = core.ROOT / "infra" / "tailscale"
     files = sorted(p for p in directory.iterdir() if p.is_file() and (
         p.name.endswith((".tf", ".tf.json", ".auto.tfvars", ".auto.tfvars.json"))

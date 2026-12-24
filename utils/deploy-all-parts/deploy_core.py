@@ -1,3 +1,5 @@
+import contextvars
+from contextlib import contextmanager
 import hashlib
 from pathlib import Path
 import re
@@ -78,6 +80,37 @@ def confirm(message, *, default=False):
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+_shared_inputs = contextvars.ContextVar("i4_shared_inputs", default=None)
+
+
+@contextmanager
+def shared_inputs():
+    """Share expensive, read-only input derivations within one status run.
+
+    Deriving desired inputs (``nix eval`` of constants.nix, the BC250 bundle,
+    ``infocmp``, file fingerprints) is the dominant cost of a status check,
+    and a worker derives them twice: once to build the job and again to
+    compare live state. Inside this context each derivation is computed
+    once and reused; outside it every call recomputes, as before.
+    """
+    token = _shared_inputs.set({})
+    try:
+        yield _shared_inputs.get()
+    finally:
+        _shared_inputs.reset(token)
+
+
+def cached(shared, key, compute):
+    """Compute once per shared-inputs scope, or on every call if unshared."""
+    if shared is None:
+        shared = _shared_inputs.get()
+    if shared is None:
+        return compute()
+    if key not in shared:
+        shared[key] = compute()
+    return shared[key]
 
 
 COMMAND_ERRORS = (DeployError, OSError, subprocess.CalledProcessError, ValueError, KeyError)

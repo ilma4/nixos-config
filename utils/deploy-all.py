@@ -114,8 +114,12 @@ def refresh_worker(plan, path, revision, name):
     try:
         cache = storage.load_cache(path)
         last = cache.get(name, {}).get("deployed_at", last)
-        job = targets.target_job(name, revision)
-        check = refresh_job(path, cache, job)
+        # Build the job and check it live in one shared-inputs scope, so
+        # deriving desired inputs (nix evals, BC250 bundle, infocmp) happens
+        # once instead of once per phase.
+        with core.shared_inputs():
+            job = targets.target_job(name, revision)
+            check = refresh_job(path, cache, job)
     except core.COMMAND_ERRORS as error:
         check = {"state": "unavailable" if core.target_unavailable(error) else "unknown", "detail": str(error)}
     state, detail = check["state"], check["detail"]
@@ -184,31 +188,38 @@ def show_status(path, cache, *, refresh=False, audit=None, names=None):
             print_status(label, check["last"], check["state"], check["detail"], checked_at=check.get("checked_at"))
         return int(any(check["state"] in cfg.STATUS_ERRORS for check in checks.values()))
     failed = False
-    for name, label in summary_targets(selected):
-        entry = cache.get(name, {})
-        last = entry.get("deployed_at", "read-only" if inventory.is_audit(name) else "never recorded")
-        try:
-            job = targets.target_job(name, revision)
-        except core.COMMAND_ERRORS as error:
-            print(status_row(label, last, "unknown", str(error)), flush=True)
-            failed = True
-            continue
-        check = storage.matching_observation(job, entry)
-        if check:
-            print_status(label, last, check["state"], check["detail"], checked_at=check["checked_at"])
-            failed |= check["state"] in cfg.STATUS_ERRORS
-            continue
-        reason = ""
-        if "inputs" not in entry:
-            state = "unrecorded"
-        elif changed := storage.changes(job, entry):
-            state, reason = "pending", ", ".join(changed)
-        else:
-            state = "deployed"
-        detail = entry.get("detail", "")
-        if "observation" in entry:
-            detail = " — ".join(filter(None, (detail, "latest check used different inputs")))
-        print(status_row(label, last, state, detail, reason=reason))
+    # Share input derivations across targets: every key job needs the same
+    # two nix evals, kindle and BC250 share the same public keys, and so on.
+    with core.shared_inputs():
+        for name, label in summary_targets(selected):
+            entry = cache.get(name, {})
+            last = entry.get("deployed_at", "read-only" if inventory.is_audit(name) else "never recorded")
+            if "inputs" not in entry and "observation" not in entry:
+                # Unrecorded: reporting that needs no desired-input derivation.
+                print(status_row(label, last, "unrecorded", entry.get("detail", "")), flush=True)
+                continue
+            try:
+                job = targets.target_job(name, revision)
+            except core.COMMAND_ERRORS as error:
+                print(status_row(label, last, "unknown", str(error)), flush=True)
+                failed = True
+                continue
+            check = storage.matching_observation(job, entry)
+            if check:
+                print_status(label, last, check["state"], check["detail"], checked_at=check["checked_at"])
+                failed |= check["state"] in cfg.STATUS_ERRORS
+                continue
+            reason = ""
+            if "inputs" not in entry:
+                state = "unrecorded"
+            elif changed := storage.changes(job, entry):
+                state, reason = "pending", ", ".join(changed)
+            else:
+                state = "deployed"
+            detail = entry.get("detail", "")
+            if "observation" in entry:
+                detail = " — ".join(filter(None, (detail, "latest check used different inputs")))
+            print(status_row(label, last, state, detail, reason=reason))
     return int(failed)
 
 
@@ -216,31 +227,34 @@ def deployment_plan(names, revision, path, cache, summary, *, refresh=False):
     candidates = []
     print(f"Checking deployment targets for {revision[:12]}:", flush=True)
     checks = check_targets(names, revision, path, cache, reuse_tailscale=not refresh)
-    for name, check in checks.items():
-        state, detail = check["state"], check["detail"]
-        if inventory.is_audit(name):
-            summary.append((name, state, detail))
-            continue
-        if "inputs" in check and (state == "pending" or (state == "unknown" and name == cfg.LOCAL)):
-            try:
-                job = targets.target_job(name, revision)
-                if job.desired != check["inputs"]:
-                    raise core.DeployError("Inputs changed after the live check; rerun before deploying this target.")
-            except core.COMMAND_ERRORS as error:
-                state, detail = "unknown", str(error)
-            else:
-                if state == "unknown":
-                    # Offer a local rebuild even if its active revision is unknown.
-                    candidates.append(job)
-                    detail += "; can rebuild to establish a baseline"
-                elif storage.offer_reason(job, cache[name]):
-                    candidates.append(job)
+    # Re-deriving desired inputs to guard against drift after the live
+    # checks should still share derivations across pending targets.
+    with core.shared_inputs():
+        for name, check in checks.items():
+            state, detail = check["state"], check["detail"]
+            if inventory.is_audit(name):
+                summary.append((name, state, detail))
+                continue
+            if "inputs" in check and (state == "pending" or (state == "unknown" and name == cfg.LOCAL)):
+                try:
+                    job = targets.target_job(name, revision)
+                    if job.desired != check["inputs"]:
+                        raise core.DeployError("Inputs changed after the live check; rerun before deploying this target.")
+                except core.COMMAND_ERRORS as error:
+                    state, detail = "unknown", str(error)
                 else:
-                    detail += "; not offered automatically (use the explicit recovery command)"
-        elif state == "unavailable":
-            summary.append((name, state, detail))
-        source = f" (cached, {check['checked_at']})" if check.get("cached") else ""
-        print(f"  {name}: {color_state(state, state)}{source}" + (f" — {detail}" if detail else ""), flush=True)
+                    if state == "unknown":
+                        # Offer a local rebuild even if its active revision is unknown.
+                        candidates.append(job)
+                        detail += "; can rebuild to establish a baseline"
+                    elif storage.offer_reason(job, cache[name]):
+                        candidates.append(job)
+                    else:
+                        detail += "; not offered automatically (use the explicit recovery command)"
+            elif state == "unavailable":
+                summary.append((name, state, detail))
+            source = f" (cached, {check['checked_at']})" if check.get("cached") else ""
+            print(f"  {name}: {color_state(state, state)}{source}" + (f" — {detail}" if detail else ""), flush=True)
     return candidates
 
 

@@ -220,8 +220,8 @@ def deploy_github_keys(keys, review=None, *, remove_extra=False):
         shutil.rmtree(directory)
 
 
-def live_github_keys(remove_extra):
-    keys = ssh_keys.public_keys("github-pub-keys")
+def live_github_keys(remove_extra, shared=None):
+    keys = ssh_keys.public_keys("github-pub-keys", shared=shared)
     registered = github_registered_keys()
     if remove_extra:
         extras = sum(len(installed.keys() - keys.keys()) for installed in registered.values())

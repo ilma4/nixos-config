@@ -15,17 +15,26 @@ import deploy_config as cfg
 import deploy_core as core
 
 
-def public_keys(attribute="main-pub-keys"):
-    value = json.loads(core.output("nix", "eval", "--json", "--file", "constants.nix", attribute))
-    if not isinstance(value, list) or not value:
-        raise core.DeployError(f"Expected a non-empty list of public SSH keys in constants.nix:{attribute}.")
-    return parse_public_keys(value)
+def public_keys(attribute="main-pub-keys", shared=None):
+    def load():
+        value = json.loads(core.output("nix", "eval", "--json", "--file", "constants.nix", attribute))
+        if not isinstance(value, list) or not value:
+            raise core.DeployError(f"Expected a non-empty list of public SSH keys in constants.nix:{attribute}.")
+        return parse_public_keys(value)
+    return core.cached(shared, ("public_keys", attribute), load)
 
 
-def protected_keys(name):
-    value = json.loads(core.output("nix", "eval", "--json", "--file", "constants.nix", "protected-ssh-keys"))
-    if not isinstance(value, dict) or not set(value) <= set(cfg.KEY_JOBS) - {cfg.GITHUB_KEY_JOB}:
-        raise core.DeployError("Expected protected SSH keys by device target in constants.nix:protected-ssh-keys.")
+def _protected_keys_raw(shared=None):
+    def load():
+        value = json.loads(core.output("nix", "eval", "--json", "--file", "constants.nix", "protected-ssh-keys"))
+        if not isinstance(value, dict) or not set(value) <= set(cfg.KEY_JOBS) - {cfg.GITHUB_KEY_JOB}:
+            raise core.DeployError("Expected protected SSH keys by device target in constants.nix:protected-ssh-keys.")
+        return value
+    return core.cached(shared, ("protected_raw",), load)
+
+
+def protected_keys(name, shared=None):
+    value = _protected_keys_raw(shared)
     lines = value.get(name, [])
     if not isinstance(lines, list):
         raise core.DeployError(f"Expected a list of protected SSH keys for {name}.")
@@ -390,9 +399,9 @@ def storage_sftp(target, port, commands):
                       "-o", "ConnectTimeout=5", "--", target, input=commands)
 
 
-def live_keys(key_job, job, remove_extra):
-    keys = public_keys()
-    protected = protected_keys(key_job)
+def live_keys(key_job, job, remove_extra, shared=None):
+    keys = public_keys(shared=shared)
+    protected = protected_keys(key_job, shared=shared)
     before = live_authorized_keys(key_job)
     entries = list(authorized_key_entries(before))
     missing = missing_authorized_keys(keys, entries)

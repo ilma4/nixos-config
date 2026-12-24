@@ -26,7 +26,11 @@ def bc250_tree(tree):
     return files
 
 
-def bc250_bundle():
+def bc250_bundle(shared=None):
+    return core.cached(shared, ("bc250_bundle",), _build_bc250_bundle)
+
+
+def _build_bc250_bundle():
     host = core.ROOT / "hosts" / "bc250"
     payloads = {scope: {"files": bc250_tree(host / scope)} for scope in ("system", "home")}
     profile = "Dell_U2725QE_DisplayP3_v2.icm"
@@ -88,8 +92,8 @@ def deploy_bc250(receiver, payloads):
     return detail + (f"; installed: {', '.join(installed)}" if installed else "")
 
 
-def live_bc250():
-    receiver, payloads = bc250_bundle()
+def live_bc250(shared=None):
+    receiver, payloads = bc250_bundle(shared=shared)
     checks = [bc250_request("check", scope, receiver, payload) for scope, payload in payloads.items()]
     drift = [path for check in checks for path in check["drift"]]
     inactive = [unit for check in checks for unit in check.get("inactive", [])]

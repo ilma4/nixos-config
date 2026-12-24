@@ -49,7 +49,11 @@ def receiver_command(mode, header_size, *args):
                        str(header_size), f"{mode}-recovery-bc250", *args))
 
 
-def recovery_release(revision):
+def recovery_release(revision, shared=None):
+    return core.cached(shared, ("recovery_release", revision), lambda: _recovery_release(revision))
+
+
+def _recovery_release(revision):
     cached = storage.load_recovery_release(revision)
     if cached is not None:
         return cached
@@ -126,7 +130,7 @@ def deploy_recovery(revision):
         return f"{cfg.BC250}:{cfg.RECOVERY_PARTITION} (SHA-256 {digest})"
 
 
-def live_recovery(job):
+def live_recovery(job, shared=None):
     receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
     header = receiver_header(receiver)
     command = receiver_command("status", len(header.encode()))
@@ -141,7 +145,7 @@ def live_recovery(job):
         pending.append(f"want {job.desired['release']}")
     if ssh_keys.key_fingerprint(ssh_keys.plain_keys(before)) != job.desired["keys"]:
         pending.append("SSH keys differ")
-        keys = ssh_keys.public_keys()
+        keys = ssh_keys.public_keys(shared=shared)
         entries = list(ssh_keys.authorized_key_entries(before))
         missing = keys.keys() - {entry.key for entry in entries if not entry.options}
         # Recovery keys are plain main keys: no protected/service updates.

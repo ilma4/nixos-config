@@ -86,7 +86,11 @@ def ssh_command(script):
     return shlex.join(("sh", "-c", script))
 
 
-def foot_terminfo_source():
+def foot_terminfo_source(shared=None):
+    return core.cached(shared, ("foot_terminfo",), _foot_terminfo_source)
+
+
+def _foot_terminfo_source():
     # The local entry is compiled for ncurses 6.6 (extended-number magic),
     # which the Kindle's ncurses 5.6 cannot read. Exporting it as source
     # lets the Kindle's own tic rebuild an old-format entry instead.
