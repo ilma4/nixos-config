@@ -1,9 +1,7 @@
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 import os
-import platform
 import shlex
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -32,18 +30,18 @@ def nas_probe(command):
 
 
 def deploy_host(name, revision):
-    with (repo.flake_ref(revision) if name == cfg.LOCAL else nullcontext()) as flake:
-        return switch_host(name, revision, flake)
+    return switch_host(name, revision)
 
 
-def switch_host(name, revision, flake):
+def switch_host(name, revision):
     if name == cfg.LOCAL:
-        # The standalone nix-rebuild wrapper snapshots files and drops Git metadata.
-        rebuild, flake_output = ("darwin-rebuild", "quicksilver") if platform.system() == "Darwin" else (
-            "nixos-rebuild", socket.gethostname()
-        )
-        command = ("sudo", rebuild, "switch", "--no-update-lock-file",
-                   "--flake", f"{flake}#{flake_output}")
+        # Use the same passwordless path as remote hosts: the NOPASSWD
+        # sudoers rule for update-to-latest.sh fetches and verifies the
+        # signed origin/main commit and switches to it, so no interactive
+        # sudo password is needed. deploy-all publishes before this runs,
+        # so origin HEAD is the requested (published) revision; the local
+        # checkout and its flake reference are no longer consulted.
+        command = tuple(shlex.split(UPDATE))
     else:
         if name == "quicksilver":
             ssh = QUICKSILVER_SSH

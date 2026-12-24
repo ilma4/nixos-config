@@ -199,24 +199,16 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
             cache_file.assert_not_called()
 
-    def test_local_deployment_uses_git_worktree_head_and_reports_running_revision(self):
-        (self.home / ".git").mkdir()
-        flake = f"git+{self.home.as_uri()}?ref=HEAD"
+    def test_local_deployment_uses_passwordless_update_to_latest_and_reports_running_revision(self):
         running = "b" * 40
         with (
-            patch.object(core, "ROOT", self.home),
             patch.object(repo, "check_revision"),
-            patch.object(socket, "gethostname", return_value="msi-modern"),
             patch.object(core, "run") as run,
             patch.object(core, "output", return_value=running) as output,
         ):
-            for system, rebuild, host in (("Linux", "nixos-rebuild", "msi-modern"),
-                                          ("Darwin", "darwin-rebuild", "quicksilver")):
-                with self.subTest(system=system), patch.object(platform, "system", return_value=system):
-                    self.assertEqual(hosts.deploy_host(cfg.LOCAL, REVISION), running)
-                    run.assert_called_with("sudo", rebuild, "switch", "--no-update-lock-file",
-                                           "--flake", f"{flake}#{host}")
-                    output.assert_called_with(hosts.REVISION)
+            self.assertEqual(hosts.deploy_host(cfg.LOCAL, REVISION), running)
+        run.assert_called_with("sudo", "-n", "/run/current-system/sw/bin/update-to-latest.sh")
+        output.assert_called_with(hosts.REVISION)
 
     def test_publish_uses_commit_id_rewritten_by_sign_on_push(self):
         signed = "b" * 40
