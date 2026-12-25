@@ -13,6 +13,17 @@
  *
  * The widget is cleared as soon as the first token arrives.
  *
+ * Compaction is handled the same way, with one difference: compaction
+ * summary requests go through `agent.streamFunction` directly and bypass
+ * `before_provider_request` (no `onPayload`), so polling is armed from
+ * `session_before_compact` and cleared on `session_compact` /
+ * `session_compact_failed` instead. During compaction the widget also
+ * stays up while the summary generates, showing a decode progress bar
+ * (`generated_tokens / max_new_tokens`), since the first token is not
+ * the end of the work there — and a split turn makes two summary
+ * requests in sequence, so a finished request is re-picked from the
+ * baseline snapshot rather than treated as done.
+ *
  * Correlation: Splash's `active_requests` has no session id, so on
  * `before_provider_request` we snapshot the ids already on the server; the
  * new id that appears afterwards is our request (ids increase with arrival).
@@ -139,6 +150,9 @@ export default function (pi: ExtensionAPI) {
 	let consecutiveFailures = 0;
 	let lastProgressAt = 0;
 	let lastProgressValue = -1;
+	let compacting = false;
+	let lastGeneratedAt = 0;
+	let lastGeneratedValue = -1;
 
 	const clearWidget = (ui: ExtensionContext["ui"]) => {
 		if (lastRendered !== undefined) {
@@ -196,6 +210,26 @@ export default function (pi: ExtensionAPI) {
 			if (probing?.promise === promise) probing = undefined;
 		});
 		return promise;
+	};
+
+	// Snapshot the requests already on the server *before* the next provider
+	// request is sent, so the new id that appears is identifiable as ours.
+	// Bounded by BASELINE_TIMEOUT_MS: if the snapshot is slow or Splash is
+	// still waking (503), proceed without one and fall back to
+	// prompt-size/max-tokens matching in pickRequest.
+	const snapshotBaseline = async (): Promise<void> => {
+		baselineIds = undefined;
+		try {
+			const result = await fetchJson<SplashStatus>(`${origin}/status`, BASELINE_TIMEOUT_MS);
+			if (result.status === 200 && result.body && Array.isArray(result.body.active_requests)) {
+				splashState = "splash";
+				baselineIds = new Set(result.body.active_requests.map((request) => request.id));
+			} else if (result.status === 503) {
+				splashState = "splash";
+			}
+		} catch {
+			baselineIds = undefined;
+		}
 	};
 
 	const pickRequest = (requests: SplashActiveRequest[], exp = expectation): { request: SplashActiveRequest; index: number } | undefined => {
@@ -256,7 +290,7 @@ export default function (pi: ExtensionAPI) {
 			// Only warn once we know this is Splash (or the user pointed us at it
 			// explicitly), so other providers stay quiet.
 			if (++consecutiveFailures >= 2 && (splashState === "splash" || process.env.PI_SPLASH_BASE_URL)) {
-				render(ui, [`⚠ Splash unreachable at ${pollOrigin} · retrying…`, `waiting ${formatElapsed(current.startedAt)}`]);
+				render(ui, [`⚠ Splash unreachable at ${pollOrigin} · retrying…`, `${compacting ? "compacting" : "waiting"} ${formatElapsed(current.startedAt)}`]);
 			}
 			return;
 		} finally {
@@ -275,7 +309,7 @@ export default function (pi: ExtensionAPI) {
 			splashState = "splash";
 			render(ui, [
 				`⏳ Splash waking up — loading model…`,
-				`backend not ready · waiting ${formatElapsed(current.startedAt)}`,
+				`backend not ready · ${compacting ? "compacting" : "waiting"} ${formatElapsed(current.startedAt)}`,
 			]);
 			return;
 		} else if (splashState === "splash") {
@@ -292,17 +326,26 @@ export default function (pi: ExtensionAPI) {
 
 		const requests = result.body!.active_requests!;
 		const wasTracked = trackedId !== undefined;
-		const picked = trackedId !== undefined
+		let picked = trackedId !== undefined
 			? requests.map((request, index) => ({ request, index })).find(({ request }) => request.id === trackedId)
 			: pickRequest(requests, current);
+		// During compaction a split turn makes two summary requests in
+		// sequence: once the first finishes, re-pick from the baseline
+		// snapshot so the second request is tracked instead of reporting
+		// "waiting" until it happens to be the only fresh request.
+		if (!picked && compacting && wasTracked) {
+			trackedId = undefined;
+			picked = pickRequest(requests, current);
+		}
 		if (!picked) {
 			trackedId = undefined;
+			const elapsed = `${compacting ? "compacting" : "waiting"} ${formatElapsed(current.startedAt)}`;
 			if ((result.body!.admission?.waiting ?? 0) > 0) {
-				render(ui, [`⏳ Splash: request admitted, waiting for capacity…`, `waiting ${formatElapsed(current.startedAt)}`]);
+				render(ui, [`⏳ Splash${compacting ? ": compacting" : ""}: request admitted, waiting for capacity…`, elapsed]);
 			} else {
 				render(ui, [
-					`⏳ Splash: waiting for the server to accept the request…`,
-					`waiting ${formatElapsed(current.startedAt)}`,
+					`⏳ Splash${compacting ? ": compacting" : ""}: waiting for the server to accept the request…`,
+					elapsed,
 				]);
 			}
 			return;
@@ -314,9 +357,28 @@ export default function (pi: ExtensionAPI) {
 		// First token out: the built-in working indicator takes over. Stop
 		// polling once the request was already tracked, so a first-poll decode
 		// sighting (possibly a fallback pick) gets one more confirming poll.
+		// During compaction there is no such handoff for the summary request,
+		// so keep polling and show token generation instead.
 		if (request.generated_tokens > 0 || request.phase === "decode") {
-			if (wasTracked) stopPolling();
-			render(ui, undefined);
+			if (!compacting) {
+				if (wasTracked) stopPolling();
+				render(ui, undefined);
+				return;
+			}
+			if (request.generated_tokens !== lastGeneratedValue) {
+				lastGeneratedValue = request.generated_tokens;
+				lastGeneratedAt = Date.now();
+			}
+			const percent = request.max_new_tokens > 0 ? Math.floor((request.generated_tokens / request.max_new_tokens) * 100) : 0;
+			const stalledFor = Date.now() - lastGeneratedAt;
+			const detail = [
+				request.max_new_tokens > 0
+					? `${formatCount(request.generated_tokens)} / ${formatCount(request.max_new_tokens)} generated tok`
+					: `${formatCount(request.generated_tokens)} generated tok`,
+				`compacting ${formatElapsed(current.startedAt)}`,
+			];
+			if (stalledFor >= STALL_AFTER_MS) detail.push(`no progress for ${Math.floor(stalledFor / 1000)}s`);
+			render(ui, [`⚙ Splash compacting — generating ${progressBar(request.generated_tokens, request.max_new_tokens)} ${percent}%`, detail.join(" · ")]);
 			return;
 		}
 
@@ -327,8 +389,8 @@ export default function (pi: ExtensionAPI) {
 			request.phase === "waiting_mask";
 		if (waitingPhase || (request.prompt_processed === 0 && index > 0)) {
 			render(ui, [
-				`⏳ Splash queue #${index + 1} of ${requests.length} — waiting behind ${index} request${index === 1 ? "" : "s"}`,
-				`prompt ${formatCount(request.prompt_tokens)} tok · waiting ${formatElapsed(current.startedAt)}`,
+				`⏳ Splash${compacting ? " compacting —" : ""} queue #${index + 1} of ${requests.length} — waiting behind ${index} request${index === 1 ? "" : "s"}`,
+				`prompt ${formatCount(request.prompt_tokens)} tok · ${compacting ? "compacting" : "waiting"} ${formatElapsed(current.startedAt)}`,
 			]);
 			return;
 		}
@@ -341,10 +403,10 @@ export default function (pi: ExtensionAPI) {
 		const stalledFor = Date.now() - lastProgressAt;
 		const detail = [
 			`${formatCount(request.prompt_processed)} / ${formatCount(request.prompt_tokens)} tok`,
-			`waiting ${formatElapsed(current.startedAt)}`,
+			`${compacting ? "compacting" : "waiting"} ${formatElapsed(current.startedAt)}`,
 		];
 		if (stalledFor >= STALL_AFTER_MS) detail.push(`no progress for ${Math.floor(stalledFor / 1000)}s`);
-		render(ui, [`⚙ Splash prefill ${progressBar(request.prompt_processed, request.prompt_tokens)} ${percent}%`, detail.join(" · ")]);
+		render(ui, [`⚙ Splash${compacting ? " compacting — prefill" : " prefill"} ${progressBar(request.prompt_processed, request.prompt_tokens)} ${percent}%`, detail.join(" · ")]);
 	};
 
 	const startPolling = (ui: ExtensionContext["ui"]) => {
@@ -369,6 +431,8 @@ export default function (pi: ExtensionAPI) {
 		trackedId = undefined;
 		baselineIds = undefined;
 		consecutiveFailures = 0;
+		compacting = false;
+		lastGeneratedValue = -1;
 		lastRendered = undefined;
 		ctx.ui.setWidget(WIDGET_KEY, undefined);
 		if (origin) void probe(origin);
@@ -384,41 +448,70 @@ export default function (pi: ExtensionAPI) {
 			splashState = "unknown";
 		}
 		if (!origin || splashState === "not-splash") return;
+		compacting = false;
 		expectation = describeExpectation(event.payload);
 		trackedId = undefined;
 		lastProgressValue = -1;
 		lastProgressAt = Date.now();
+		lastGeneratedValue = -1;
+		lastGeneratedAt = Date.now();
 		consecutiveFailures = 0;
-		// Snapshot the requests already on the server *before* this request is
-		// sent, so the new id that appears is identifiable as ours. Bounded by
-		// BASELINE_TIMEOUT_MS: if the snapshot is slow or Splash is still waking
-		// (503), proceed without one and fall back to prompt-size/max-tokens
-		// matching.
-		baselineIds = undefined;
-		try {
-			const result = await fetchJson<SplashStatus>(`${origin}/status`, BASELINE_TIMEOUT_MS);
-			if (result.status === 200 && result.body && Array.isArray(result.body.active_requests)) {
-				splashState = "splash";
-				baselineIds = new Set(result.body.active_requests.map((request) => request.id));
-			} else if (result.status === 503) {
-				splashState = "splash";
-			}
-		} catch {
-			baselineIds = undefined;
-		}
+		await snapshotBaseline();
 		// Only announce once Splash is identified; while the state is unknown
 		// the first poll resolves it and renders the proper state instead.
 		if (splashState === "splash") render(ctx.ui, [`⏳ Splash: sending request…`]);
 		startPolling(ctx.ui);
 	});
 
+	// Compaction summary requests bypass `before_provider_request` (they go
+	// through `agent.streamFunction` directly, without `onPayload`), so arm
+	// the same polling here. `event.preparation.tokensBefore` is an estimate,
+	// not the serialized prompt size, so — like a request with no payload
+	// maxTokens — only the baseline snapshot correlates our request.
+	pi.on("session_before_compact", async (_event, ctx) => {
+		if (!ctx.hasUI) return;
+		const nextOrigin = currentOrigin(ctx);
+		if (nextOrigin && nextOrigin !== origin) {
+			origin = nextOrigin;
+			splashState = "unknown";
+		}
+		if (!origin || splashState === "not-splash") return;
+		compacting = true;
+		expectation = describeExpectation(undefined);
+		trackedId = undefined;
+		lastProgressValue = -1;
+		lastProgressAt = Date.now();
+		lastGeneratedValue = -1;
+		lastGeneratedAt = Date.now();
+		consecutiveFailures = 0;
+		await snapshotBaseline();
+		if (splashState === "splash") render(ctx.ui, [`⏳ Splash: compacting…`]);
+		startPolling(ctx.ui);
+	});
+
+	const endCompaction = (ctx: ExtensionContext) => {
+		if (!ctx.hasUI) return;
+		stopPolling();
+		clearWidget(ctx.ui);
+		compacting = false;
+		expectation = undefined;
+		trackedId = undefined;
+		baselineIds = undefined;
+		lastGeneratedValue = -1;
+	};
+
+	pi.on("session_compact", (_event, ctx) => endCompaction(ctx));
+	pi.on("session_compact_failed", (_event, ctx) => endCompaction(ctx));
+
 	pi.on("agent_settled", (_event, ctx) => {
 		if (!ctx.hasUI) return;
 		stopPolling();
 		clearWidget(ctx.ui);
+		compacting = false;
 		expectation = undefined;
 		trackedId = undefined;
 		baselineIds = undefined;
+		lastGeneratedValue = -1;
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
