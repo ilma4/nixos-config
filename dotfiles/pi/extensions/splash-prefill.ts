@@ -80,15 +80,21 @@ const originOf = (baseUrl: string): string | undefined => {
 	}
 };
 
-const fetchJson = async <T,>(url: string, timeoutMs: number): Promise<{ status: number; body?: T }> => {
+const fetchJson = async <T,>(url: string, timeoutMs: number, externalSignal?: AbortSignal): Promise<{ status: number; body?: T }> => {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	const onExternalAbort = () => controller.abort();
+	if (externalSignal) {
+		if (externalSignal.aborted) controller.abort();
+		else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+	}
 	try {
 		const response = await fetch(url, { signal: controller.signal, cache: "no-store" });
 		if (!response.ok) return { status: response.status };
 		return { status: response.status, body: (await response.json()) as T };
 	} finally {
 		clearTimeout(timer);
+		externalSignal?.removeEventListener("abort", onExternalAbort);
 	}
 };
 
@@ -125,6 +131,7 @@ export default function (pi: ExtensionAPI) {
 	let probing: { target: string; promise: Promise<void> } | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let pollInFlight = false;
+	let pollController: AbortController | undefined;
 	let expectation: RequestExpectation | undefined;
 	let baselineIds: ReadonlySet<number> | undefined;
 	let trackedId: number | undefined;
@@ -152,6 +159,10 @@ export default function (pi: ExtensionAPI) {
 			clearInterval(timer);
 			timer = undefined;
 		}
+		// Cancel a poll fetch still in flight so it cannot render (or
+		// count a failure) for a request that has already settled. The
+		// poll's own `finally` clears `pollController` once it resumes.
+		pollController?.abort();
 	};
 
 	const currentOrigin = (ctx: { model?: { baseUrl?: string } }): string | undefined => {
@@ -187,7 +198,7 @@ export default function (pi: ExtensionAPI) {
 		return promise;
 	};
 
-	const pickRequest = (requests: SplashActiveRequest[]): { request: SplashActiveRequest; index: number } | undefined => {
+	const pickRequest = (requests: SplashActiveRequest[], exp = expectation): { request: SplashActiveRequest; index: number } | undefined => {
 		const all = requests.map((request, index) => ({ request, index }));
 		if (all.length === 0) return undefined;
 		const base = baselineIds;
@@ -201,7 +212,6 @@ export default function (pi: ExtensionAPI) {
 		// No baseline (snapshot failed): our request is the youngest one.
 		// Prefer candidates whose max_new_tokens match the payload's, since
 		// Pi requests share a maxTokens; fall back to the youngest overall.
-		const exp = expectation;
 		const byAge = [...all].sort((a, b) => a.request.age_ms - b.request.age_ms);
 		if (exp?.maxTokens !== undefined) {
 			const matching = byAge.filter(({ request }) => request.max_new_tokens === exp.maxTokens);
@@ -215,25 +225,46 @@ export default function (pi: ExtensionAPI) {
 		pollInFlight = true;
 		try {
 			await poll(ui);
+		} catch {
+			// Polling is a best-effort progress display: never let a bad
+			// `/status` response surface as an unhandled rejection that
+			// kills pi.
 		} finally {
 			pollInFlight = false;
 		}
 	};
 
 	const poll = async (ui: ExtensionContext["ui"]) => {
-		if (!origin || !expectation || splashState === "not-splash") return;
+		// Snapshot the request this poll belongs to. `agent_settled`,
+		// `model_select`, or `session_shutdown` can clear `expectation`
+		// (or move `origin`) while the fetch below is in flight, so
+		// re-reading the module-level variables after the `await` would
+		// dereference `undefined`.
+		const pollOrigin = origin;
+		const current = expectation;
+		if (!pollOrigin || !current || splashState === "not-splash") return;
+		const controller = new AbortController();
+		pollController = controller;
 		let result: { status: number; body?: SplashStatus };
 		try {
-			result = await fetchJson<SplashStatus>(`${origin}/status`, STATUS_TIMEOUT_MS);
+			result = await fetchJson<SplashStatus>(`${pollOrigin}/status`, STATUS_TIMEOUT_MS, controller.signal);
 		} catch {
+			// Stale poll: its request settled or the origin changed while
+			// fetching. Do not count a failure or render for it.
+			if (expectation !== current || origin !== pollOrigin) return;
 			// Network error: keep the last render for one failed poll, then warn.
 			// Only warn once we know this is Splash (or the user pointed us at it
 			// explicitly), so other providers stay quiet.
 			if (++consecutiveFailures >= 2 && (splashState === "splash" || process.env.PI_SPLASH_BASE_URL)) {
-				render(ui, [`⚠ Splash unreachable at ${origin} · retrying…`, `waiting ${formatElapsed(expectation.startedAt)}`]);
+				render(ui, [`⚠ Splash unreachable at ${pollOrigin} · retrying…`, `waiting ${formatElapsed(current.startedAt)}`]);
 			}
 			return;
+		} finally {
+			if (pollController === controller) pollController = undefined;
 		}
+		// Same staleness check on the success path: every render below
+		// uses `current`, and a settled request's widget is already gone.
+		if (expectation !== current || origin !== pollOrigin) return;
 		consecutiveFailures = 0;
 
 		if (result.status === 200 && Array.isArray(result.body?.active_requests)) {
@@ -244,7 +275,7 @@ export default function (pi: ExtensionAPI) {
 			splashState = "splash";
 			render(ui, [
 				`⏳ Splash waking up — loading model…`,
-				`backend not ready · waiting ${formatElapsed(expectation.startedAt)}`,
+				`backend not ready · waiting ${formatElapsed(current.startedAt)}`,
 			]);
 			return;
 		} else if (splashState === "splash") {
@@ -263,15 +294,15 @@ export default function (pi: ExtensionAPI) {
 		const wasTracked = trackedId !== undefined;
 		const picked = trackedId !== undefined
 			? requests.map((request, index) => ({ request, index })).find(({ request }) => request.id === trackedId)
-			: pickRequest(requests);
+			: pickRequest(requests, current);
 		if (!picked) {
 			trackedId = undefined;
 			if ((result.body!.admission?.waiting ?? 0) > 0) {
-				render(ui, [`⏳ Splash: request admitted, waiting for capacity…`, `waiting ${formatElapsed(expectation.startedAt)}`]);
+				render(ui, [`⏳ Splash: request admitted, waiting for capacity…`, `waiting ${formatElapsed(current.startedAt)}`]);
 			} else {
 				render(ui, [
 					`⏳ Splash: waiting for the server to accept the request…`,
-					`waiting ${formatElapsed(expectation.startedAt)}`,
+					`waiting ${formatElapsed(current.startedAt)}`,
 				]);
 			}
 			return;
@@ -297,7 +328,7 @@ export default function (pi: ExtensionAPI) {
 		if (waitingPhase || (request.prompt_processed === 0 && index > 0)) {
 			render(ui, [
 				`⏳ Splash queue #${index + 1} of ${requests.length} — waiting behind ${index} request${index === 1 ? "" : "s"}`,
-				`prompt ${formatCount(request.prompt_tokens)} tok · waiting ${formatElapsed(expectation.startedAt)}`,
+				`prompt ${formatCount(request.prompt_tokens)} tok · waiting ${formatElapsed(current.startedAt)}`,
 			]);
 			return;
 		}
@@ -310,7 +341,7 @@ export default function (pi: ExtensionAPI) {
 		const stalledFor = Date.now() - lastProgressAt;
 		const detail = [
 			`${formatCount(request.prompt_processed)} / ${formatCount(request.prompt_tokens)} tok`,
-			`waiting ${formatElapsed(expectation.startedAt)}`,
+			`waiting ${formatElapsed(current.startedAt)}`,
 		];
 		if (stalledFor >= STALL_AFTER_MS) detail.push(`no progress for ${Math.floor(stalledFor / 1000)}s`);
 		render(ui, [`⚙ Splash prefill ${progressBar(request.prompt_processed, request.prompt_tokens)} ${percent}%`, detail.join(" · ")]);
@@ -334,6 +365,10 @@ export default function (pi: ExtensionAPI) {
 		stopPolling();
 		origin = currentOrigin(ctx);
 		splashState = "unknown";
+		expectation = undefined;
+		trackedId = undefined;
+		baselineIds = undefined;
+		consecutiveFailures = 0;
 		lastRendered = undefined;
 		ctx.ui.setWidget(WIDGET_KEY, undefined);
 		if (origin) void probe(origin);
@@ -390,5 +425,8 @@ export default function (pi: ExtensionAPI) {
 		if (!ctx.hasUI) return;
 		stopPolling();
 		clearWidget(ctx.ui);
+		expectation = undefined;
+		trackedId = undefined;
+		baselineIds = undefined;
 	});
 }
