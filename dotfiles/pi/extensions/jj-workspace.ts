@@ -23,9 +23,22 @@
  * then restores the terminal (cooked mode, alt-screen off, Kitty/mouse
  * modes off) - starting the child first lets that restore clobber the
  * child's just-initialized terminal state, so the first keystrokes are
- * lost or kill it. So /workspace spawns a detached launcher that waits
- * for this process to exit and only then `exec`s the child pi, leaving
- * the child the sole owner of the terminal.
+ * lost or kill it. So /workspace spawns a launcher that waits for this
+ * process to exit and only then starts the child pi.
+ *
+ * The launcher must also own the TTY's foreground process group. When pi
+ * runs from a shell it shares the shell's foreground group; a detached
+ * (setsid) child sits in a background group, and tty reads from a
+ * background group fail with EAGAIN (the SIGTTIN rule), so the child
+ * pi would spin on an always-readable but unreadable stdin and never
+ * see a keystroke. The launcher therefore stays in this process's
+ * session, remembers the foreground group, steals it with tcsetpgrp
+ * once this process exits, runs the child pi as its child (not exec,
+ * so it can hand the foreground group back and wake the shell with
+ * SIGCONT when pi quits), and restores the previous foreground group.
+ * The shell is stopped (SIGSTOP) for the duration: an interactive shell
+ * blocked in read() re-steals the foreground as soon as tcsetpgrp
+ * interrupts it, which would put the child back in a background group.
  *
  * The "spawned by /workspace" state is a `jj-workspace` custom session entry
  * appended before the fork, so it survives in the forked session and is found
@@ -429,17 +442,57 @@ export default function jjWorkspaceExtension(pi: ExtensionAPI) {
 
 			// --approve carries session-only/CLI trust into the child; a saved
 			// trust carried above covers future sessions in this workspace.
-			// Hand off through a detached launcher instead of spawning pi
-			// directly: the launcher waits until this process exits (the
-			// shutdown below restores the terminal, which must finish before
-			// the child initializes its own TUI on the same TTY), then execs
-			// pi in the new workspace. The 10s bound only fires if shutdown
-			// somehow never completes, so the child still starts.
+			// Hand off through a launcher instead of spawning pi directly:
+			// the launcher waits until this process exits (the shutdown below
+			// restores the terminal, which must finish before the child
+			// initializes its own TUI on the same TTY), then steals the
+			// foreground process group and runs pi in the new workspace.
+			// The 10s bound only fires if shutdown somehow never completes,
+			// so the child still starts.
+			const launcherScript = `
+# tcsetpgrp from a background group generates SIGTTOU to the caller, so
+# block SIGTTOU/SIGTTIN around it or the helper stops instead of stealing.
+set_fg_self() {
+	python3 -c 'import os, signal; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTTOU, signal.SIGTTIN]); os.tcsetpgrp(0, os.getpgrp()); signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTTOU, signal.SIGTTIN])' 2>/dev/null && return 0
+	perl -e 'local $SIG{TTOU} = "IGNORE"; local $SIG{TTIN} = "IGNORE"; ioctl(STDIN, 0x540E, pack("i", getpgrp()))' 2>/dev/null && return 0
+	return 1
+}
+set_fg() {
+	python3 -c 'import os, signal, sys; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTTOU, signal.SIGTTIN]); os.tcsetpgrp(0, int(sys.argv[1])); signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTTOU, signal.SIGTTIN])' "$1" 2>/dev/null && return 0
+	perl -e 'local $SIG{TTOU} = "IGNORE"; local $SIG{TTIN} = "IGNORE"; ioctl(STDIN, 0x540E, pack("i", $ARGV[0]))' "$1" 2>/dev/null && return 0
+	return 1
+}
+get_fg() {
+	python3 -c 'import os; print(os.tcgetpgrp(0))' 2>/dev/null && return 0
+	perl -e 'my $b = pack("i", 0); ioctl(STDIN, 0x540F, $b) and print unpack("i", $b)' 2>/dev/null
+}
+parent=$PPID
+i=0; while kill -0 "$parent" 2>/dev/null && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+cd "$3" || exit 1
+# The parent has exited, so the shell owns the foreground again. Stop it
+# (SIGSTOP cannot be ignored or fought over) and take the foreground:
+# left running, the shell re-steals it on the next read, and tty reads
+# from a background group fail, so the child pi would never see input.
+fg_pgrp=$(get_fg)
+kill -STOP "-$fg_pgrp" 2>/dev/null || true
+set_fg_self
+if [ "$4" = "1" ]; then
+	"$1" --fork "$2" --approve
+else
+	"$1" --fork "$2"
+fi
+status=$?
+if [ -n "$fg_pgrp" ]; then
+	set_fg "$fg_pgrp"
+	kill -CONT "-$fg_pgrp" 2>/dev/null || true
+fi
+exit $status
+`;
 			const launcher = spawn(
 				"sh",
 				[
 					"-c",
-					`parent=$PPID; i=0; while kill -0 "$parent" 2>/dev/null && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; cd "$3" || exit 1; if [ "$4" = "1" ]; then exec "$1" --fork "$2" --approve; else exec "$1" --fork "$2"; fi`,
+					launcherScript,
 					"sh",
 					resolvePiBinary(),
 					sessionFile,
@@ -447,7 +500,9 @@ export default function jjWorkspaceExtension(pi: ExtensionAPI) {
 					ctx.isProjectTrusted() ? "1" : "0",
 				],
 				{
-					detached: true,
+					// Not detached: the launcher must stay in this process's
+					// session so it can take over the TTY's foreground group.
+					detached: false,
 					stdio: "inherit",
 					env: process.env,
 				},
