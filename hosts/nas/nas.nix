@@ -118,6 +118,17 @@ in {
 
   hardware.bluetooth.enable = true; # enables support for Bluetooth
 
+  # ASUS USB-BT500 (RTL8761BU, 0b05:190e): the only USB device on the bus
+  # allowed to runtime-suspend, and it reset-storms on scan-disable timeouts
+  # (command 0x2042 tx timeout). Keep it powered; the Zigbee dongles on the
+  # same bus already run with power/control=on and are stable.
+  services.udev.extraRules = ''
+    SUBSYSTEM=="usb", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="190e", TEST=="power/control", ATTR{power/control}="on", ATTR{power/autosuspend_delay_ms}="-1"
+  '';
+  boot.extraModprobeConfig = ''
+    options btusb enable_autosuspend=0
+  '';
+
   networking.hostName = "nas"; # Define your hostname.
 
   # Do not let dhcpcd manage virtual interfaces.
