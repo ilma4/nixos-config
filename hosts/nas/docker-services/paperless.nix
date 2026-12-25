@@ -121,10 +121,12 @@ in {
         restart: unless-stopped
         # The gotenberg chromium route is used to convert .eml files. We do not
         # want to allow external content like tracking pixels or even javascript.
+        # The allow-list is anchored so it only matches file:///tmp/ URLs at the
+        # start of the URL (unanchored entries are flagged by gotenberg since 8.37).
         command:
           - "gotenberg"
           - "--chromium-disable-javascript=true"
-          - "--chromium-allow-list=file:///tmp/.*"
+          - "--chromium-allow-list=^file:///tmp/"
       tika:
         image: docker.io/apache/tika:${tika-version}
         restart: unless-stopped
