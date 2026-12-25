@@ -202,6 +202,11 @@ in {
 
     programs.bash.enable = true;
 
+    programs.herdr = {
+      enable = true;
+      package = pkgs-unstable.herdr;
+    };
+
     home.file = {
       ".bazelrc".text = ''
         common --disk_cache=${config.home.homeDirectory}/.cache/bazel-disk
