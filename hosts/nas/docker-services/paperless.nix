@@ -57,6 +57,11 @@ in {
           PAPERLESS_TIKA_ENDPOINT: http://tika:9998
 
           PAPERLESS_URL: "https://paperless.ilma4.home.arpa"
+          # paperless-gpt calls the API via the internal compose DNS name
+          # (PAPERLESS_BASE_URL=http://webserver:8000). Since 3.5.0,
+          # PAPERLESS_URL alone restricts ALLOWED_HOSTS to that hostname
+          # plus loopback, so allow the internal name explicitly.
+          PAPERLESS_ALLOWED_HOSTS: "webserver"
           PAPERLESS_USE_X_FORWARD_PORT: "true"
           PAPERLESS_USE_X_FORWARD_HOST: "true"
           PAPERLESS_PROXY_SSL_HEADER: '["HTTP_X_FORWARDED_PROTO", "https"]'
