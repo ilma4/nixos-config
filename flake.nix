@@ -21,13 +21,6 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    nixos-lima = {
-      url = "github:nixos-lima/nixos-lima";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.nixpkgs-unstable.follows = "nixpkgs-unstable";
-      inputs.nixos-generators.inputs.nixpkgs.follows = "nixpkgs";
-    };
-
     disko = {
       url = "github:nix-community/disko/latest";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -311,25 +304,6 @@
         module = ./hosts/msi-modern/msi-modern.nix;
       };
 
-      android-vm = nixpkgs-unstable.lib.nixosSystem {
-        system = systems.arm64-linux;
-        specialArgs = {
-          inherit inputs;
-          pkgs-unstable = (pkgsSets systems.arm64-linux).unstable;
-          constants = import ./constants.nix;
-        };
-        modules = [
-          inputs.nixos-lima.nixosModules.lima
-          {
-            nixpkgs.overlays = [
-              (import ./overlays/dekit-overlay.nix)
-              # Keep Git on stable even though the VM uses unstable NixOS.
-              (_: _: {inherit ((pkgsSets systems.arm64-linux).stable) git;})
-            ];
-          }
-          ./hosts/android-vm/android-vm.nix
-        ];
-      };
     };
 
     # Darwin Configurations

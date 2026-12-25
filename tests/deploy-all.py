@@ -1380,11 +1380,6 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(inventory.live_audit("nas-zed", REVISION), ("reported", "zed is not enabled for ilma4"))
         probe.assert_not_called()
 
-    def test_android_vm_is_not_an_audit_target(self):
-        self.assertNotIn("android-vm", cfg.AUDIT_CONFIGS["pi"])
-        self.assertNotIn("android-vm-pi", inventory.audit_targets(("pi",)))
-        self.assertFalse(inventory.is_audit("android-vm-pi"))
-
     def test_refresh_can_cache_a_target_without_a_deployment_record(self):
         job = targets.Job("hetzner-keys", {"keys": "desired"}, lambda: None)
         cache = {}
