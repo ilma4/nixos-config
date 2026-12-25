@@ -116,8 +116,27 @@ def rotate_key(repo):
     )
 
 
+def unlock_stale_locks(repo):
+    # A killed restic process leaves a stale lock that blocks every later
+    # exclusive operation (e.g. `forget --prune`) on that repository.
+    # `restic unlock` without --remove-all only removes stale locks, so a
+    # live backup holding a fresh lock is untouched. Best-effort: some
+    # append-only remotes may refuse unlock, and the backup steps below
+    # will surface any real error.
+    result = run_restic(repo, "unlock")
+    if result.returncode != 0:
+        log_info(
+            f"restic unlock failed for {repo['location']} (continuing): "
+            f"{result.stderr.strip()}"
+        )
+    elif "successfully removed" in result.stdout:
+        log_info(f"{repo['location']}: {result.stdout.strip()}")
+
+
 def run_backup(config):
     local_repo, remote_repos = config["localRepo"], config["remoteRepos"]
+    for repo in [local_repo, *remote_repos]:
+        unlock_stale_locks(repo)
     if config["createSnapshots"]:
         excludes = [arg for path in config["excludes"] for arg in ("--exclude", path)]
         result = run_restic(local_repo, "backup", *excludes, *config["paths"])

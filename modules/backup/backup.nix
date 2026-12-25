@@ -38,7 +38,7 @@
       extraResticArgs = mkOption {
         type = types.listOf types.str;
         default = [];
-        apply = args: ["--compression" "max"] ++ args;
+        apply = args: ["--compression" "max" "--retry-lock" "10m"] ++ args;
         description = "Extra global restic arguments added before the command. Compression defaults to `max`; a later `--compression` argument overrides it.";
       };
     };
