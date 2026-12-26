@@ -59,6 +59,16 @@
     destination = "/share/zsh/site-functions/_jj-sync-branches";
     text = builtins.readFile ../scripts/completions/_jj-sync-branches;
   };
+  jjsyncScript = pkgs.writeShellScriptBin "jjsync" (builtins.readFile ../scripts/jjsync);
+  jjsyncZshCompletion = pkgs.writeTextFile {
+    name = "jjsync-zsh-completion";
+    destination = "/share/zsh/site-functions/_jjsync";
+    text = builtins.readFile ../scripts/completions/_jjsync;
+  };
+  jjsync = pkgs.symlinkJoin {
+    name = "jjsync";
+    paths = [jjsyncScript jjsyncZshCompletion];
+  };
   gitBreakLockPackage = pkgs.writeShellScriptBin "git-break-lock" (
     builtins.replaceStrings ["@lsof@"] ["${lib.getExe pkgs.lsof}"] (builtins.readFile ../scripts/git-break-lock.sh)
   );
@@ -133,6 +143,7 @@ in {
           pkgs-unstable.jujutsu
           pkgs-unstable.jjui
           jjSyncBranchesZshCompletion
+          jjsync
 
           # tex-fmt # latex formatting
         ]

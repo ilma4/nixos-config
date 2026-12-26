@@ -1,0 +1,332 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: jjsync [--onto <revision>] <revision>
+       jjsync [--onto <revision>] -- <revision>
+       jjsync [--onto <revision>]
+       jjsync -h | --help
+
+Rebase a branch onto the main worktree.
+
+The destination is the main worktree's working copy (the workspace whose
+.jj directory contains the shared repository, conventionally "default"),
+not the working copy of the worktree the command is run from. A clean
+(empty) main working copy is skipped in favour of its parent, so the
+rebased revisions land directly on the previous commit; a dirty main
+working copy is kept as the base instead. --onto overrides the
+destination and is used verbatim: the clean-working-copy skip does not
+apply to it. A --onto naming a workspace (with or without a trailing @)
+means that workspace's working copy.
+
+With no <revision>, every branch that has diverged from the destination
+is synced: each divergent head -- a bookmarked tip, a workspace's
+working copy, or an unbookmarked tip -- and the whole branch leading
+up to it, relative to the destination, is rebased onto the destination
+in turn. Branches already based on the destination, or already in its
+history, are left alone. --onto selects the destination for this mode
+as well.
+
+<revision> is one of:
+
+  * the first commit of the branch (any revision identifying a single
+    commit, e.g. a bookmark or change id): that commit and all of its
+    descendants are rebased;
+  * a workspace name, with or without a trailing @, or a bookmark
+    whose commit is the last commit of the branch (it has no children
+    other than working-copy commits): the last commit of that branch
+    and the whole branch leading up to it, relative to the destination,
+    is rebased.
+
+Pending changes in the main worktree, in a workspace passed by name,
+and (with no <revision>) in every workspace are snapshotted first, so
+they are part of the rebase. Workspaces whose
+working-copy commits are moved are updated afterwards, so they are not
+left stale.
+EOF
+}
+
+die() {
+    printf 'jjsync: %s\n' "$*" >&2
+    exit 1
+}
+
+usage_error() {
+    usage >&2
+    exit 2
+}
+
+onto=''
+revision=''
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        --onto)
+            [[ $# -ge 2 && -n $2 ]] || usage_error
+            onto=$2
+            shift 2
+            ;;
+        --onto=*)
+            onto=${1#--onto=}
+            [[ -n $onto ]] || usage_error
+            shift
+            ;;
+        -*)
+            usage_error
+            ;;
+        *)
+            [[ -z $revision ]] || usage_error
+            revision=$1
+            shift
+            ;;
+    esac
+done
+# Arguments after -- are positional, even if they start with -.
+# An empty revision means sync every branch (see usage).
+while [[ $# -gt 0 ]]; do
+    [[ -z $revision ]] || usage_error
+    revision=$1
+    shift
+done
+
+# Discover the workspaces and the main worktree. The main worktree is the
+# primary working copy: its .jj is a directory holding the shared repo,
+# while secondary worktrees have .jj as a file pointing at it. Fall back
+# to the conventional name "default" if that cannot be determined.
+declare -A ws_root=()
+ws_order=()
+workspace_list=$(jj --ignore-working-copy --no-pager --color=never workspace list \
+    -T 'name ++ "\t" ++ root.absolute() ++ "\n"') ||
+    die 'failed to list workspaces'
+while IFS=$'\t' read -r ws_name ws_path; do
+    [[ -n $ws_name && -n $ws_path ]] || continue
+    ws_root["$ws_name"]=$ws_path
+    ws_order+=("$ws_name")
+done <<< "$workspace_list"
+
+[[ ${#ws_order[@]} -gt 0 ]] || die 'no workspaces found'
+
+main_name=''
+main_root=''
+for ws_name in "${ws_order[@]}"; do
+    if [[ -d ${ws_root[$ws_name]}/.jj/repo ]]; then
+        main_name=$ws_name
+        main_root=${ws_root[$ws_name]}
+        break
+    fi
+done
+if [[ -z $main_root ]]; then
+    if [[ -n ${ws_root[default]:-} ]]; then
+        main_name=default
+        main_root=${ws_root[default]}
+    else
+        die 'cannot determine the main worktree (no workspace with a .jj/repo directory)'
+    fi
+fi
+[[ -d $main_root ]] || die "the main worktree '$main_name' does not exist at $main_root"
+
+jj_main() {
+    jj --no-pager --color=never -R "$main_root" "$@"
+}
+
+jj_ignore() {
+    jj --ignore-working-copy --no-pager --color=never -R "$main_root" "$@"
+}
+
+# Snapshot a worktree's pending changes (recovering it first if it is
+# stale), so its working-copy commit reflects what is on disk. A missing
+# worktree is skipped here; the rebase will report it if it matters.
+snapshot_workspace() {
+    local root=$1
+    [[ -d $root ]] || return 0
+    jj --no-pager --color=never -R "$root" workspace update-stale >/dev/null 2>&1 || true
+    jj --no-pager --color=never -R "$root" log --no-graph -r @ -T 'commit_id' >/dev/null
+}
+
+# Print the commit id that $1 resolves to, requiring exactly one.
+resolve_single() {
+    local out
+    out=$(jj_ignore log --no-graph -r "$1" -T 'commit_id ++ "\n"' 2>/dev/null) ||
+        die "revision '$1' does not resolve"
+    [[ $out =~ ^[0-9a-f]{40}$ ]] || die "revision '$1' must resolve to exactly one commit"
+    printf '%s' "$out"
+}
+
+# True if $1 is a local bookmark naming $2 and $2 has no children
+# other than working-copy commits: the last (real) commit of a branch,
+# even when a workspace has an empty working copy on top of it.
+is_leaf_bookmark() {
+    local revision=$1 commit_id=$2 bookmark_names
+    bookmark_names=$(jj_ignore log --no-graph -r "$commit_id" \
+        -T 'local_bookmarks.map(|b| b.name()).join("\n")') || return 1
+    grep -Fxq -- "$revision" <<< "$bookmark_names" || return 1
+    [[ -z $(jj_ignore log --no-graph -r "children($commit_id) ~ working_copies()" \
+        -T 'commit_id ++ "\n"') ]]
+}
+
+# A bare name or a single trailing @ identifies a workspace; foo@remote
+# (a remote bookmark) does not.
+workspace_from_rev() {
+    local name=''
+    if [[ -n $1 && $1 =~ ^([^@]+)@$ ]]; then
+        name=${BASH_REMATCH[1]}
+    elif [[ -n $1 && -n ${ws_root[$1]:-} ]]; then
+        name=$1
+    fi
+    [[ -n $name && -n ${ws_root[$name]:-} ]] && printf '%s' "$name" || true
+}
+
+source_workspace=$(workspace_from_rev "$revision")
+
+# --onto may name a workspace, in which case it means that workspace's
+# working copy.
+onto_workspace=''
+if [[ -n $onto ]]; then
+    onto_workspace=$(workspace_from_rev "$onto")
+    if [[ -n $onto_workspace ]]; then
+        onto="${onto_workspace}@"
+    fi
+fi
+
+# Snapshot the worktrees whose pending changes feed into the rebase:
+# an explicit --onto workspace and a workspace passed by name. The main
+# worktree is snapshotted below when its destination is computed, and
+# its rebase (run with -R) snapshots it again if --onto was given.
+if [[ -n $onto_workspace && $onto_workspace != "$main_name" ]]; then
+    snapshot_workspace "${ws_root[$onto_workspace]}"
+fi
+if [[ -n $source_workspace && $source_workspace != "$main_name" ]]; then
+    snapshot_workspace "${ws_root[$source_workspace]}"
+fi
+
+# In all-branches mode, snapshot every workspace, so the divergent
+# heads found below reflect pending changes in all of them.
+if [[ -z $revision ]]; then
+    for ws_name in "${ws_order[@]}"; do
+        [[ $ws_name != "$main_name" ]] || continue
+        snapshot_workspace "${ws_root[$ws_name]}"
+    done
+fi
+
+if [[ -n $onto ]]; then
+    destination=$onto
+else
+    snapshot_workspace "$main_root"
+    main_state=$(jj_main log --no-graph -r @ -T 'if(empty, "clean", "dirty")')
+    if [[ $main_state == clean ]]; then
+        destination="${main_name}@-"
+    else
+        destination="${main_name}@"
+    fi
+fi
+destination_id=$(resolve_single "$destination")
+
+# Workspaces whose working-copy commits are about to be moved, so they
+# can be snapshotted before and refreshed after a rebase instead of
+# being left stale. Populates the global affected array.
+affected=()
+collect_affected() {
+    local rebased_set=$1 affected_name
+    declare -A affected_set=()
+    affected=()
+    while IFS= read -r affected_name; do
+        [[ -n $affected_name ]] || continue
+        if [[ -z ${affected_set[$affected_name]:-} ]]; then
+            affected_set["$affected_name"]=1
+            affected+=("$affected_name")
+        fi
+    done < <(jj_ignore log --no-graph -r "$rebased_set & working_copies()" \
+        -T 'working_copies.map(|w| w.name()).join("\n") ++ "\n"' 2>/dev/null || true)
+    for affected_name in "${affected[@]:-}"; do
+        [[ -n $affected_name && $affected_name != "$main_name" ]] || continue
+        snapshot_workspace "${ws_root[$affected_name]}"
+    done
+}
+
+refresh_affected() {
+    local affected_name
+    for affected_name in "${affected[@]:-}"; do
+        [[ -n $affected_name && $affected_name != "$main_name" ]] || continue
+        [[ -d ${ws_root[$affected_name]} ]] || continue
+        jj --no-pager --color=never -R "${ws_root[$affected_name]}" \
+            workspace update-stale >/dev/null
+    done
+}
+
+# Rebase the whole branch ending at $1 (a workspace, a leaf bookmark,
+# or a divergent head) onto $2. The branch is the set of commits
+# reachable from $1 but not from the destination, exactly what
+# jj rebase -b rebases.
+rebase_tip() {
+    local source_rev=$1 destination=$2 destination_id=$3 source_id
+    source_id=$(resolve_single "$source_rev")
+    [[ $source_id != "$destination_id" ]] ||
+        die "revision '$source_rev' is already at the destination"
+    collect_affected "($destination..$source_rev)::"
+    jj_main rebase -b "$source_rev" -o "$destination"
+    refresh_affected
+}
+
+# Rebase $1 and all of its descendants onto $2 (first-commit mode).
+rebase_range() {
+    local revision=$1 destination=$2
+    collect_affected "${revision}::"
+    jj_main rebase -r "${revision}::" -o "$destination"
+    refresh_affected
+}
+
+if [[ -z $revision ]]; then
+    # Sync every branch that has diverged from the destination: each
+    # divergent head -- a bookmarked tip, a workspace's working copy,
+    # or an unbookmarked tip -- and the branch leading up to it.
+    # Heads already in the destination's history, or already based on
+    # it, are comparable with the destination and are left alone.
+    # Heads are rebased by change id, which is stable across rebases:
+    # rebasing one head also moves its descendants, which may be
+    # ancestors of another head, changing that head's commit id.
+    # Re-resolve each head when its turn comes and skip it if a
+    # previous rebase already based it on the destination.
+    divergent_heads=$(jj_ignore log --no-graph \
+        -r "visible_heads() ~ (::$destination | $destination::)" \
+        -T 'change_id ++ "\n"' | sort) ||
+        die 'failed to list branch heads'
+    if [[ -z $divergent_heads ]]; then
+        printf 'All branches are already synced.\n'
+        exit 0
+    fi
+    while IFS= read -r head_change; do
+        [[ -n $head_change ]] || continue
+        head_id=$(resolve_single "$head_change")
+        [[ -z $(jj_ignore log --no-graph -r "$head_id & $destination::" \
+            -T 'commit_id') ]] || continue
+        rebase_tip "$head_change" "$destination" "$destination_id"
+    done <<< "$divergent_heads"
+    exit 0
+fi
+
+if [[ -n $source_workspace ]]; then
+    [[ $source_workspace != "$main_name" || -n $onto ]] ||
+        die "the main workspace '$main_name' cannot be synced onto itself; pass --onto <revision>"
+    source_rev="${source_workspace}@"
+    source_id=$(resolve_single "$source_rev")
+    [[ $source_id != "$destination_id" ]] ||
+        die "workspace '$source_workspace' is already at the destination"
+    rebase_tip "$source_rev" "$destination" "$destination_id"
+else
+    source_id=$(resolve_single "$revision")
+    if is_leaf_bookmark "$revision" "$source_id"; then
+        [[ $source_id != "$destination_id" ]] ||
+            die "bookmark '$revision' is already at the destination"
+        rebase_tip "$revision" "$destination" "$destination_id"
+    else
+        rebase_range "$revision" "$destination"
+    fi
+fi
