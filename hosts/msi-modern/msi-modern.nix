@@ -201,7 +201,26 @@
         export LC_ALL=C
         wired=4597d55c-1a4a-35d7-8b0b-c8a6d867fdd5 # Wired connection 1
         wifi=f65a6921-df5f-4503-bc7e-b50cd06e8f0b # Keenetic-2593-5G
+        user=ilma4
         event="''${CONNECTION_UUID:-}:$2"
+
+        # The Wi-Fi PSK is agent-owned (oo7 keyring), so nmcli must run as
+        # the user with their session bus to fetch it. The dispatcher runs
+        # as root, where NetworkManager reports "No agents were available".
+        # Fall back to a plain nmcli call when no user session exists.
+        nmcli_as_user() {
+          local uid
+          uid=$(id -u "$user" 2>/dev/null || true)
+          if [[ -n $uid && -S "/run/user/$uid/bus" ]]; then
+            ${pkgs.util-linux}/bin/runuser -u "$user" -- env \
+              HOME="/home/$user" \
+              XDG_RUNTIME_DIR="/run/user/$uid" \
+              DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+              "${nmcli}" "$@"
+          else
+            "${nmcli}" "$@"
+          fi
+        }
 
         # Also catch Wi-Fi coming up after Ethernet, e.g. during boot.
         case "$event" in
@@ -210,13 +229,13 @@
         esac
 
         # Dispatcher events can be queued; use the current activation state.
-        active=$'\n'"$("${nmcli}" -t -f UUID,STATE connection show --active)"$'\n'
+        active=$'\n'"$(nmcli_as_user -t -f UUID,STATE connection show --active)"$'\n'
         if [[ $active == *$'\n'"$wired:activated"$'\n'* ]]; then
           if [[ $active == *$'\n'"$wifi:"* ]]; then
-            "${nmcli}" --wait 5 connection down uuid "$wifi"
+            nmcli_as_user --wait 5 connection down uuid "$wifi"
           fi
         elif [[ $event == "$wired:down" && $active != *$'\n'"$wifi:"* ]]; then
-          "${nmcli}" --wait 20 connection up uuid "$wifi"
+          nmcli_as_user --wait 20 connection up uuid "$wifi"
         fi
       '';
     }
