@@ -33,6 +33,8 @@ in {
     flake-source = "${config.home.homeDirectory}/.config/nixos-config";
     rebuild-flake-output = "quicksilver";
 
+    i4.splash.idle-unload = false;
+
     home.packages = with pkgs; [
       (mkResticWrapper "storage-box" {
         location = "sftp:storageBox:${constants.hetzer-restic.repo}";
