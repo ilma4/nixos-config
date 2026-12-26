@@ -49,5 +49,6 @@ The verifier checks the image identity and checksums, extracts and checks the fi
 - [SSH transfer and service](ssh/README.md) documents reusing a local Dropbear or OpenSSH payload.
 - [Entware hooks](entware/README.md) documents the package manifests, local bootstrap archive, and update schedule hook.
 - [NAT66 hooks](nat66/README.md) documents applying forwarding rules for a configured LAN and uplink.
+- [Traffic analyser](traffic-analyzer/README.md) disables or re-enables the Application Traffic Analyser (ntce) via saved CLI configuration.
 
 Firmware inputs, compiled payloads, output, and scratch data stay local. Keep device backups, private keys, and captures in the original workspace.
