@@ -17,8 +17,12 @@ in {
         # so Home Manager takes over that file without losing them.
         onboarding = false;
         theme = {
+          # Follow the host terminal's light/dark appearance:
+          # one-dark in dark mode, one-light in light mode.
           name = "one-dark";
-          auto_switch = false;
+          auto_switch = true;
+          dark_name = "one-dark";
+          light_name = "one-light";
         };
         keys = {
           # In navigate mode, shift+j/shift+k switch spaces just like
