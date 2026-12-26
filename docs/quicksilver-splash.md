@@ -16,6 +16,11 @@ The first request after idle waits for model warm-up, which can take around
 or reset the timer. While Splash is down, `/health` reports the proxy is up
 and the other three return HTTP 503.
 
+Set `i4.splash.idle-unload = false` in the Home Manager config to skip the
+idle proxy: Splash then serves directly on `127.0.0.1:8080` and stays
+resident, with `--idle-release off` keeping its weights loaded. The default
+is `true`.
+
 | Client | OpenAI-compatible base URL |
 | --- | --- |
 | On Quicksilver | `http://127.0.0.1:8080/v1` |
