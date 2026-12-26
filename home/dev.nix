@@ -76,6 +76,7 @@ in {
   imports = [
     ./antigravity-cli.nix
     ./coding-agents.nix
+    ./herdr.nix
   ];
 
   options.i4.dev = {
@@ -201,11 +202,6 @@ in {
     '');
 
     programs.bash.enable = true;
-
-    programs.herdr = {
-      enable = true;
-      package = pkgs-unstable.herdr;
-    };
 
     home.file = {
       ".bazelrc".text = ''

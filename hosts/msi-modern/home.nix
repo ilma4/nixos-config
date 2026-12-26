@@ -20,6 +20,7 @@
   i4.zed.enable = true;
   i4.neovim.ide.enable = true;
   i4.dev.enable = true;
+  i4.herdr.enable = true;
   i4.antigravity-cli.enable = true;
   i4.dev.nix.enable = true;
   i4.dev.jjSigningKey = constants.msi-modern-github-p384-pub-key;
