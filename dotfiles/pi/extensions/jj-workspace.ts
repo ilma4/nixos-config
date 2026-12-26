@@ -4,12 +4,24 @@
  * /workspace [name]
  *   Creates a sibling jj workspace `../<repo-basename>-<name>` whose working-copy
  *   commit starts from the parent of the current `@` (so it shares the current
- *   parent), records where it came from in the session, then moves this session
- *   into it by spawning `pi --fork <session>` in the new workspace and shutting
- *   the old pi down. Pi has no in-process chdir: `ctx.newSession()` keeps the old
- *   runtime cwd, so tools would still edit the original workspace. `--fork`
- *   creates a new session file whose header cwd is the new workspace and copies
- *   the whole history, including the marker recorded below.
+ *   parent), records where it came from in the session, then starts a forked
+ *   pi session for it in a new herdr space labelled
+ *   `<repo-basename>-<name>`. Pi has no in-process chdir: `ctx.newSession()`
+ *   keeps the old runtime cwd, so tools would still edit the original
+ *   workspace. `--fork` creates a new session file whose header cwd is the new
+ *   workspace and copies the whole history, including the marker recorded
+ *   below. This session stays open in its own herdr space; the new space is
+ *   focused once the forked pi has been queued in it.
+ *
+ *   The command is only registered when pi is running inside a herdr pane
+ *   (`HERDR_ENV=1`); outside herdr there is no space to create, so
+ *   `/workspace` does not exist at all. The new pi is launched with
+ *   `herdr pane run` rather than `herdr agent start`: `agent start` requires
+ *   the pane's shell to own the foreground with no other foreground process,
+ *   which this user's zsh does not satisfy (its git-status-daemon shows up
+ *   as a foreground process, so `agent start` returns `agent_pane_busy` at a
+ *   clean prompt). `pane run` submits the command to the new space's root
+ *   pane shell directly, and herdr still detects the pi that starts there.
  *
  * /apply
  *   Only registered (and only effective) in a workspace spawned by /workspace.
@@ -17,28 +29,6 @@
  *   (`jj duplicate @ --onto <original change id>`), then starts a fresh empty
  *   `@` in the spawned workspace so a second /apply does not re-duplicate the
  *   same changes. The spawned workspace and session are left in place.
- *
- * The child pi must not start while this pi is still shutting down: both
- * processes share one TTY, and shutdown drains input for up to a second
- * then restores the terminal (cooked mode, alt-screen off, Kitty/mouse
- * modes off) - starting the child first lets that restore clobber the
- * child's just-initialized terminal state, so the first keystrokes are
- * lost or kill it. So /workspace spawns a launcher that waits for this
- * process to exit and only then starts the child pi.
- *
- * The launcher must also own the TTY's foreground process group. When pi
- * runs from a shell it shares the shell's foreground group; a detached
- * (setsid) child sits in a background group, and tty reads from a
- * background group fail with EAGAIN (the SIGTTIN rule), so the child
- * pi would spin on an always-readable but unreadable stdin and never
- * see a keystroke. The launcher therefore stays in this process's
- * session, remembers the foreground group, steals it with tcsetpgrp
- * once this process exits, runs the child pi as its child (not exec,
- * so it can hand the foreground group back and wake the shell with
- * SIGCONT when pi quits), and restores the previous foreground group.
- * The shell is stopped (SIGSTOP) for the duration: an interactive shell
- * blocked in read() re-steals the foreground as soon as tcsetpgrp
- * interrupts it, which would put the child back in a background group.
  *
  * The "spawned by /workspace" state is a `jj-workspace` custom session entry
  * appended before the fork, so it survives in the forked session and is found
@@ -58,12 +48,11 @@
  *
  * Project trust is keyed by directory in trust.json, so the sibling workspace
  * would prompt again even when the origin is trusted. `carryProjectTrust`
- * copies a saved trust for the origin root onto the workspace, and the child
- * is spawned with `--approve` when this session is trusted, so session-only
+ * copies a saved trust for the origin root onto the workspace, and the forked
+ * pi is started with `--approve` when this session is trusted, so session-only
  * trust carries over too.
  */
 
-import { spawn } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -204,6 +193,49 @@ async function runJj(
 		throw new Error(`jj ${args.join(" ")} failed${detail ? `:\n${detail}` : ""}`);
 	}
 	return result.stdout.trim();
+}
+
+/** True when pi is running inside a herdr-managed pane. */
+function insideHerdr(): boolean {
+	return process.env.HERDR_ENV === "1";
+}
+
+async function runHerdr(pi: ExtensionAPI, args: string[]): Promise<string> {
+	const result = await pi.exec("herdr", args, { timeout: 30_000 });
+	if (result.code !== 0) {
+		const detail = (result.stderr || result.stdout || "").trim();
+		throw new Error(`herdr ${args.join(" ")} failed${detail ? `:\n${detail}` : ""}`);
+	}
+	return result.stdout.trim();
+}
+
+interface HerdrWorkspaceCreated {
+	workspaceId: string;
+	paneId: string;
+}
+
+/** Extract the new workspace and its root pane from `herdr workspace create` output. */
+function parseHerdrWorkspaceCreated(stdout: string): HerdrWorkspaceCreated {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(stdout) as unknown;
+	} catch {
+		throw new Error(`herdr workspace create returned non-JSON output: ${stdout.trim().slice(0, 200)}`);
+	}
+	const result = isRecord(parsed) ? parsed.result : undefined;
+	const workspace = isRecord(result) ? result.workspace : undefined;
+	const rootPane = isRecord(result) ? result.root_pane : undefined;
+	const workspaceId = isRecord(workspace) ? workspace.workspace_id : undefined;
+	const paneId = isRecord(rootPane) ? rootPane.pane_id : undefined;
+	if (typeof workspaceId !== "string" || !workspaceId || typeof paneId !== "string" || !paneId) {
+		throw new Error(`herdr workspace create returned no workspace/pane ids: ${stdout.trim().slice(0, 200)}`);
+	}
+	return { workspaceId, paneId };
+}
+
+/** Quote a value for the shell in the new pane (`herdr pane run` submits shell text). */
+function shellQuote(value: string): string {
+	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 /**
@@ -360,15 +392,24 @@ export default function jjWorkspaceExtension(pi: ExtensionAPI) {
 		ctx.ui.setStatus(STATUS_KEY, undefined);
 	});
 
-	pi.registerCommand("workspace", {
-		description: "Create a sibling jj workspace and move this session into it: /workspace [name]",
-		handler: workspaceHandler,
-	});
+	// /workspace needs a herdr space to start the forked session in, so only
+	// register it inside herdr; outside herdr the command is absent entirely.
+	if (insideHerdr()) {
+		pi.registerCommand("workspace", {
+			description:
+				"Create a sibling jj workspace and start a forked pi session for it in a new herdr space: /workspace [name]",
+			handler: workspaceHandler,
+		});
+	}
 
 	async function workspaceHandler(args: string, ctx: ExtensionCommandContext): Promise<void> {
 		try {
 			if (ctx.mode !== "tui") {
 				ctx.ui.notify("jj-workspace: /workspace requires interactive (TUI) mode", "error");
+				return;
+			}
+			if (!insideHerdr()) {
+				ctx.ui.notify("jj-workspace: /workspace requires running inside herdr", "error");
 				return;
 			}
 			await ctx.waitForIdle();
@@ -421,7 +462,7 @@ export default function jjWorkspaceExtension(pi: ExtensionAPI) {
 			// new workspace shares it with the original working-copy commit.
 			await runJj(pi, ["workspace", "add", destination, "--name", name, "-r", "@-"], ctx.cwd);
 
-			// Append before spawning so `pi --fork` copies the marker into the new
+			// Append before starting the forked pi so `pi --fork` copies the marker into the new
 			// session file (pi.appendEntry writes synchronously).
 			pi.appendEntry(SPAWN_CUSTOM_TYPE, {
 				version: 1,
@@ -440,78 +481,40 @@ export default function jjWorkspaceExtension(pi: ExtensionAPI) {
 
 			carryProjectTrust(ctx, originRoot, destination);
 
-			// --approve carries session-only/CLI trust into the child; a saved
+			// --approve carries session-only/CLI trust into the forked pi; a saved
 			// trust carried above covers future sessions in this workspace.
-			// Hand off through a launcher instead of spawning pi directly:
-			// the launcher waits until this process exits (the shutdown below
-			// restores the terminal, which must finish before the child
-			// initializes its own TUI on the same TTY), then steals the
-			// foreground process group and runs pi in the new workspace.
-			// The 10s bound only fires if shutdown somehow never completes,
-			// so the child still starts.
-			const launcherScript = `
-# tcsetpgrp from a background group generates SIGTTOU to the caller, so
-# block SIGTTOU/SIGTTIN around it or the helper stops instead of stealing.
-set_fg_self() {
-	python3 -c 'import os, signal; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTTOU, signal.SIGTTIN]); os.tcsetpgrp(0, os.getpgrp()); signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTTOU, signal.SIGTTIN])' 2>/dev/null && return 0
-	perl -e 'local $SIG{TTOU} = "IGNORE"; local $SIG{TTIN} = "IGNORE"; ioctl(STDIN, 0x540E, pack("i", getpgrp()))' 2>/dev/null && return 0
-	return 1
-}
-set_fg() {
-	python3 -c 'import os, signal, sys; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTTOU, signal.SIGTTIN]); os.tcsetpgrp(0, int(sys.argv[1])); signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTTOU, signal.SIGTTIN])' "$1" 2>/dev/null && return 0
-	perl -e 'local $SIG{TTOU} = "IGNORE"; local $SIG{TTIN} = "IGNORE"; ioctl(STDIN, 0x540E, pack("i", $ARGV[0]))' "$1" 2>/dev/null && return 0
-	return 1
-}
-get_fg() {
-	python3 -c 'import os; print(os.tcgetpgrp(0))' 2>/dev/null && return 0
-	perl -e 'my $b = pack("i", 0); ioctl(STDIN, 0x540F, $b) and print unpack("i", $b)' 2>/dev/null
-}
-parent=$PPID
-i=0; while kill -0 "$parent" 2>/dev/null && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
-cd "$3" || exit 1
-# The parent has exited, so the shell owns the foreground again. Stop it
-# (SIGSTOP cannot be ignored or fought over) and take the foreground:
-# left running, the shell re-steals it on the next read, and tty reads
-# from a background group fail, so the child pi would never see input.
-fg_pgrp=$(get_fg)
-kill -STOP "-$fg_pgrp" 2>/dev/null || true
-set_fg_self
-if [ "$4" = "1" ]; then
-	"$1" --fork "$2" --approve
-else
-	"$1" --fork "$2"
-fi
-status=$?
-if [ -n "$fg_pgrp" ]; then
-	set_fg "$fg_pgrp"
-	kill -CONT "-$fg_pgrp" 2>/dev/null || true
-fi
-exit $status
-`;
-			const launcher = spawn(
-				"sh",
-				[
-					"-c",
-					launcherScript,
-					"sh",
-					resolvePiBinary(),
-					sessionFile,
+			// Create a new herdr space for the workspace and start the forked pi
+			// in its root pane. This session stays open here; only the new space
+			// is focused, once the pi command has been queued in it.
+			const spaceName = `${basename(originRoot)}-${name}`;
+			const created = parseHerdrWorkspaceCreated(
+				await runHerdr(pi, [
+					"workspace",
+					"create",
+					"--cwd",
 					destination,
-					ctx.isProjectTrusted() ? "1" : "0",
-				],
-				{
-					// Not detached: the launcher must stay in this process's
-					// session so it can take over the TTY's foreground group.
-					detached: false,
-					stdio: "inherit",
-					env: process.env,
-				},
+					"--label",
+					spaceName,
+					"--no-focus",
+				]),
 			);
-			launcher.on("error", () => {});
-			launcher.unref();
-
-			ctx.ui.notify(`jj-workspace: moving session to ${destination}`, "info");
-			ctx.shutdown();
+			const piCommand = [
+				shellQuote(resolvePiBinary()),
+				"--fork",
+				shellQuote(sessionFile),
+				...(ctx.isProjectTrusted() ? ["--approve"] : []),
+			].join(" ");
+			await runHerdr(pi, ["pane", "run", created.paneId, piCommand]);
+			let focused = true;
+			try {
+				await runHerdr(pi, ["workspace", "focus", created.workspaceId]);
+			} catch {
+				focused = false;
+			}
+			ctx.ui.notify(
+				`jj-workspace: started pi in herdr space ${spaceName} (${destination})${focused ? "" : " (could not focus it)"}`,
+				focused ? "info" : "warning",
+			);
 		} catch (error) {
 			notifyError(ctx, error);
 		}
