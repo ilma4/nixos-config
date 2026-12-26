@@ -30,6 +30,11 @@ in {
           navigate_workspace_up = ["up" "shift+k"];
           navigate_workspace_down = ["down" "shift+j"];
         };
+        ui = {
+          # Create new tabs immediately with generated (numbered) names
+          # instead of prompting for a name first.
+          prompt_new_tab_name = false;
+        };
       };
     };
   };
