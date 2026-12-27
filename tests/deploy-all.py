@@ -104,10 +104,10 @@ class DeploymentTest(unittest.TestCase):
                 core.run("jj", "git", "init", f"--{mode}", stdout=subprocess.DEVNULL)
                 config.write_text("selected revision\n")
                 core.run("jj", "commit", "-m", "workspace test", stdout=subprocess.DEVNULL)
-                expected = repo.parent_revision()
+                expected = repo.revision_at("@-")
                 config.write_text("newer revision\n")
                 core.run("jj", "commit", "-m", "newer revision", stdout=subprocess.DEVNULL)
-                current = repo.parent_revision()
+                current = repo.revision_at("@-")
                 repository = Path(repo.jj("git", "root")).resolve()
                 config.write_text("uncommitted edit\n")
                 with repo.flake_ref(current) as flake:
@@ -130,8 +130,29 @@ class DeploymentTest(unittest.TestCase):
                 self.assertFalse(workspace.exists())
                 self.assertNotIn(workspace.parent.name, repo.jj("workspace", "list"))
                 self.assertFalse(list((repository / "worktrees").glob("*")))
-                self.assertEqual(repo.parent_revision(), current)
+                self.assertEqual(repo.working_copy(), (current, True))
                 self.assertEqual(config.read_text(), "uncommitted edit\n")
+
+    @unittest.skipUnless(shutil.which("jj"), "requires Jujutsu")
+    def test_revision_check_snapshots_once_when_clean_and_reports_untracked_paths(self):
+        source = self.home / "repo"
+        source.mkdir()
+        with patch.object(core, "ROOT", source):
+            core.run("jj", "git", "init", "--colocate", stdout=subprocess.DEVNULL)
+            expected = repo.revision_at("@-")
+            with patch.object(repo, "jj", wraps=repo.jj) as jj:
+                self.assertEqual(repo.clean_revision(), expected)
+            self.assertEqual(jj.call_count, 1)
+
+            (source / "extra.nix").touch()
+            self.assertEqual(repo.working_copy(), (expected, True))
+            with self.assertRaisesRegex(core.DeployError, "A extra.nix"):
+                repo.clean_revision()
+
+    def test_revision_check_rejects_multiple_parents(self):
+        with patch.object(repo, "jj", return_value=f"true\n{REVISION}\n{'b' * 40}"):
+            with self.assertRaisesRegex(core.DeployError, "Expected exactly one commit at @-"):
+                repo.clean_revision()
 
     def test_parent_flag_forwards_parent_revision_and_status_options(self):
         with (
@@ -392,6 +413,29 @@ class DeploymentTest(unittest.TestCase):
                 deploy.deploy_targets(selection, self.cache_file, {}, False, [])
                 self.assertEqual(tuple(job.name for job in execute.call_args.args[0]), names)
 
+    def test_explicit_key_plans_share_nix_evaluations_within_each_plan(self):
+        values = {
+            "main-pub-keys": [device_key(b"a")],
+            "protected-ssh-keys": {},
+            "github-pub-keys": [device_key(b"b")],
+        }
+        with (
+            patch.object(repo, "clean_revision", return_value=REVISION),
+            patch.object(core, "output", side_effect=lambda *args: json.dumps(values[args[-1]])) as output,
+            patch.object(deploy, "execute_plan", return_value=0) as execute,
+        ):
+            for selection, names in (("keys", None), ("deploy", cfg.KEY_JOBS)):
+                with self.subTest(selection=selection):
+                    output.reset_mock()
+                    self.assertEqual(deploy.deploy_targets(
+                        selection, self.cache_file, {}, False, [], names=names,
+                    ), 0)
+                    jobs = execute.call_args.args[0]
+                    self.assertEqual(tuple(job.name for job in jobs), cfg.KEY_JOBS)
+                    self.assertCountEqual([call.args[-1] for call in output.call_args_list], values.keys())
+                    self.assertEqual(jobs[0].desired["keys"], ssh_keys.key_fingerprint(values["main-pub-keys"]))
+                    values["main-pub-keys"] = [device_key(b"c")]
+
     def test_expand_targets_groups_leaves_aliases_and_dedup(self):
         audit = ("nas-zed", f"{cfg.LOCAL}-zed")
         with patch.object(inventory, "audit_targets", return_value=audit):
@@ -465,13 +509,13 @@ class DeploymentTest(unittest.TestCase):
 
     def test_show_status_with_names_only_reports_those_targets(self):
         with (
-            patch.object(repo, "parent_revision", return_value=REVISION),
-            patch.object(repo, "jj", return_value=""),
+            patch.object(repo, "working_copy", return_value=(REVISION, True)),
             patch.object(targets, "target_job", side_effect=lambda name, _: targets.Job(name, {}, lambda: None)),
             patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
         ):
             self.assertEqual(deploy.show_status(self.cache_file, {}, names=("nas",)), 0)
         self.assertIn("nas", stdout.getvalue())
+        self.assertIn("Working copy is dirty", stdout.getvalue())
         self.assertNotIn("tailscale", stdout.getvalue())
 
     def test_device_cleanup_waits_for_add_and_keeps_unapproved_duplicates(self):
@@ -919,8 +963,7 @@ class DeploymentTest(unittest.TestCase):
 
     def test_cached_status_skips_desired_derivation_for_unrecorded_targets(self):
         with (
-            patch.object(repo, "parent_revision", return_value=REVISION),
-            patch.object(repo, "jj", return_value=""),
+            patch.object(repo, "working_copy", return_value=(REVISION, False)),
             patch.object(targets, "target_job") as target_job,
             patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
         ):
@@ -1259,8 +1302,7 @@ class DeploymentTest(unittest.TestCase):
             patch.object(cfg, "HOSTS", ()),
             patch.object(cfg, "EXTRAS", (job.name,)),
             patch.object(targets, "target_job", return_value=job),
-            patch.object(repo, "parent_revision", return_value=REVISION),
-            patch.object(repo, "jj", return_value=""),
+            patch.object(repo, "working_copy", return_value=(REVISION, False)),
             patch.object(targets, "live_status", return_value=("deployed", "")) as live,
         ):
             self.assertEqual(deploy.deployment_plan((job.name,), REVISION, self.cache_file, cache, []), [])
@@ -1278,8 +1320,7 @@ class DeploymentTest(unittest.TestCase):
         with (
             patch.object(cfg, "HOSTS", ()),
             patch.object(cfg, "EXTRAS", (name,)),
-            patch.object(repo, "parent_revision", return_value=REVISION),
-            patch.object(repo, "jj", return_value=""),
+            patch.object(repo, "working_copy", return_value=(REVISION, False)),
             patch.object(targets, "extra_job", return_value=job),
             patch.object(targets, "live_status", return_value=("pending", "1 main key missing")) as live,
             patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
@@ -1313,8 +1354,7 @@ class DeploymentTest(unittest.TestCase):
             patch.object(cfg, "HOSTS", ()),
             patch.object(cfg, "EXTRAS", ("bc250-keys", "bc250-keys-remove-extra", "hetzner-keys",
                                            cfg.GITHUB_KEY_JOB, "github-keys-remove-extra")),
-            patch.object(repo, "parent_revision", return_value=REVISION),
-            patch.object(repo, "jj", return_value=""),
+            patch.object(repo, "working_copy", return_value=(REVISION, False)),
             patch.object(ssh_keys, "public_keys", return_value=keys),
             patch.object(ssh_keys, "live_authorized_keys", side_effect=lambda name: (
                 f"{first} remote comment\n{options} {second}\n{fourth} old key\ninvalid line\n"
@@ -1356,9 +1396,8 @@ class DeploymentTest(unittest.TestCase):
             patch.object(inventory, "local_output", return_value="msi-modern"),
             patch.object(cfg, "HOSTS", ()),
             patch.object(cfg, "EXTRAS", ()),
-            patch.object(repo, "parent_revision", return_value=REVISION),
+            patch.object(repo, "working_copy", return_value=(REVISION, False)),
             patch.object(repo, "clean_revision", return_value=REVISION),
-            patch.object(repo, "jj", return_value=""),
             patch.object(inventory, "audit_settings", return_value={"home": str(self.home)}),
             patch.object(inventory, "audit_probe", return_value=json.dumps(
                 [str(self.home), {"Extensions": ["extra-extension"]}]
@@ -1401,8 +1440,7 @@ class DeploymentTest(unittest.TestCase):
         with (
             patch.object(cfg, "HOSTS", ()),
             patch.object(cfg, "EXTRAS", (name,)),
-            patch.object(repo, "parent_revision", return_value=REVISION),
-            patch.object(repo, "jj", return_value=""),
+            patch.object(repo, "working_copy", return_value=(REVISION, False)),
             patch.object(targets, "extra_job", return_value=job),
             patch.object(targets, "live_status", side_effect=core.DeployError("invalid response")),
             patch.object(sys, "stdout", new_callable=io.StringIO),
@@ -1416,8 +1454,7 @@ class DeploymentTest(unittest.TestCase):
         with (
             patch.object(cfg, "HOSTS", names),
             patch.object(cfg, "EXTRAS", ()),
-            patch.object(repo, "parent_revision", return_value=REVISION),
-            patch.object(repo, "jj", return_value=""),
+            patch.object(repo, "working_copy", return_value=(REVISION, False)),
             patch.object(targets, "target_job", side_effect=lambda name, rev: targets.Job(name, {}, lambda: None)),
             patch.object(targets, "live_status", side_effect=[
                 ("deployed", "up to date"), ("pending", "files differ"),

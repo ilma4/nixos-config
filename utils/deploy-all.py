@@ -169,7 +169,7 @@ def check_targets(names, revision, path, cache, *, reuse_tailscale=False):
 
 
 def show_status(path, cache, *, refresh=False, audit=None, names=None):
-    revision = repo.parent_revision()
+    revision, dirty = repo.working_copy()
     if names is not None:
         selected = tuple(names)
     elif audit:
@@ -178,7 +178,7 @@ def show_status(path, cache, *, refresh=False, audit=None, names=None):
         selected = all_target_names()
     print(f"Live status (last success dates from {path})" if refresh
           else f"Cached status (not a live check): {path}", flush=True)
-    if repo.jj("diff", "--summary", "--color", "never"):
+    if dirty:
         print("Working copy is dirty: Nix hosts and the recovery release use @-; other inputs use this checkout.")
     if refresh:
         checks = check_targets(selected, revision, path, cache)
@@ -304,14 +304,21 @@ def deploy(selection, path, cache, *, yes=False, refresh=False, selected_hosts=N
             print("  Nothing deployed.", flush=True)
 
 
+def extra_jobs(names, revision):
+    # Reuse common Nix evaluations only while building this plan. Apply
+    # workers still derive the current inputs independently before deploying.
+    with core.shared_inputs():
+        return [targets.extra_job(name, revision) for name in names]
+
+
 def deploy_targets(selection, path, cache, yes, summary, *, refresh=False, selected_hosts=None, names=None):
     revision = repo.clean_revision()
     if names is not None and not any(name in cfg.NIX_HOSTS or inventory.is_audit(name) for name in names):
         # Explicitly named extras only: deploy directly, without a preflight
         # check, as a bare leaf/group target did before (e.g. `deploy recovery`).
-        jobs = [targets.extra_job(name, revision) for name in names]
+        jobs = extra_jobs(names, revision)
     elif selection not in (None, "deploy", "hosts"):
-        jobs = [targets.extra_job(name, revision) for name in cfg.KEY_SELECTIONS.get(selection, (selection,))]
+        jobs = extra_jobs(cfg.KEY_SELECTIONS.get(selection, (selection,)), revision)
     else:
         # The default, `hosts`, and any selection with a Nix host or audit
         # target: check live, then offer only the pending targets.

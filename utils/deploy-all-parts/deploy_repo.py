@@ -17,8 +17,17 @@ def revision_at(revset):
     return revision
 
 
-def parent_revision():
-    return revision_at("@-")
+def working_copy():
+    # Read cleanliness and the parent from the same Jujutsu snapshot.
+    state, *parents = jj(
+        "log", "--no-graph", "--color", "never", "-r", "@",
+        "-T", 'self.empty() ++ "\\n" ++ self.parents().map(|p| p.commit_id()).join("\\n")',
+    ).split("\n")
+    if len(parents) != 1 or not cfg.REV_RE.fullmatch(parents[0]):
+        raise core.DeployError("Expected exactly one commit at @-.")
+    if state not in ("true", "false"):
+        raise core.DeployError("Could not determine whether the Jujutsu working copy is clean.")
+    return parents[0], state == "false"
 
 
 @contextmanager
@@ -51,9 +60,11 @@ def revision_workspace(revset):
 
 
 def clean_revision():
-    if changes := jj("diff", "--summary", "--color", "never"):
+    revision, dirty = working_copy()
+    if dirty:
+        changes = jj("diff", "--summary", "--color", "never")
         raise core.DeployError(f"Repository has uncommitted or untracked changes:\n{changes}")
-    return parent_revision()
+    return revision
 
 
 def check_revision(expected):
