@@ -498,14 +498,23 @@ class DeploymentTest(unittest.TestCase):
         plan.assert_not_called()
         self.assertEqual(tuple(job.name for job in execute.call_args.args[0]), ("tailscale", "kindle"))
 
-    def test_deploy_targets_named_host_uses_preflight(self):
-        with (
-            patch.object(repo, "clean_revision", return_value=REVISION),
-            patch.object(deploy, "deployment_plan", return_value=[]) as plan,
+    def test_named_host_uses_preflight_with_or_without_deploy_mode(self):
+        for args, expected in (
+            (["quicksilver"], ["quicksilver"]),
+            (["deploy", "quicksilver"], ["quicksilver"]),
+            (["tailscale", "quicksilver"], ["tailscale", "quicksilver"]),
         ):
-            self.assertEqual(deploy.deploy_targets("deploy", self.cache_file, {}, False, [], names=("nas",)), 0)
-        plan.assert_called_once()
-        self.assertEqual(plan.call_args.args[0], ["nas"])
+            with (
+                self.subTest(args=args),
+                patch.object(sys, "argv", ["deploy-all.py", *args]),
+                patch.object(cfg, "LOCAL", "local:msi-modern"),
+                patch.object(storage, "cache_file", return_value=self.cache_file),
+                patch.object(repo, "clean_revision", return_value=REVISION),
+                patch.object(deploy, "deployment_plan", return_value=[]) as plan,
+            ):
+                self.assertEqual(deploy.main(), 0)
+                plan.assert_called_once()
+                self.assertEqual(plan.call_args.args[0], expected)
 
     def test_show_status_with_names_only_reports_those_targets(self):
         with (

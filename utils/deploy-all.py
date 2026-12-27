@@ -323,7 +323,7 @@ def deploy_targets(selection, path, cache, yes, summary, *, refresh=False, selec
         # Explicitly named extras only: deploy directly, without a preflight
         # check, as a bare leaf/group target did before (e.g. `deploy recovery`).
         jobs = extra_jobs(names, revision)
-    elif selection not in (None, "deploy", "hosts"):
+    elif names is None and selection not in (None, "deploy", "hosts"):
         jobs = extra_jobs(cfg.KEY_SELECTIONS.get(selection, (selection,)), revision)
     else:
         # The default, `hosts`, and any selection with a Nix host or audit
