@@ -71,15 +71,16 @@ _deploy-all.py() {
 
   specs=(
     '(-h --help)'{-h,--help}'[show help and exit]'
+    '--non-interactive[force plain logs without prompts even on a terminal]'
     '(--parent)--revision=[use a temporary workspace at the selected revision]:revision:_deploy_all_revisions'
     '(--revision)--parent[use the parent revision (@-)]'
   )
   case $target in
-    ''|status|deploy) specs+=('(--yes --host)--refresh[check live status or force a live Tailscale preflight check]') ;;
+    ''|status|deploy) specs+=('(--host)--refresh[check live status or force a live Tailscale preflight check]') ;;
   esac
   case $target in
-    ''|deploy|hosts|keys|bc250-keys|keenetic-keys|hetzner-keys|github-keys|keys-remove-extra|*-keys-remove-extra)
-      specs+=('(--refresh)--yes[skip host plan prompts; key removals still require approval]') ;;
+    status|zed|pi) ;;
+    *) specs+=('--yes[approve deployment; required in non-interactive mode]') ;;
   esac
   case $target in
     hosts) specs+=('(--refresh)*--host=[select a host for the host-only plan]:host:($host_choices)') ;;

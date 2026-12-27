@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from deploy_mux import WORKER_PENDING, WORKER_UNAVAILABLE, color_state, multiplex, target_groups
+from deploy_mux import WORKER_PENDING, WORKER_UNAVAILABLE, color_state as terminal_color, multiplex, target_groups
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "deploy-all-parts"))
 
@@ -22,6 +22,10 @@ import deploy_hosts as hosts
 import deploy_jobs as targets
 import deploy_repo as repo
 import deploy_tailscale as tailscale
+
+
+def color_state(state, label):
+    return label if core.non_interactive.get() else terminal_color(state, label)
 
 
 def deployment_groups():
@@ -257,7 +261,7 @@ def deployment_plan(names, revision, path, cache, summary, *, refresh=False):
                         candidates.append(job)
                     else:
                         detail += "; not offered automatically (use the explicit recovery command)"
-            elif state == "unavailable":
+            if state == "unavailable" or (state == "unknown" and core.non_interactive.get()):
                 summary.append((name, state, detail))
             source = f" (cached, {check['checked_at']})" if check.get("cached") else ""
             print(f"  {name}: {color_state(state, state)}{source}" + (f" — {detail}" if detail else ""), flush=True)
@@ -337,6 +341,8 @@ def deploy_targets(selection, path, cache, yes, summary, *, refresh=False, selec
         # Don't start a second switch via SSH when running on that host.
         local_host = cfg.LOCAL.removeprefix("local:").split(".")[0]
         selected = [name for name in selected if name not in cfg.NIX_HOSTS or name != local_host]
+        if core.non_interactive.get():
+            selected = [name for name in selected if name not in cfg.KEY_CLEANUP_JOBS]
         candidates = deployment_plan(selected, revision, path, cache, summary, refresh=refresh)
         if candidates and not (yes or sys.stdin.isatty()):
             raise core.DeployError("No changes applied. Use a terminal to approve the plan, or rerun with --yes.")
@@ -353,10 +359,19 @@ def deploy_targets(selection, path, cache, yes, summary, *, refresh=False, selec
                 summary.append((job.name, "skipped", "not approved"))
         if not jobs:
             print("Nothing selected; nothing was pushed or deployed.")
-            return 0
+            return deployment_exit(0, summary)
     repo.check_revision(revision)
     with tempfile.TemporaryDirectory(prefix="i4-deploy-plan-") as tmp:
-        return execute_plan(jobs, revision, path, cache, summary, Path(tmp))
+        result = execute_plan(jobs, revision, path, cache, summary, Path(tmp))
+        return deployment_exit(result, summary)
+
+
+def deployment_exit(result, summary):
+    if not result and core.non_interactive.get():
+        # A successful local rebuild can replace an unknown preflight state.
+        latest = {name: state for name, state, _ in summary}
+        return int(any(state in cfg.STATUS_ERRORS for state in latest.values()))
+    return result
 
 
 PUSH = "origin/main"
@@ -374,7 +389,7 @@ def execute_plan(jobs, revision, path, cache, summary, directory):
         if job.name == "tailscale":
             saved = directory / "terraform.plan"
             core.run(*tailscale.terraform_command("save-plan"), str(saved), env=tailscale.terraform_environment())
-            if not core.confirm("Apply this Tailscale plan?", default=True):
+            if not core.non_interactive.get() and not core.confirm("Apply this Tailscale plan?", default=True):
                 summary.append((job.name, "skipped", "plan not approved"))
                 continue
             review = {"plan": str(saved)}
@@ -413,14 +428,23 @@ def run_workers(plan, path, revision, deps, history, *, operation, specs=None):
                          if operation == "refresh" and cleanup in deps and add in deps]
     plan.write_text(json.dumps(dict(root=str(core.ROOT), source=str(core.WORKSPACE_SOURCE or ""),
                                     revision=revision, cache=str(path), operation=operation, specs=specs,
-                                    shared_key_checks=shared_key_checks)))
+                                    shared_key_checks=shared_key_checks,
+                                    non_interactive=core.non_interactive.get())))
     commands = {name: [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(plan), name]
                 for name in deps}
-    return multiplex(commands, deps, history, groups=deployment_groups())
+    return multiplex(commands, deps, history, groups=deployment_groups(), plain=core.non_interactive.get())
 
 
 def worker(plan, name):
     data = json.loads(plan.read_text())
+    token = core.non_interactive.set(data.get("non_interactive", False))
+    try:
+        return run_worker(plan, name, data)
+    finally:
+        core.non_interactive.reset(token)
+
+
+def run_worker(plan, name, data):
     core.ROOT = Path(data["root"])
     core.WORKSPACE_SOURCE = Path(data["source"]) if data["source"] else None
     revision = data["revision"]
@@ -472,6 +496,8 @@ def main():
                         help="check live status or force a live Tailscale check during deployment preflight")
     parser.add_argument("--yes", action="store_true",
                         help="approve the deployment plan; extra keys always require individual approval")
+    parser.add_argument("--non-interactive", action="store_true",
+                        help="force plain logs without prompts (automatic if stdin or stdout is not a terminal)")
     revision = parser.add_mutually_exclusive_group()
     revision.add_argument("--revision", metavar="REVSET",
                           help="run in a temporary workspace at the selected Jujutsu revision")
@@ -505,6 +531,20 @@ def main():
         parser.error("--refresh is only supported with status or deploy")
     if args.yes and mode == "status":
         parser.error("--yes requires a deployment target")
+    non_interactive = args.non_interactive or not (sys.stdin.isatty() and sys.stdout.isatty())
+    if non_interactive and mode != "status":
+        if not args.yes:
+            parser.error("non-interactive deployments require --yes")
+        if any(name == "keys-remove-extra" or name in cfg.KEY_CLEANUP_JOBS for name in requested):
+            parser.error("key removal requires interactive per-key approval")
+    token = core.non_interactive.set(non_interactive)
+    try:
+        return run_command(args, selection, mode, refresh, names, selected_hosts)
+    finally:
+        core.non_interactive.reset(token)
+
+
+def run_command(args, selection, mode, refresh, names, selected_hosts):
     path = storage.cache_file()
     checkout = repo.revision_workspace(args.revision) if args.revision is not None else nullcontext()
     try:

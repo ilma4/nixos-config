@@ -82,6 +82,8 @@ def prepare_publish(expected):
         if core.WORKSPACE_SOURCE is not None:
             raise core.DeployError("The selected revision does not contain origin/main. "
                               "Select a newer revision; nothing was pushed.")
+        if core.non_interactive.get():
+            raise core.DeployError("Rebase onto origin/main separately and rerun; nothing was pushed.")
         if not core.confirm("Rebase local changes onto origin/main first?", default=True):
             raise core.DeployError("Deployment cancelled; nothing was pushed.")
         core.run("jj", "rebase", "-r", "main@origin..@", "--onto", "main@origin")

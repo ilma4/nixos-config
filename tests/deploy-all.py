@@ -65,7 +65,7 @@ class DeploymentTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, PATH=f"{self.home}{os.pathsep}{os.environ['PATH']}"))
         # Run worker entry points in this interpreter so deployment commands
         # remain mocked. The dashboard integration tests use real subprocesses.
-        def inline_workers(commands, deps, history, *, groups):
+        def inline_workers(commands, deps, history, *, groups, plain):
             states = {}
             while len(states) != len(commands):
                 for name, cmd in commands.items():
@@ -170,6 +170,8 @@ class DeploymentTest(unittest.TestCase):
             with (
                 self.subTest(args=args),
                 patch.object(sys, "argv", ["deploy-all.py", *args]),
+                patch.object(sys.stdin, "isatty", return_value=True),
+                patch.object(sys.stdout, "isatty", return_value=True),
                 patch.object(storage, "cache_file", return_value=self.cache_file),
                 patch.object(deploy, "deploy", return_value=0) as rollout,
             ):
@@ -454,6 +456,8 @@ class DeploymentTest(unittest.TestCase):
             deploy.expand_targets(("bogus",))
 
     def test_main_forwards_named_targets_to_deploy_and_status(self):
+        self.enterContext(patch.object(sys.stdin, "isatty", return_value=True))
+        self.enterContext(patch.object(sys.stdout, "isatty", return_value=True))
         with (
             patch.object(sys, "argv", ["deploy-all.py", "deploy", "nas", "keys"]),
             patch.object(storage, "cache_file", return_value=self.cache_file),
@@ -499,6 +503,8 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(tuple(job.name for job in execute.call_args.args[0]), ("tailscale", "kindle"))
 
     def test_named_host_uses_preflight_with_or_without_deploy_mode(self):
+        self.enterContext(patch.object(sys.stdin, "isatty", return_value=True))
+        self.enterContext(patch.object(sys.stdout, "isatty", return_value=True))
         for args, expected in (
             (["quicksilver"], ["quicksilver"]),
             (["deploy", "quicksilver"], ["quicksilver"]),
@@ -833,6 +839,115 @@ class DeploymentTest(unittest.TestCase):
                         deploy.deploy("hosts", self.cache_file, {})
             publish.assert_not_called()
             apply.assert_not_called()
+
+    def test_non_interactive_rejects_unapproved_apply_and_explicit_key_removal(self):
+        self.enterContext(patch.object(sys.stdin, "isatty", return_value=True))
+        self.enterContext(patch.object(sys.stdout, "isatty", return_value=True))
+        cases = ((["deploy", "kindle"], "require --yes"),
+                 (["deploy", "all", "keys-remove-extra", "--yes"], "per-key approval"),
+                 (["bc250-keys-remove-extra", "--yes"], "per-key approval"))
+        for args, message in cases:
+            with (self.subTest(args=args), patch.object(sys, "argv", ["deploy-all.py", "--non-interactive", *args]),
+                  patch.object(sys, "stderr", new_callable=io.StringIO) as stderr,
+                  patch.object(storage, "cache_file") as cache, self.assertRaises(SystemExit) as error):
+                deploy.main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn(message, stderr.getvalue())
+            cache.assert_not_called()
+
+    def test_non_interactive_is_detected_from_either_stream(self):
+        for stdin_tty, stdout_tty in ((True, True), (True, False), (False, True), (False, False)):
+            for yes in (True, False):
+                args = ["deploy-all.py", "deploy", "kindle", *(["--yes"] if yes else [])]
+                batch = not (stdin_tty and stdout_tty)
+                with (self.subTest(stdin_tty=stdin_tty, stdout_tty=stdout_tty, yes=yes),
+                      patch.object(sys, "argv", args), patch.object(sys.stdin, "isatty", return_value=stdin_tty),
+                      patch.object(sys.stdout, "isatty", return_value=stdout_tty),
+                      patch.object(sys, "stderr", new_callable=io.StringIO) as stderr,
+                      patch.object(deploy, "run_command", side_effect=lambda *args: core.non_interactive.get()) as run):
+                    if batch and not yes:
+                        with self.assertRaises(SystemExit) as error:
+                            deploy.main()
+                        self.assertEqual(error.exception.code, 2)
+                        self.assertIn("require --yes", stderr.getvalue())
+                        run.assert_not_called()
+                    else:
+                        self.assertIs(deploy.main(), batch)
+                        run.assert_called_once()
+
+    def test_non_interactive_status_refresh_needs_no_approval(self):
+        name = "bc250-keys-remove-extra"
+        args = ["deploy-all.py", "status", "--refresh", name]
+        with (patch.object(sys, "argv", args), patch.object(storage, "cache_file", return_value=self.cache_file),
+              patch.object(repo, "working_copy", return_value=(REVISION, False)),
+              patch.object(targets, "target_job", return_value=targets.Job(name, {})),
+              patch.object(targets, "live_status", return_value=("pending", "extras found")),
+              patch.object(deploy, "apply_job") as apply,
+              patch.object(sys, "stdout", new_callable=io.StringIO) as stdout):
+            self.assertEqual(deploy.main(), 0)
+        self.assertIn("extras found", stdout.getvalue())
+        self.assertTrue(deploy.multiplex.call_args.kwargs["plain"])
+        apply.assert_not_called()
+
+    def test_non_interactive_checks_skip_cleanup_and_report_unavailable(self):
+        args = ["deploy-all.py", "deploy", "all", "--non-interactive", "--yes"]
+
+        def live(job, _entry, **kwargs):
+            self.assertTrue(core.non_interactive.get())
+            if job.name == "nas":
+                return "unavailable", "offline"
+            return ("pending", "old") if job.name == "bc250" else ("deployed", "")
+
+        with (patch.object(sys, "argv", args), patch.object(storage, "cache_file", return_value=self.cache_file),
+              patch.object(repo, "clean_revision", return_value=REVISION),
+              patch.object(targets, "target_job", side_effect=lambda name, _: targets.Job(name, {})),
+              patch.object(targets, "live_status", side_effect=live), patch.object(deploy, "apply_job") as apply,
+              patch.object(core, "confirm", side_effect=AssertionError("unexpected prompt")),
+              patch.object(sys, "stdout", new_callable=io.StringIO) as stdout):
+            apply.return_value = "updated"
+            self.assertEqual(deploy.main(), 1)
+        self.assertIn("offline", stdout.getvalue())
+        self.assertEqual(apply.call_args.args[0], "bc250")
+        checks, rollout = deploy.multiplex.call_args_list
+        self.assertTrue(checks.kwargs["plain"] and rollout.kwargs["plain"])
+        self.assertFalse(set(checks.args[1]) & cfg.KEY_CLEANUP_JOBS.keys())
+        self.assertFalse(core.non_interactive.get())
+
+    def test_non_interactive_uses_saved_tailscale_plan_without_prompting(self):
+        args = ["deploy-all.py", "deploy", "tailscale", "--non-interactive", "--yes"]
+        with (patch.object(sys, "argv", args), patch.object(storage, "cache_file", return_value=self.cache_file),
+              patch.object(repo, "clean_revision", return_value=REVISION),
+              patch.object(targets, "extra_job", return_value=targets.Job("tailscale", {})),
+              patch.object(tailscale, "terraform_command", return_value=("terraform-wrapper", "save-plan")),
+              patch.object(core, "run") as run, patch.object(deploy, "apply_job", return_value="applied") as apply,
+              patch.object(core, "confirm", side_effect=AssertionError("unexpected prompt"))):
+            self.assertEqual(deploy.main(), 0)
+        self.assertEqual(apply.call_args.args[-1], {"plan": run.call_args.args[-1]})
+        self.assertEqual(Path(run.call_args.args[-1]).name, "terraform.plan")
+
+    def test_non_interactive_preserves_command_input_and_disables_prompts(self):
+        token = core.non_interactive.set(True)
+        self.addCleanup(core.non_interactive.reset, token)
+        with patch.object(core.subprocess, "run") as run:
+            core.run("ssh", "host", "command", stdin=123, env={"CUSTOM": "1"})
+            self.assertEqual(run.call_args.args[0], ("ssh", "-o", "BatchMode=yes", "host", "command"))
+            self.assertEqual(run.call_args.kwargs["stdin"], 123)
+            env = run.call_args.kwargs["env"]
+            self.assertEqual((env["CUSTOM"], env["GIT_TERMINAL_PROMPT"], env["SSH_ASKPASS_REQUIRE"]),
+                             ("1", "0", "never"))
+            core.run("ssh", "host", "command", input=b"payload")
+            self.assertNotIn("stdin", run.call_args.kwargs)
+            core.run("jj", "git", "fetch")
+            self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+    def test_non_interactive_does_not_rebase(self):
+        token = core.non_interactive.set(True)
+        self.addCleanup(core.non_interactive.reset, token)
+        with (patch.object(repo, "check_revision"), patch.object(repo, "jj", return_value="upstream changed"),
+              patch.object(core, "run") as run, patch.object(core, "confirm", side_effect=AssertionError)):
+            with self.assertRaisesRegex(core.DeployError, "Rebase onto origin/main separately"):
+                repo.prepare_publish(REVISION)
+        run.assert_called_once_with("jj", "git", "fetch", "--remote", "origin", "--branch", "main")
 
     def test_selecting_only_an_extra_does_not_push(self):
         extra = targets.Job("keenetic-keys", {"keys": "desired"}, lambda: None)

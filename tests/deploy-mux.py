@@ -22,13 +22,13 @@ import deploy_mux
 DRIVER = """
 import json, sys
 from deploy_mux import multiplex
-commands, deps = json.loads(sys.argv[1])
-print(json.dumps(multiplex(commands, deps, [])))
+commands, deps, plain = json.loads(sys.argv[1])
+print(json.dumps(multiplex(commands, deps, [], plain=plain)))
 """
 
 
-def driver(commands, deps):
-    return [sys.executable, "-c", DRIVER, json.dumps([commands, deps])]
+def driver(commands, deps, *, plain=False):
+    return [sys.executable, "-c", DRIVER, json.dumps([commands, deps, plain])]
 
 
 def click(master, y, x):
@@ -133,12 +133,12 @@ else: sys.exit(1)
         self.assertEqual([target.tab for target in targets if target.x > 1], ["bc250", "bc250-keys", cleanup])
         self.assertTrue(any("recovery" in args[2] for args, _ in canvas.return_value.put.call_args_list))
 
-    def start_dashboard(self, name, command, env=None):
+    def start_dashboard(self, name, command, env=None, *, plain=False):
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         try:
             termios.tcsetwinsize(slave, (24, 100))
-            proc = subprocess.Popen(driver({name: command}, {name: []}), cwd=UTILS,
+            proc = subprocess.Popen(driver({name: command}, {name: []}, plain=plain), cwd=UTILS,
                                     env={**os.environ, "TERM": "xterm-256color", **(env or {})}, stdin=slave,
                                     stdout=slave, stderr=slave)
         finally:
@@ -161,6 +161,14 @@ else: sys.exit(1)
             self.assertIn(needle, transcript)
 
         return master, transcript, wait_for
+
+    def test_explicit_plain_mode_with_terminal_streams(self):
+        code = "import sys; assert not sys.stdin.isatty(); assert sys.stdin.read() == ''; print('worker log', end='')"
+        _, transcript, wait_for = self.start_dashboard("check", [sys.executable, "-c", code], plain=True)
+        wait_for(b'{"check": "completed"}')
+        self.assertIn(b"[check] worker log", transcript)
+        self.assertIn(b"check: running", transcript)
+        self.assertNotIn(b"\x1b", transcript)
 
     def fake_opener(self, directory):
         opened = directory / "opened"

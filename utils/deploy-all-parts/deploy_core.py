@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -11,6 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE_SOURCE = None
+non_interactive = contextvars.ContextVar("i4_deploy_non_interactive", default=False)
 STRICT_SSH = ("ssh", "-T", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8")
 PROBE_SSH = (*STRICT_SSH, "-o", "BatchMode=yes")
 SSH_UNREACHABLE = re.compile(
@@ -43,7 +45,21 @@ def target_unavailable(error):
     )
 
 
+def batch_environment(env):
+    if not non_interactive.get():
+        return env
+    return dict(os.environ if env is None else env, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="false", SSH_ASKPASS_REQUIRE="never",
+                GH_PROMPT_DISABLED="1", TF_IN_AUTOMATION="1", I4_DEPLOY_NON_INTERACTIVE="1",
+                TERM="dumb", NO_COLOR="1")
+
+
 def run(*args, cwd=None, **kwargs):
+    if non_interactive.get():
+        kwargs["env"] = batch_environment(kwargs.get("env"))
+        if kwargs.get("input") is None:
+            kwargs.setdefault("stdin", subprocess.DEVNULL)
+        if args[0] in ("ssh", "scp"):
+            args = (args[0], "-o", "BatchMode=yes", *args[1:])
     return subprocess.run(args, cwd=ROOT if cwd is None else cwd, check=True, **kwargs)
 
 
@@ -54,7 +70,7 @@ def output(*args):
 def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=None, env=None, binary=False):
     kwargs = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
     try:
-        result = subprocess.run(args, cwd=ROOT if cwd is None else cwd, env=env,
+        result = subprocess.run(args, cwd=ROOT if cwd is None else cwd, env=batch_environment(env),
                                 capture_output=True, text=not binary,
                                 timeout=timeout, start_new_session=detached, **kwargs)
     except subprocess.TimeoutExpired as error:
@@ -71,7 +87,7 @@ def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=None, env=
 
 
 def confirm(message, *, default=False):
-    if not sys.stdin.isatty():
+    if non_interactive.get() or not sys.stdin.isatty():
         return False
     try:
         reply = input(f"{message} {'[Y/n]' if default else '[y/N]'} ").strip().lower()

@@ -23,7 +23,11 @@ if ! command -v terraform >/dev/null 2>&1; then
     exit 1
 fi
 
-init=(terraform init -input=false -lockfile=readonly)
+output_args=()
+if [[ "${I4_DEPLOY_NON_INTERACTIVE:-}" == 1 ]]; then
+    output_args+=(-no-color)
+fi
+init=(terraform init -input=false -lockfile=readonly "${output_args[@]}")
 if [[ "$action" == validate ]]; then
     terraform fmt -check
     "${init[@]}" -backend=false
@@ -63,7 +67,7 @@ export TAILSCALE_OAUTH_CLIENT_ID="$client_id" TAILSCALE_OAUTH_CLIENT_SECRET="$cl
 case "$action" in
     plan) exec terraform plan -input=false -state="$state_file" ;;
     status) exec terraform plan -input=false -no-color -detailed-exitcode -state="$state_file" ;;
-    save-plan) exec terraform plan -input=false -state="$state_file" -out="$2" ;;
-    apply-plan) exec terraform apply -input=false -state="$state_file" "$2" ;;
+    save-plan) exec terraform plan -input=false "${output_args[@]}" -state="$state_file" -out="$2" ;;
+    apply-plan) exec terraform apply -input=false "${output_args[@]}" -state="$state_file" "$2" ;;
     deploy) exec terraform apply -input=true -auto-approve=false -state="$state_file" ;;
 esac

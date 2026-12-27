@@ -175,7 +175,7 @@ class Pane:
                                          stderr=subprocess.STDOUT, start_new_session=True)
             self.fd = self.proc.stdout.fileno()
 
-    def drain(self):
+    def drain(self, log=None):
         try:
             data = os.read(self.fd, 16384)
         except OSError as error:
@@ -185,6 +185,16 @@ class Pane:
         chunk = self.decoder.decode(data, final=not data)
         previous_tail = self.tail
         rows = (previous_tail + chunk).split("\n")
+        if log is not None:
+            self.tail = rows.pop()
+            if not data or len(self.tail) >= 65536:
+                # Do not lose the last unterminated line or buffer indefinitely.
+                rows.append(self.tail)
+                self.tail = ""
+            for row in rows:
+                if line := clean_line(row):
+                    log(line)
+            return data
         self.lines.extend(row.rstrip("\r").rsplit("\r", 1)[-1][-4096:] for row in rows[:-1])
         self.tail = rows[-1][-4096:]
         recent = ESCAPE.sub("", "\n".join(rows)[-1024:])
@@ -505,7 +515,7 @@ def draw(screen, names, panes, deps, history, selected, exit_in, offset, styles,
     return (panel_height, log_width), step, offset, targets
 
 
-def dashboard(screen, commands, deps, history, groups):
+def dashboard(screen, commands, deps, history, groups, *, plain=False):
     # `local:` jobs (host deploys and their audits) are passwordless:
     # `sudo -n update-to-latest.sh` and BatchMode probes never prompt, so
     # never show the input icon for them.
@@ -571,11 +581,12 @@ def dashboard(screen, commands, deps, history, groups):
                     redraw = True
                     name = key.data
                     pane = panes[name]
-                    data = pane.drain()
+                    log = (lambda line: print(f"[{name}] {line}", flush=True)) if plain else None
+                    data = pane.drain(log)
                     if not data:
                         selector.unregister(key.fd)
                         pane.close()
-                    elif not screen:
+                    elif not screen and not plain:
                         sys.stdout.buffer.write(data)
                         sys.stdout.buffer.flush()
                 done = all(p.state in FINAL for p in panes.values())
@@ -662,7 +673,7 @@ def dashboard(screen, commands, deps, history, groups):
     return {name: pane.state for name, pane in panes.items()}
 
 
-def multiplex(commands, deps, history, *, groups=None):
+def multiplex(commands, deps, history, *, groups=None, plain=False):
     def interrupt(signum, frame):
         raise KeyboardInterrupt
 
@@ -671,6 +682,6 @@ def multiplex(commands, deps, history, *, groups=None):
     with ExitStack() as cleanup:
         for sig in (signal.SIGHUP, signal.SIGTERM):
             cleanup.callback(signal.signal, sig, signal.signal(sig, interrupt))
-        if sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
+        if not plain and sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
             return curses.wrapper(dashboard, commands, deps, history, groups or {})
-        return dashboard(None, commands, deps, history, groups or {})
+        return dashboard(None, commands, deps, history, groups or {}, plain=plain)

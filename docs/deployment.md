@@ -95,6 +95,30 @@ hosts. Terraform plans are held in a private temporary directory until the run e
 All deployments end with a summary of completed, declined, or failed actions,
 including how many keys were added, removed, or kept.
 
+### Agents and CI
+
+If either stdin or stdout is not a terminal, the script automatically streams
+target-prefixed logs without prompts or a dashboard. This includes redirecting
+or piping stdout. If your runner allocates a terminal, pass `--non-interactive`
+to force the same behavior.
+
+```sh
+./utils/deploy-all.py status --refresh nas > status.log
+./utils/deploy-all.py deploy --yes --revision main@origin nas > deploy.log 2>&1
+```
+
+Every non-interactive deployment requires `--yes`, including when deploying
+only an extra. This approves normal changes, including applying the exact
+saved Terraform plan if Tailscale is selected. Prefer naming only the targets
+you intend to deploy. Broad selections omit key cleanup; explicitly requesting
+key removal is an error. Cached and live status do not require `--yes`.
+
+Configure credentials, SSH host trust, and any required passwordless commands
+before running in CI. The script will not rebase or open a browser to sign in.
+GitHub key changes that need a one-time login still require an interactive
+run. A failed or unavailable target returns nonzero unless it recovers during
+the run. Unrelated jobs can still succeed, so check the summary before retrying.
+
 ### Watching a rollout
 
 `deploy` (the default) and `hosts` first open the dashboard to check targets

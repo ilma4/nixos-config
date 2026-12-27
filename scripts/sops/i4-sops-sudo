@@ -50,4 +50,8 @@ if [[ ! -e "$key_file" ]]; then
   exit 1
 fi
 
-exec sudo env "SOPS_AGE_KEY_FILE=$key_file" "$sops_bin" "$@"
+sudo_args=()
+if [[ "${I4_DEPLOY_NON_INTERACTIVE:-}" == 1 ]]; then
+  sudo_args+=(-n)
+fi
+exec sudo "${sudo_args[@]}" env "SOPS_AGE_KEY_FILE=$key_file" "$sops_bin" "$@"
