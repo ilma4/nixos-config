@@ -63,7 +63,7 @@ def extra_job(name, revision):
                lambda: ssh_keys.review_keys(key_job, target, keys, protected=protected, remove_extra=remove_extra))
 
 
-def live_status(job, entry):
+def live_status(job, entry, *, read_keys=None):
     name = job.name
     if name == cfg.BC250_JOB:
         return bc250.live_bc250()
@@ -74,9 +74,9 @@ def live_status(job, entry):
     key_job = cfg.KEY_CLEANUP_JOBS.get(name, name)
     remove_extra = name in cfg.KEY_CLEANUP_JOBS
     if key_job == cfg.GITHUB_KEY_JOB:
-        return github.live_github_keys(remove_extra)
+        return github.live_github_keys(remove_extra, read_keys=read_keys)
     if key_job in cfg.KEY_JOBS:
-        return ssh_keys.live_keys(key_job, job, remove_extra)
+        return ssh_keys.live_keys(key_job, job, remove_extra, read_keys=read_keys)
     if name == "kindle":
         return kindle.live_kindle(ssh_keys.public_keys(), kindle.foot_terminfo_source(),
                                   kindle.rss_config_text())

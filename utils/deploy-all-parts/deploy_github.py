@@ -39,11 +39,15 @@ class GitHubKey:
     comment: str = ""
 
 
-def github_registered_keys(*, api=None):
+def github_registered_keys(*, api=None, read_keys=None):
     registered = {}
     for role, endpoint in GITHUB_KEY_ENDPOINTS.items():
-        pages = (github_public_key_pages(endpoint) if api is None
-                 else json.loads(api(endpoint, "--paginate", "--slurp")))
+        if api is not None:
+            pages = json.loads(api(endpoint, "--paginate", "--slurp"))
+        elif read_keys is not None:
+            pages = read_keys(role, lambda: github_public_key_pages(endpoint))
+        else:
+            pages = github_public_key_pages(endpoint)
         if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
             raise core.DeployError(f"Unexpected GitHub {role} key list.")
         installed = {}
@@ -220,9 +224,9 @@ def deploy_github_keys(keys, review=None, *, remove_extra=False):
         shutil.rmtree(directory)
 
 
-def live_github_keys(remove_extra, shared=None):
+def live_github_keys(remove_extra, shared=None, *, read_keys=None):
     keys = ssh_keys.public_keys("github-pub-keys", shared=shared)
-    registered = github_registered_keys()
+    registered = github_registered_keys(read_keys=read_keys)
     if remove_extra:
         extras = sum(len(installed.keys() - keys.keys()) for installed in registered.values())
         detail = f"{extras} extra registration(s) available for review" if extras else ""

@@ -399,10 +399,11 @@ def storage_sftp(target, port, commands):
                       "-o", "ConnectTimeout=5", "--", target, input=commands)
 
 
-def live_keys(key_job, job, remove_extra, shared=None):
+def live_keys(key_job, job, remove_extra, shared=None, *, read_keys=None):
     keys = public_keys(shared=shared)
     protected = protected_keys(key_job, shared=shared)
-    before = live_authorized_keys(key_job)
+    before = (live_authorized_keys(key_job) if read_keys is None
+              else read_keys("authorized", lambda: live_authorized_keys(key_job)))
     entries = list(authorized_key_entries(before))
     missing = missing_authorized_keys(keys, entries)
     _, updates = protected_key_plan(before, protected)

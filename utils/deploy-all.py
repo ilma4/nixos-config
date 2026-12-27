@@ -75,9 +75,9 @@ def expand_targets(requested):
     return tuple(expanded)
 
 
-def refresh_job(path, cache, job):
+def refresh_job(path, cache, job, **probe_options):
     try:
-        state, detail = targets.live_status(job, cache.get(job.name, {}))
+        state, detail = targets.live_status(job, cache.get(job.name, {}), **probe_options)
     except core.COMMAND_ERRORS as error:
         state, detail = ("unavailable" if core.target_unavailable(error) else "unknown"), str(error)
     return storage.record_observation(path, cache, job, state, detail)
@@ -108,7 +108,31 @@ def print_status(name, last, state, detail="", **kwargs):
         print(f"    {line}", flush=True)
 
 
-def refresh_worker(plan, path, revision, name):
+def shared_key_probe(path, probe):
+    # This file lives only in the private refresh directory. A failed probe is
+    # shared too, so an offline endpoint doesn't time out twice in succession.
+    with path.open("a+", encoding="utf-8") as snapshot:
+        fcntl.flock(snapshot, fcntl.LOCK_EX)
+        snapshot.seek(0)
+        try:
+            result = json.load(snapshot)
+        except json.JSONDecodeError:
+            # Empty on first use (or incomplete if the first worker was killed).
+            try:
+                result = {"value": probe()}
+            except core.COMMAND_ERRORS as error:
+                result = {"error": str(error), "unavailable": core.target_unavailable(error)}
+            payload = json.dumps(result)
+            snapshot.seek(0)
+            snapshot.truncate()
+            snapshot.write(payload)
+        if "error" in result:
+            error_type = core.TargetUnavailable if result["unavailable"] else core.DeployError
+            raise error_type(result["error"])
+        return result["value"]
+
+
+def refresh_worker(plan, path, revision, name, *, shared_key_checks=()):
     last = "read-only" if inventory.is_audit(name) else "never recorded"
     print(f"Checking {name}…", flush=True)
     try:
@@ -119,7 +143,13 @@ def refresh_worker(plan, path, revision, name):
         # once instead of once per phase.
         with core.shared_inputs():
             job = targets.target_job(name, revision)
-            check = refresh_job(path, cache, job)
+            key_job = cfg.KEY_CLEANUP_JOBS.get(name, name)
+            probe_options = {}
+            if key_job in shared_key_checks:
+                def read_keys(scope, probe):
+                    return shared_key_probe(plan.with_name(f"{key_job}.{scope}.probe"), probe)
+                probe_options["read_keys"] = read_keys
+            check = refresh_job(path, cache, job, **probe_options)
     except core.COMMAND_ERRORS as error:
         check = {"state": "unavailable" if core.target_unavailable(error) else "unknown", "detail": str(error)}
     state, detail = check["state"], check["detail"]
@@ -403,8 +433,11 @@ def result_file(plan, name):
 
 
 def run_workers(plan, path, revision, deps, history, *, operation, specs=None):
+    shared_key_checks = [add for cleanup, add in cfg.KEY_CLEANUP_JOBS.items()
+                         if operation == "refresh" and cleanup in deps and add in deps]
     plan.write_text(json.dumps(dict(root=str(core.ROOT), source=str(core.WORKSPACE_SOURCE or ""),
-                                    revision=revision, cache=str(path), operation=operation, specs=specs)))
+                                    revision=revision, cache=str(path), operation=operation, specs=specs,
+                                    shared_key_checks=shared_key_checks)))
     commands = {name: [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(plan), name]
                 for name in deps}
     return multiplex(commands, deps, history, groups=deployment_groups())
@@ -417,7 +450,7 @@ def worker(plan, name):
     revision = data["revision"]
     path = Path(data["cache"])
     if data["operation"] == "refresh":
-        return refresh_worker(plan, path, revision, name)
+        return refresh_worker(plan, path, revision, name, shared_key_checks=data.get("shared_key_checks", ()))
     if data["operation"] != "deploy":
         raise core.DeployError("Unknown worker operation")
     try:

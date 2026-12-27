@@ -572,7 +572,7 @@ class DeploymentTest(unittest.TestCase):
         def fake_extra(name, _revision):
             return targets.Job(name, {"keys": "new"}, lambda: events.append(("apply", name)))
 
-        def live(job, _entry):
+        def live(job, _entry, *, read_keys=None):
             events.append(("check", job.name))
             return ("unknown", "unreachable") if job.name == "quicksilver" else ("pending", "old")
 
@@ -1346,9 +1346,11 @@ class DeploymentTest(unittest.TestCase):
     def test_refresh_reports_key_details_in_job_output_not_the_summary_or_cache(self):
         first, second, third, fourth = (device_key(byte) for byte in (b"a", b"b", b"c", b"d"))
         keys = {first: "workstation", second: "laptop", third: "new key"}
-        auth = {first: github.GitHubKey(1, "registered workstation"),
-                fourth: github.GitHubKey(4, "retired key")}
-        signing = {key: github.GitHubKey(None) for key in keys}
+        pages = {
+            "/user/keys": [[{"key": first, "id": 1, "title": "registered workstation"},
+                            {"key": fourth, "id": 4, "title": "retired key"}]],
+            "/user/ssh_signing_keys": [[{"key": key} for key in keys]],
+        }
         options = 'from="192.0.2.0/24"'
         with (
             patch.object(cfg, "HOSTS", ()),
@@ -1356,13 +1358,12 @@ class DeploymentTest(unittest.TestCase):
                                            cfg.GITHUB_KEY_JOB, "github-keys-remove-extra")),
             patch.object(repo, "working_copy", return_value=(REVISION, False)),
             patch.object(ssh_keys, "public_keys", return_value=keys),
+            patch.object(ssh_keys, "protected_keys", return_value={}),
             patch.object(ssh_keys, "live_authorized_keys", side_effect=lambda name: (
                 f"{first} remote comment\n{options} {second}\n{fourth} old key\ninvalid line\n"
                 if name == "bc250-keys" else "\n".join(keys)
             )) as authorized,
-            patch.object(github, "github_registered_keys", return_value={
-                "authentication": auth, "signing": signing,
-            }) as registered,
+            patch.object(github, "github_public_key_pages", side_effect=pages.__getitem__) as registered,
             patch.object(core, "confirm") as confirm,
             patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
         ):
@@ -1373,7 +1374,7 @@ class DeploymentTest(unittest.TestCase):
         self.assertIn(f"restricted: {ssh_keys.key_label(second)}  'laptop'  (options: {options!r})", logs)
         self.assertIn(f"missing: {ssh_keys.key_label(third)}  'new key'", logs)
         self.assertIn(f"extra: {ssh_keys.key_label(fourth)}  'old key'", logs)
-        self.assertIn("1 unrecognized line(s)", logs)
+        self.assertIn("1 line(s) not parsed as OpenSSH keys", logs)
         self.assertNotIn(f"SSH keys on {cfg.HETZNER}:", logs)
         self.assertIn("Authentication  Signing  Key", logs)
         self.assertIn(f"missing         present  {ssh_keys.key_label(second)}  'laptop'", logs)
@@ -1385,9 +1386,30 @@ class DeploymentTest(unittest.TestCase):
                                   r"  remove extra .*1 extra registration\(s\) available for review")
         self.assertNotIn("SHA256:", summary)
         self.assertNotIn("SHA256:", self.cache_file.read_text())
-        self.assertEqual(authorized.call_count, 3)
-        self.assertEqual(registered.call_count, 2)
+        self.assertEqual([call.args[0] for call in authorized.call_args_list], ["bc250-keys", "hetzner-keys"])
+        self.assertEqual([call.args[0] for call in registered.call_args_list], list(pages))
         confirm.assert_not_called()
+
+    def test_paired_key_checks_share_failures_only_within_one_refresh(self):
+        add = "bc250-keys"
+        cleanup = "bc250-keys-remove-extra"
+        with (
+            patch.object(ssh_keys, "public_keys", return_value={device_key(b"a"): ""}),
+            patch.object(ssh_keys, "protected_keys", return_value={}),
+            patch.object(ssh_keys, "live_authorized_keys", side_effect=[
+                core.TargetUnavailable("Connection refused"), "", core.DeployError("invalid response"),
+            ]) as probe,
+            patch.object(sys, "stdout", new_callable=io.StringIO),
+        ):
+            for names, state, detail in (
+                ((cleanup, add), "unavailable", "Connection refused"),
+                ((cleanup,), "deployed", ""),
+                ((add, cleanup), "unknown", "invalid response"),
+            ):
+                checks = deploy.check_targets(names, REVISION, self.cache_file, {})
+                self.assertEqual({name: (check["state"], check["detail"]) for name, check in checks.items()},
+                                 dict.fromkeys(names, (state, detail)))
+        self.assertEqual(probe.call_count, 3)
 
     def test_inventory_runs_read_only_and_is_listed_in_status_and_deploy_results(self):
         name = f"{cfg.LOCAL}-zed"
