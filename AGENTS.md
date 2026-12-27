@@ -24,7 +24,7 @@ Configs for nixos, home-manager and nix-darwin for my devices. All configuration
 - `flake.nix` - file describing flake
 - `constants.nix` - file with global constants
 - `hosts/` - device-specific configurations
-  - `hosts/quicksilver/` - macbook from jetbrains, used both as personal and work device. Runs on macOS with nix-darwin. - /nas - ugreen nassync: NAS device used as homelab. Runs on NixOS
+  - `hosts/quicksilver/` - macbook from jetbrains, used both as personal and work device. Runs on macOS with nix-darwin.
     - `quicksilver.nix`
     - `malakhov-home.nix`
   - `hosts/nas/` - my home nas, also used as homelab. Runs on NixOS
