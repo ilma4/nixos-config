@@ -179,16 +179,18 @@ def package_identity(*args):
 def plan_packages(root, packages):
     if packages.keys() != PACKAGES:
         raise ValueError("expected all BC250 graphics packages")
+    # Load the local package database once. pacman still prints installed
+    # targets to stdout when an absent target makes the query exit nonzero.
+    result = subprocess.run(["/usr/bin/pacman", "-Q", *sorted(packages)],
+                            text=True, capture_output=True)
+    identities = {line.partition(" ")[0]: line for line in result.stdout.splitlines()}
     pending = {}
     for name, files in packages.items():
         if "PKGBUILD" not in files or any(Path(f).name != f or f in ("", "..") for f in files):
             raise ValueError(f"invalid build inputs for {name}")
         stamp = destination(root, f"{SYSTEM_STATE}/{name}.sha256")
         key = sha256(json.dumps(files, sort_keys=True).encode())
-        try:
-            installed = package_identity("-Q", name)
-        except subprocess.CalledProcessError:
-            installed = None
+        installed = identities.get(name)
         if not installed or read_current(stamp, 0o644) != build_stamp(key, installed.encode()):
             pending[name] = (files, stamp, key)
     return pending

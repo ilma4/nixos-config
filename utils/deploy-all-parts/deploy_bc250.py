@@ -64,18 +64,46 @@ def _build_bc250_bundle():
     }
 
 
-def bc250_request(action, scope, receiver, payload):
+def receiver_command(action, scope):
     # Dropbear limits the SSH command string. Send the receiver as one JSON
     # line so it can still read the rest of stdin as the deployment payload.
     bootstrap = ('import json, sys; '
                  'exec(compile(json.loads(sys.stdin.readline()), "bc250/receive.py", "exec"), '
                  '{"__name__": "__main__"})')
     python = ("/usr/bin/python", "-I", "-c", bootstrap, action, scope)
-    command = shlex.join(("sudo", "-n", *python) if scope == "system" else python)
+    return shlex.join(("sudo", "-n", *python) if scope == "system" else python)
+
+
+def bc250_request(action, scope, receiver, payload):
     # Allow for toolchain downloads, dependency review and both native builds.
     timeout = (3600 if scope == "system" else 180) if action == "apply" else 20
-    result = core.probe(*core.PROBE_SSH, "--", cfg.BC250, command,
+    result = core.probe(*core.PROBE_SSH, "--", cfg.BC250, receiver_command(action, scope),
                         input=json.dumps(receiver) + "\n" + payload, timeout=timeout)
+    return json.loads(result.stdout)
+
+
+CHECK_BOOTSTRAP = """\
+import json, shlex, subprocess, sys
+receiver, *payloads = sys.stdin.read().split("\\n", 2)
+checks = {}
+for scope, command, payload in zip(("system", "home"), sys.argv[1:], payloads, strict=True):
+    result = subprocess.run(shlex.split(command), input=receiver + "\\n" + payload,
+                            text=True, stdout=subprocess.PIPE)
+    if result.returncode:
+        sys.exit(f"{scope} check exited with code {result.returncode}")
+    checks[scope] = json.loads(result.stdout)
+print(json.dumps(checks))
+"""
+
+
+def bc250_checks(receiver, payloads):
+    # One SSH session, with only the system receiver running under sudo.
+    scopes = ("system", "home")
+    command = shlex.join(("/usr/bin/python", "-I", "-c", CHECK_BOOTSTRAP,
+                          *(receiver_command("check", scope) for scope in scopes)))
+    packet = "\n".join((json.dumps(receiver), *(payloads[scope] for scope in scopes)))
+    result = core.probe(*core.PROBE_SSH, "--", cfg.BC250, command,
+                        input=packet, timeout=20)
     return json.loads(result.stdout)
 
 
@@ -94,11 +122,11 @@ def deploy_bc250(receiver, payloads):
 
 def live_bc250(shared=None):
     receiver, payloads = bc250_bundle(shared=shared)
-    checks = [bc250_request("check", scope, receiver, payload) for scope, payload in payloads.items()]
-    drift = [path for check in checks for path in check["drift"]]
-    inactive = [unit for check in checks for unit in check.get("inactive", [])]
+    checks = bc250_checks(receiver, payloads)
+    drift = checks["system"]["drift"] + checks["home"]["drift"]
+    inactive = checks["system"]["inactive"] + checks["home"]["inactive"]
     pending = []
-    if packages := checks[0].get("packages"):
+    if packages := checks["system"]["packages"]:
         pending.append("packages: " + ", ".join(packages))
     if drift:
         preview = ", ".join(drift[:4])
