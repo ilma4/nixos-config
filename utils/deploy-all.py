@@ -108,46 +108,22 @@ def print_status(name, last, state, detail="", **kwargs):
         print(f"    {line}", flush=True)
 
 
-def shared_key_probe(path, probe):
-    # This file lives only in the private refresh directory. A failed probe is
-    # shared too, so an offline endpoint doesn't time out twice in succession.
-    with path.open("a+", encoding="utf-8") as snapshot:
-        fcntl.flock(snapshot, fcntl.LOCK_EX)
-        snapshot.seek(0)
-        try:
-            result = json.load(snapshot)
-        except json.JSONDecodeError:
-            # Empty on first use (or incomplete if the first worker was killed).
-            try:
-                result = {"value": probe()}
-            except core.COMMAND_ERRORS as error:
-                result = {"error": str(error), "unavailable": core.target_unavailable(error)}
-            payload = json.dumps(result)
-            snapshot.seek(0)
-            snapshot.truncate()
-            snapshot.write(payload)
-        if "error" in result:
-            error_type = core.TargetUnavailable if result["unavailable"] else core.DeployError
-            raise error_type(result["error"])
-        return result["value"]
-
-
 def refresh_worker(plan, path, revision, name, *, shared_key_checks=()):
     last = "read-only" if inventory.is_audit(name) else "never recorded"
     print(f"Checking {name}…", flush=True)
     try:
         cache = storage.load_cache(path)
         last = cache.get(name, {}).get("deployed_at", last)
-        # Build the job and check it live in one shared-inputs scope, so
-        # deriving desired inputs (nix evals, BC250 bundle, infocmp) happens
-        # once instead of once per phase.
-        with core.shared_inputs():
+        # Reuse inputs between job construction and the live check. Share key
+        # evaluations across workers only in this private refresh directory;
+        # planning and apply still re-derive inputs to catch edits.
+        with core.shared_inputs(snapshot_dir=plan.parent):
             job = targets.target_job(name, revision)
             key_job = cfg.KEY_CLEANUP_JOBS.get(name, name)
             probe_options = {}
             if key_job in shared_key_checks:
                 def read_keys(scope, probe):
-                    return shared_key_probe(plan.with_name(f"{key_job}.{scope}.probe"), probe)
+                    return core.shared_snapshot(plan.with_name(f"{key_job}.{scope}.probe"), probe)
                 probe_options["read_keys"] = read_keys
             check = refresh_job(path, cache, job, **probe_options)
     except core.COMMAND_ERRORS as error:

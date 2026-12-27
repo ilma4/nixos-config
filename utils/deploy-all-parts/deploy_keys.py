@@ -15,9 +15,29 @@ import deploy_config as cfg
 import deploy_core as core
 
 
+KEY_SETTINGS = "builtins.intersectAttrs { main-pub-keys = null; github-pub-keys = null; protected-ssh-keys = null; }"
+
+
+def _batch_key_settings():
+    try:
+        return json.loads(core.probe("nix", "eval", "--json", "--file", "constants.nix",
+                                     "--apply", KEY_SETTINGS).stdout)
+    except core.COMMAND_ERRORS:
+        # A broken attribute must not prevent unrelated targets from checking.
+        # Share the fallback decision so workers don't retry the whole batch.
+        return None
+
+
+def _key_setting(attribute):
+    settings = core.worker_input_snapshot("ssh-keys", _batch_key_settings)
+    if settings is not None and attribute in settings:
+        return settings[attribute]
+    return json.loads(core.output("nix", "eval", "--json", "--file", "constants.nix", attribute))
+
+
 def public_keys(attribute="main-pub-keys", shared=None):
     def load():
-        value = json.loads(core.output("nix", "eval", "--json", "--file", "constants.nix", attribute))
+        value = _key_setting(attribute)
         if not isinstance(value, list) or not value:
             raise core.DeployError(f"Expected a non-empty list of public SSH keys in constants.nix:{attribute}.")
         return parse_public_keys(value)
@@ -26,7 +46,7 @@ def public_keys(attribute="main-pub-keys", shared=None):
 
 def _protected_keys_raw(shared=None):
     def load():
-        value = json.loads(core.output("nix", "eval", "--json", "--file", "constants.nix", "protected-ssh-keys"))
+        value = _key_setting("protected-ssh-keys")
         if not isinstance(value, dict) or not set(value) <= set(cfg.KEY_JOBS) - {cfg.GITHUB_KEY_JOB}:
             raise core.DeployError("Expected protected SSH keys by device target in constants.nix:protected-ssh-keys.")
         return value

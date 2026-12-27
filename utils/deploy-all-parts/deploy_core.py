@@ -1,6 +1,8 @@
 import contextvars
 from contextlib import contextmanager
+import fcntl
 import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -82,22 +84,16 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-_shared_inputs = contextvars.ContextVar("i4_shared_inputs", default=None)
+_shared_inputs = contextvars.ContextVar("i4_shared_inputs", default=(None, None))
 
 
 @contextmanager
-def shared_inputs():
-    """Share expensive, read-only input derivations within one status run.
-
-    Deriving desired inputs (``nix eval`` of constants.nix, the BC250 bundle,
-    ``infocmp``, file fingerprints) is the dominant cost of a status check,
-    and a worker derives them twice: once to build the job and again to
-    compare live state. Inside this context each derivation is computed
-    once and reused; outside it every call recomputes, as before.
-    """
-    token = _shared_inputs.set({})
+def shared_inputs(*, snapshot_dir=None):
+    """Reuse read-only derivations in this phase; allow opt-in worker sharing."""
+    shared = {}
+    token = _shared_inputs.set((shared, snapshot_dir))
     try:
-        yield _shared_inputs.get()
+        yield shared
     finally:
         _shared_inputs.reset(token)
 
@@ -105,7 +101,7 @@ def shared_inputs():
 def cached(shared, key, compute):
     """Compute once per shared-inputs scope, or on every call if unshared."""
     if shared is None:
-        shared = _shared_inputs.get()
+        shared, _ = _shared_inputs.get()
     if shared is None:
         return compute()
     if key not in shared:
@@ -113,4 +109,36 @@ def cached(shared, key, compute):
     return shared[key]
 
 
+def worker_input_snapshot(name, compute):
+    """Return a shared refresh input, or None outside a worker refresh."""
+    _, directory = _shared_inputs.get()
+    if directory is not None:
+        return cached(None, ("snapshot", name),
+                      lambda: shared_snapshot(directory / f"inputs.{name}.json", compute))
+    return None
+
+
 COMMAND_ERRORS = (DeployError, OSError, subprocess.CalledProcessError, ValueError, KeyError)
+
+
+def shared_snapshot(path, compute):
+    """Share a JSON result or command failure under a per-input lock."""
+    with path.open("a+", encoding="utf-8") as snapshot:
+        fcntl.flock(snapshot, fcntl.LOCK_EX)
+        snapshot.seek(0)
+        try:
+            result = json.load(snapshot)
+        except json.JSONDecodeError:
+            # Empty on first use (or incomplete if the first worker was killed).
+            try:
+                result = {"value": compute()}
+            except COMMAND_ERRORS as error:
+                result = {"error": str(error), "unavailable": target_unavailable(error)}
+            payload = json.dumps(result)
+            snapshot.seek(0)
+            snapshot.truncate()
+            snapshot.write(payload)
+        if "error" in result:
+            error_type = TargetUnavailable if result["unavailable"] else DeployError
+            raise error_type(result["error"])
+        return result["value"]

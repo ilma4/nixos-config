@@ -1411,6 +1411,62 @@ class DeploymentTest(unittest.TestCase):
                                  dict.fromkeys(names, (state, detail)))
         self.assertEqual(probe.call_count, 3)
 
+    def test_refresh_workers_share_key_evaluations_but_plan_rechecks_inputs(self):
+        names = ("bc250-keys", "bc250-keys-remove-extra", "hetzner-keys",
+                 cfg.GITHUB_KEY_JOB, "github-keys-remove-extra")
+        first, changed = device_key(b"a"), device_key(b"b")
+        values = {"main-pub-keys": [first], "protected-ssh-keys": {}, "github-pub-keys": [first]}
+        cache = {}
+
+        def eval_keys(*args):
+            return json.dumps(values[args[-1]])
+
+        def live_status(job, entry, **kwargs):
+            # Simulate an edit after the refresh's first worker read the keys.
+            values["main-pub-keys"] = [changed]
+            return "pending", "keys differ"
+
+        with (
+            patch.object(core, "output", side_effect=eval_keys) as evaluate,
+            patch.object(core, "probe", side_effect=lambda *args: SimpleNamespace(stdout=json.dumps(values))) as batch,
+            patch.object(targets, "live_status", side_effect=live_status),
+            patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+        ):
+            jobs = deploy.deployment_plan(names, REVISION, self.cache_file, cache, [])
+            self.assertEqual([job.name for job in jobs], list(names[-2:]))
+            self.assertEqual(stdout.getvalue().count("Inputs changed after the live check"), 3)
+            batch.assert_called_once_with("nix", "eval", "--json", "--file", "constants.nix",
+                                          "--apply", ssh_keys.KEY_SETTINGS)
+            self.assertEqual(sorted(call.args[-1] for call in evaluate.call_args_list),
+                             sorted(values))
+
+            evaluate.reset_mock()
+            batch.reset_mock()
+            checks = deploy.check_targets(names, REVISION, self.cache_file, cache)
+            self.assertEqual(checks[names[0]]["inputs"]["keys"], ssh_keys.key_fingerprint([changed]))
+            batch.assert_called_once()
+            evaluate.assert_not_called()
+
+    def test_failed_key_batch_falls_back_to_independent_evaluations(self):
+        names = (cfg.GITHUB_KEY_JOB, "bc250-keys")
+
+        def eval_key(*args):
+            if args[-1] == "github-pub-keys":
+                raise core.DeployError("broken GitHub key configuration")
+            return json.dumps({"main-pub-keys": [device_key(b"a")], "protected-ssh-keys": {}}[args[-1]])
+
+        with (
+            patch.object(core, "probe", side_effect=core.DeployError("batch evaluation failed")) as batch,
+            patch.object(core, "output", side_effect=eval_key),
+            patch.object(targets, "live_status", return_value=("deployed", "")),
+            patch.object(sys, "stdout", new_callable=io.StringIO),
+        ):
+            checks = deploy.check_targets(names, REVISION, self.cache_file, {})
+            batch.assert_called_once()
+        self.assertEqual(checks[names[0]]["state"], "unknown")
+        self.assertEqual(checks[names[0]]["detail"], "broken GitHub key configuration")
+        self.assertEqual(checks[names[1]]["state"], "deployed")
+
     def test_inventory_runs_read_only_and_is_listed_in_status_and_deploy_results(self):
         name = f"{cfg.LOCAL}-zed"
         with (
