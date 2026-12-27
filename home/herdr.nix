@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  pkgs,
   pkgs-unstable,
   ...
 }: let
@@ -11,7 +12,9 @@ in {
   config = lib.mkIf cfg.enable {
     programs.herdr = {
       enable = true;
-      package = pkgs-unstable.herdr;
+      # On Darwin, the unstable build pulls in an uncached Zig bootstrap
+      # that fails to compile. Use the cached Darwin package instead.
+      package = if pkgs.stdenv.hostPlatform.isDarwin then pkgs.herdr else pkgs-unstable.herdr;
       settings = {
         # Preserved from the herdr-created ~/.config/herdr/config.toml
         # so Home Manager takes over that file without losing them.
