@@ -84,20 +84,26 @@ def bc250_request(action, scope, receiver, payload):
 
 CHECK_BOOTSTRAP = """\
 import json, shlex, subprocess, sys
-receiver, *payloads = sys.stdin.read().split("\\n", 2)
-checks = {}
-for scope, command, payload in zip(("system", "home"), sys.argv[1:], payloads, strict=True):
+from concurrent.futures import ThreadPoolExecutor
+receiver, system_payload, home_payload = sys.stdin.read().split("\\n", 2)
+
+def check(scope, command, payload):
     result = subprocess.run(shlex.split(command), input=receiver + "\\n" + payload,
                             text=True, stdout=subprocess.PIPE)
     if result.returncode:
         sys.exit(f"{scope} check exited with code {result.returncode}")
-    checks[scope] = json.loads(result.stdout)
-print(json.dumps(checks))
+    return json.loads(result.stdout)
+
+with ThreadPoolExecutor(max_workers=1) as pool:
+    home = pool.submit(check, "home", sys.argv[2], home_payload)
+    system = check("system", sys.argv[1], system_payload)
+    print(json.dumps({"system": system, "home": home.result()}))
 """
 
 
 def bc250_checks(receiver, payloads):
-    # One SSH session, with only the system receiver running under sudo.
+    # Check both scopes concurrently over one SSH session, with only the
+    # system receiver running under sudo.
     scopes = ("system", "home")
     command = shlex.join(("/usr/bin/python", "-I", "-c", CHECK_BOOTSTRAP,
                           *(receiver_command("check", scope) for scope in scopes)))

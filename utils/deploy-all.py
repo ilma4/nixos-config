@@ -9,8 +9,16 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
-from deploy_mux import WORKER_PENDING, WORKER_UNAVAILABLE, color_state as terminal_color, multiplex, target_groups
+from deploy_mux import (
+    WORKER_PENDING,
+    WORKER_UNAVAILABLE,
+    color_state as terminal_color,
+    multiplex,
+    target_groups,
+    worker_state,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "deploy-all-parts"))
 
@@ -112,16 +120,16 @@ def print_status(name, last, state, detail="", **kwargs):
         print(f"    {line}", flush=True)
 
 
-def refresh_worker(plan, path, revision, name, *, shared_key_checks=()):
+def observe_target(path, revision, name, *, cache=None, plan=None, shared_key_checks=()):
     last = "read-only" if inventory.is_audit(name) else "never recorded"
-    print(f"Checking {name}…", flush=True)
     try:
-        cache = storage.load_cache(path)
+        if cache is None:
+            cache = storage.load_cache(path)
         last = cache.get(name, {}).get("deployed_at", last)
         # Reuse inputs between job construction and the live check. Share key
         # evaluations across workers only in this private refresh directory;
         # planning and apply still re-derive inputs to catch edits.
-        with core.shared_inputs(snapshot_dir=plan.parent):
+        with core.shared_inputs(snapshot_dir=plan.parent if plan is not None else None):
             job = targets.target_job(name, revision)
             key_job = cfg.KEY_CLEANUP_JOBS.get(name, name)
             probe_options = {}
@@ -132,10 +140,34 @@ def refresh_worker(plan, path, revision, name, *, shared_key_checks=()):
             check = refresh_job(path, cache, job, **probe_options)
     except core.COMMAND_ERRORS as error:
         check = {"state": "unavailable" if core.target_unavailable(error) else "unknown", "detail": str(error)}
+    return dict(check, last=last)
+
+
+def report_refresh_result(name, check, prefix=""):
     state, detail = check["state"], check["detail"]
-    result_file(plan, name).write_text(json.dumps(dict(check, last=last)))
-    print(f"{name}: {detail.splitlines()[0] if detail else state}", flush=True)
+    print(f"{prefix}{name}: {detail.splitlines()[0] if detail else state}", flush=True)
     return {"unknown": 1, "unavailable": WORKER_UNAVAILABLE, "pending": WORKER_PENDING}.get(state, 0)
+
+
+def refresh_worker(plan, path, revision, name, *, shared_key_checks=()):
+    print(f"Checking {name}…", flush=True)
+    check = observe_target(path, revision, name, plan=plan, shared_key_checks=shared_key_checks)
+    result_file(plan, name).write_text(json.dumps(check))
+    return report_refresh_result(name, check)
+
+
+def check_status_targets(names, revision, path, cache):
+    # BC250's headless probe captures its own output. Skip worker startup for
+    # this standalone check, without changing how other status jobs are run.
+    if not core.non_interactive.get() or names != (cfg.BC250_JOB,):
+        return check_targets(names, revision, path, cache)
+    name, = names
+    print(f"{time.strftime('%H:%M:%S')}  {name}: running", flush=True)
+    print(f"[{name}] Checking {name}…", flush=True)
+    check = observe_target(path, revision, name, cache=cache)
+    state = worker_state(report_refresh_result(name, check, prefix=f"[{name}] "))
+    print(f"{time.strftime('%H:%M:%S')}  {name}: {state}", flush=True)
+    return {name: check}
 
 
 def cached_tailscale_check(revision, entry):
@@ -191,7 +223,7 @@ def show_status(path, cache, *, refresh=False, audit=None, names=None):
     if dirty:
         print("Working copy is dirty: Nix hosts and the recovery release use @-; other inputs use this checkout.")
     if refresh:
-        checks = check_targets(selected, revision, path, cache)
+        checks = check_status_targets(selected, revision, path, cache)
         print("\nLive status summary:")
         for name, label in summary_targets(checks):
             check = checks[name]
