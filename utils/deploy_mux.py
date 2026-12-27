@@ -26,6 +26,7 @@ WORKER_UNAVAILABLE = 11
 FINAL = {"completed", "pending", "failed", "unavailable", "blocked"}
 MIN_HEIGHT, MIN_WIDTH = 9, 42
 FINISH_DELAY = 5
+SPINNER_HZ = 8
 STATE_STYLE = {
     # Label, marker, and ANSI foreground color. Color is never the only cue.
     "queued": ("Queued", ".", 37),
@@ -220,6 +221,8 @@ class Pane:
         if self.browser is not None and (status := self.browser.poll()) is not None:
             self.browser_failed = status != 0
             self.browser = None
+            return True
+        return False
 
     def open_auth_url(self):
         if self.browser is not None or not self.auth_url:
@@ -254,6 +257,8 @@ class Pane:
 
 
 def clean_line(line):
+    if line.isprintable():
+        return line
     line = line.rstrip("\r").rsplit("\r", 1)[-1]
     return "".join(c for c in ESCAPE.sub("", line).expandtabs(4) if c.isprintable())
 
@@ -435,7 +440,7 @@ def draw(screen, names, panes, deps, history, selected, exit_in, offset, styles,
     sidebar = sidebar_width(names, width)
     panel_height, log_width = height - 4, width - sidebar - 3
     x = sidebar + 2
-    spinner = "|/-\\"[int(now * 8) % 4]
+    spinner = "|/-\\"[int(now * SPINNER_HZ) % 4]
     settled = sum(pane.state in FINAL for pane in panes.values())
     title = " DEPLOY MONITOR "
     count = f" {settled}/{len(panes)} finished "
@@ -509,6 +514,8 @@ def dashboard(screen, commands, deps, history, groups):
     names = ["Overview", *(name for _, members in target_groups(panes, groups) for name, _ in members)]
     selected = offset = 0
     deadline = None
+    redraw = True
+    last_frame = None
     size = (24, 80)
     if screen:
         styles = dashboard_colors()
@@ -523,8 +530,10 @@ def dashboard(screen, commands, deps, history, groups):
             size = (height - 4, width - sidebar_width(names, width) - 3)
 
     def transition(name, state):
+        nonlocal redraw
         pane = panes[name]
         pane.state = state
+        redraw = True
         if state == "running":
             pane.started = time.monotonic()
         else:
@@ -536,7 +545,8 @@ def dashboard(screen, commands, deps, history, groups):
         try:
             while True:
                 for name, pane in panes.items():
-                    pane.poll_browser()
+                    if pane.poll_browser():
+                        redraw = True
                     if pane.state == "queued":
                         parents = [panes[key].state for key in deps[name]]
                         if any(state in FINAL and state != "completed" for state in parents):
@@ -554,8 +564,11 @@ def dashboard(screen, commands, deps, history, groups):
                             echo = bool(termios.tcgetattr(pane.fd)[3] & termios.ECHO)
                             if pane.echo and not echo and pane.expects_input:
                                 pane.attention = True
+                            if pane.echo != echo:
+                                redraw = True
                             pane.echo = echo
                 for key, _ in selector.select(0 if screen else 0.05):
+                    redraw = True
                     name = key.data
                     pane = panes[name]
                     data = pane.drain()
@@ -574,21 +587,31 @@ def dashboard(screen, commands, deps, history, groups):
                 exit_in = None
                 if done:
                     if deadline is None:
+                        # The caller prints a summary. Only wait if the user
+                        # is viewing a job log or may need one to diagnose a failure.
+                        if not selected and not any(p.state in ("failed", "blocked") for p in panes.values()):
+                            break
                         deadline = now + FINISH_DELAY
                     if now >= deadline:
                         break
                     exit_in = ceil(deadline - now)
-                new_size, step, offset, targets = draw(screen, names, panes, deps, history, selected, exit_in,
-                                                       offset, styles, now, groups)
-                if new_size and new_size != size:
-                    size = new_size
-                    for pane in panes.values():
-                        if pane.fd is not None:
-                            termios.tcsetwinsize(pane.fd, size)
+                # Poll for input/output as often as before, but don't repaint
+                # idle log text and tiles between spinner/countdown frames.
+                frame = (exit_in, None if done else int(now * SPINNER_HZ))
+                if redraw or frame != last_frame:
+                    redraw, last_frame = False, frame
+                    new_size, step, offset, targets = draw(screen, names, panes, deps, history, selected, exit_in,
+                                                           offset, styles, now, groups)
+                    if new_size and new_size != size:
+                        size = new_size
+                        for pane in panes.values():
+                            if pane.fd is not None:
+                                termios.tcsetwinsize(pane.fd, size)
                 try:
                     key = screen.get_wch()
                 except curses.error:
                     continue
+                redraw = True
                 pane = panes.get(names[selected])
                 # Don't steal letters from passwords or other detected text prompts.
                 typing = (pane and pane.fd is not None and pane.expects_input

@@ -89,7 +89,8 @@ else: sys.exit(1)
             self.assertEqual([target.tab for target in targets if target.x > 1], ["local", "nas"])
             self.assertTrue(any("1/3 finished" in args[2] for args, _ in view.put.call_args_list))
             # First column is navigation; the tiles are framed further right.
-            view.put.assert_any_call(2, 1, "> # Overview   ", 15, styles["running"] | deploy_mux.curses.A_REVERSE)
+            view.put.assert_any_call(2, 1, "> # Overview".ljust(18), 18,
+                                     styles["running"] | deploy_mux.curses.A_REVERSE)
             frames = [(args[1], args[-2], args[-1]) for args, _ in view.frame.call_args_list]
             self.assertIn((0, "Jobs", styles["running"]), frames)
             self.assertTrue(any(x > 0 and title == "local" and style == styles["running"] for x, title, style in frames))
@@ -169,13 +170,23 @@ else: sys.exit(1)
         opener.chmod(0o700)
         return opened, {"PATH": str(directory) + os.pathsep + os.environ.get("PATH", "")}
 
-    def test_finished_dashboard_counts_down_and_exits_without_input(self):
+    def test_finished_overview_returns_immediately_for_expected_results(self):
+        for state, code in (("completed", 0), ("pending", deploy_mux.WORKER_PENDING),
+                            ("unavailable", deploy_mux.WORKER_UNAVAILABLE)):
+            with self.subTest(state=state):
+                _, transcript, wait_for = self.start_dashboard(
+                    "check", [sys.executable, "-c", f"raise SystemExit({code})"]
+                )
+                wait_for(json.dumps({"check": state}).encode(), timeout=3)
+                self.assertNotIn(b"continuing in", transcript)
+
+    def test_failed_overview_counts_down_and_exits_without_input(self):
         started = time.monotonic()
         _, _, wait_for = self.start_dashboard(
-            "check", [sys.executable, "-c", f"raise SystemExit({deploy_mux.WORKER_PENDING})"]
+            "check", [sys.executable, "-c", "raise SystemExit(1)"]
         )
         wait_for(b"continuing in 5s")
-        wait_for(b'{"check": "pending"}', timeout=7)
+        wait_for(b'{"check": "failed"}', timeout=7)
         self.assertGreaterEqual(time.monotonic() - started, 5)
 
     def test_vim_keys_navigate_but_are_passed_through_to_password_prompt(self):
@@ -306,16 +317,17 @@ else:
             "quicksilver", [sys.executable, "-c", worker, url, str(opened)], env=env
         )
         wait_for(b"Tailscale login")
-        click(master, 3, 22)  # First Overview tile.
+        click(master, 3, 30)  # First Overview tile, to the right of the sidebar.
         wait_for(b"open login")
-        click(master, 2, 2)   # Overview in the sidebar.
         transcript.clear()
+        click(master, 2, 2)   # Overview in the sidebar.
         wait_for(b"Overview")
-        click(master, 3, 22)
+        transcript.clear()
+        click(master, 3, 30)
         wait_for(b"open login")
         self.assertFalse(opened.exists())
         # Click the continuation of the URL on the following log row.
-        click(master, 3, 24)
+        click(master, 3, 30)
         wait_for(b"Finished")
         self.assertEqual(opened.read_text(), url)
         os.write(master, b"\r")
@@ -333,7 +345,7 @@ assert input() == ''
         wait_for(b"GitHub login")
         click(master, 3, 5)  # GitHub keys in the sidebar.
         wait_for(b"open login")
-        click(master, 3, 43)  # The URL in gh's own prompt.
+        click(master, 3, 49)  # The URL in gh's own prompt, after its prefix.
         wait_for(b"Finished")
         self.assertFalse(opened.exists())
         os.write(master, b"\r")
