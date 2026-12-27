@@ -120,19 +120,21 @@ def print_status(name, last, state, detail="", **kwargs):
         print(f"    {line}", flush=True)
 
 
-def observe_target(path, revision, name, *, cache=None, plan=None, shared_key_checks=()):
+def observe_target(path, revision, name, *, cache=None, plan=None, shared_key_checks=(), batch_audit=False):
     last = "read-only" if inventory.is_audit(name) else "never recorded"
     try:
         if cache is None:
             cache = storage.load_cache(path)
         last = cache.get(name, {}).get("deployed_at", last)
-        # Reuse inputs between job construction and the live check. Share key
+        # Reuse inputs between job construction and the live check. Share Nix
         # evaluations across workers only in this private refresh directory;
         # planning and apply still re-derive inputs to catch edits.
         with core.shared_inputs(snapshot_dir=plan.parent if plan is not None else None):
             job = targets.target_job(name, revision)
             key_job = cfg.KEY_CLEANUP_JOBS.get(name, name)
             probe_options = {}
+            if batch_audit:
+                probe_options["batch_audit"] = True
             if key_job in shared_key_checks:
                 def read_keys(scope, probe):
                     return core.shared_snapshot(plan.with_name(f"{key_job}.{scope}.probe"), probe)
@@ -149,9 +151,10 @@ def report_refresh_result(name, check, prefix=""):
     return {"unknown": 1, "unavailable": WORKER_UNAVAILABLE, "pending": WORKER_PENDING}.get(state, 0)
 
 
-def refresh_worker(plan, path, revision, name, *, shared_key_checks=()):
+def refresh_worker(plan, path, revision, name, *, shared_key_checks=(), batch_audit=False):
     print(f"Checking {name}…", flush=True)
-    check = observe_target(path, revision, name, plan=plan, shared_key_checks=shared_key_checks)
+    check = observe_target(path, revision, name, plan=plan, shared_key_checks=shared_key_checks,
+                           batch_audit=batch_audit)
     result_file(plan, name).write_text(json.dumps(check))
     return report_refresh_result(name, check)
 
@@ -458,9 +461,11 @@ def result_file(plan, name):
 def run_workers(plan, path, revision, deps, history, *, operation, specs=None):
     shared_key_checks = [add for cleanup, add in cfg.KEY_CLEANUP_JOBS.items()
                          if operation == "refresh" and cleanup in deps and add in deps]
+    batched_audits = [name for name in deps if operation == "refresh" and inventory.is_audit(name)
+                      and all(f"{name.rsplit('-', 1)[0]}-{app}" in deps for app in inventory.AUDIT_SETTINGS)]
     plan.write_text(json.dumps(dict(root=str(core.ROOT), source=str(core.WORKSPACE_SOURCE or ""),
                                     revision=revision, cache=str(path), operation=operation, specs=specs,
-                                    shared_key_checks=shared_key_checks,
+                                    shared_key_checks=shared_key_checks, batched_audits=batched_audits,
                                     non_interactive=core.non_interactive.get())))
     commands = {name: [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(plan), name]
                 for name in deps}
@@ -482,7 +487,8 @@ def run_worker(plan, name, data):
     revision = data["revision"]
     path = Path(data["cache"])
     if data["operation"] == "refresh":
-        return refresh_worker(plan, path, revision, name, shared_key_checks=data.get("shared_key_checks", ()))
+        return refresh_worker(plan, path, revision, name, shared_key_checks=data.get("shared_key_checks", ()),
+                              batch_audit=name in data.get("batched_audits", ()))
     if data["operation"] != "deploy":
         raise core.DeployError("Unknown worker operation")
     try:

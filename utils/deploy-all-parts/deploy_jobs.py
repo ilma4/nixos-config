@@ -63,14 +63,14 @@ def extra_job(name, revision):
                lambda: ssh_keys.review_keys(key_job, target, keys, protected=protected, remove_extra=remove_extra))
 
 
-def live_status(job, entry, *, read_keys=None):
+def live_status(job, entry, *, read_keys=None, batch_audit=False):
     name = job.name
     if name == cfg.BC250_JOB:
         return bc250.live_bc250()
     if name in cfg.NIX_HOSTS:
         return hosts.live_host(job, entry)
     if inventory.is_audit(name):
-        return inventory.live_audit(name, job.desired["revision"])
+        return inventory.live_audit(name, job.desired["revision"], batch=batch_audit)
     key_job = cfg.KEY_CLEANUP_JOBS.get(name, name)
     remove_extra = name in cfg.KEY_CLEANUP_JOBS
     if key_job == cfg.GITHUB_KEY_JOB:

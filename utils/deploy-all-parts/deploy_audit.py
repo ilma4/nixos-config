@@ -50,13 +50,33 @@ if usr.i4.pi.enable or false then {
 """}
 
 
-def audit_settings(config, user, app, revision):
+def evaluate_settings(config, user, revision, expression):
     outputs = "darwinConfigurations" if config == "quicksilver" else "nixosConfigurations"
     with repo.flake_ref(revision) as flake:
         result = core.probe("nix", "eval", "--no-update-lock-file", "--json",
                             f"{flake}&rev={revision}#{outputs}.{config}.config.home-manager.users.{user}",
-                            "--apply", AUDIT_SETTINGS[app], timeout=60)
+                            "--apply", expression, timeout=60)
     return json.loads(result.stdout)
+
+
+def batch_settings(config, user, revision):
+    # Evaluate the Home Manager user once, forcing only the inventory fields.
+    fields = "".join(f"{app} = ({expression}) usr;\n" for app, expression in AUDIT_SETTINGS.items())
+    try:
+        return evaluate_settings(config, user, revision, "usr: {\n" + fields + "}")
+    except core.COMMAND_ERRORS:
+        # Older revisions or a broken app must not hide another app's audit.
+        # Share the failure too, so just one worker attempts the batch.
+        return None
+
+
+def audit_settings(config, user, app, revision, *, batch=False):
+    if batch:
+        settings = core.worker_input_snapshot(f"audit.{config}.{user}",
+                                              lambda: batch_settings(config, user, revision))
+        if settings is not None:
+            return settings[app]
+    return evaluate_settings(config, user, revision, AUDIT_SETTINGS[app])
 
 
 def audit_probe(host, user, home, app, settings):
@@ -77,11 +97,11 @@ def audit_probe(host, user, home, app, settings):
         return core.probe(*core.PROBE_SSH, "--", f"{user}@{host}", command).stdout
 
 
-def live_audit(name, revision):
+def live_audit(name, revision, *, batch=False):
     host, app = name.rsplit("-", 1)
     config = local_output() if host == cfg.LOCAL else host
     user = "malakhov" if config == "quicksilver" else "ilma4"
-    settings = audit_settings(config, user, app, revision)
+    settings = audit_settings(config, user, app, revision, batch=batch)
     if settings is None:
         return "reported", f"{app} is not enabled for {user}"
     root, items = json.loads(audit_probe(host, user, settings["home"], app, settings))

@@ -1621,6 +1621,41 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(inventory.live_audit("nas-zed", REVISION), ("reported", "zed is not enabled for ilma4"))
         probe.assert_not_called()
 
+    def test_refresh_batches_audit_evaluations_per_host_only_for_selected_pairs(self):
+        names = ("nas-zed", "nas-pi", "quicksilver-zed")
+        settings = {"home": str(self.home)}
+        with (
+            patch.object(inventory, "evaluate_settings", side_effect=({"zed": None, "pi": settings}, None)) as evaluate,
+            patch.object(inventory, "audit_probe", return_value=json.dumps([str(self.home), {}])) as probe,
+            patch.object(sys, "stdout", new_callable=io.StringIO),
+        ):
+            checks = deploy.check_targets(names, REVISION, self.cache_file, {})
+        self.assertEqual(list(checks), list(names))
+        self.assertEqual([check["state"] for check in checks.values()], ["reported"] * 3)
+        first, second = evaluate.call_args_list
+        self.assertEqual(first.args[:3], ("nas", "ilma4", REVISION))
+        for app, expression in inventory.AUDIT_SETTINGS.items():
+            self.assertIn(f"{app} = ({expression}) usr;", first.args[3])
+        self.assertEqual(second.args, ("quicksilver", "malakhov", REVISION, inventory.AUDIT_SETTINGS["zed"]))
+        probe.assert_called_once_with("nas", "ilma4", str(self.home), "pi", settings)
+
+    def test_failed_audit_batch_falls_back_to_independent_evaluations(self):
+        with (
+            patch.object(inventory, "evaluate_settings", side_effect=(
+                core.DeployError("batch failed"), core.DeployError("broken Zed settings"), None,
+            )) as evaluate,
+            patch.object(inventory, "audit_probe") as probe,
+            patch.object(sys, "stdout", new_callable=io.StringIO),
+        ):
+            checks = deploy.check_targets(("nas-zed", "nas-pi"), REVISION, self.cache_file, {})
+        self.assertEqual(checks["nas-zed"]["state"], "unknown")
+        self.assertEqual(checks["nas-zed"]["detail"], "broken Zed settings")
+        self.assertEqual(checks["nas-pi"]["state"], "reported")
+        self.assertEqual(evaluate.call_count, 3)
+        self.assertEqual([call.args[-1] for call in evaluate.call_args_list[1:]],
+                         [inventory.AUDIT_SETTINGS[app] for app in ("zed", "pi")])
+        probe.assert_not_called()
+
     def test_refresh_can_cache_a_target_without_a_deployment_record(self):
         job = targets.Job("hetzner-keys", {"keys": "desired"}, lambda: None)
         cache = {}
