@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 WORKSPACE_SOURCE = None
 non_interactive = contextvars.ContextVar("i4_deploy_non_interactive", default=False)
 STRICT_SSH = ("ssh", "-T", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8")

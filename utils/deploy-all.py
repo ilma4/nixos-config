@@ -11,6 +11,8 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib" / "deploy-all"))
+
 from deploy_mux import (
     WORKER_PENDING,
     WORKER_UNAVAILABLE,
@@ -19,8 +21,6 @@ from deploy_mux import (
     target_groups,
     worker_state,
 )
-
-sys.path.insert(0, str(Path(__file__).resolve().parent / "deploy-all-parts"))
 
 import deploy_audit as inventory
 import deploy_cache as storage

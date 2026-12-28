@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "utils"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "utils" / "lib" / "deploy-all"))
 from deploy_mux import worker_state
 
 
@@ -2154,7 +2154,7 @@ else:
         image = self.home / "recovery.iso"
         image.write_bytes(data)
 
-        receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
+        receiver = (core.ROOT / "utils" / "lib" / "deploy-all" / "deploy-recovery-bc250.sh").read_text()
         header_size = len(recovery.receiver_header(receiver).encode())
 
         def ssh(*args, input=None, stdin=None):
@@ -2254,7 +2254,7 @@ else:
         self.assertEqual(shlex.split(run.call_args_list[1].args[-1])[:3], ["nix", "build", f"{drv}^out"])
 
     def test_recovery_receiver_requires_matching_live_identity(self):
-        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        receiver = core.ROOT / "utils" / "lib" / "deploy-all" / "deploy-recovery-bc250.sh"
         script = r"""
 set -euo pipefail
 source "$1"
@@ -2285,7 +2285,7 @@ matches_recovery_identity "$2/entry"
                     self.assertIn(public, result.stderr)
 
     def test_recovery_provisions_missing_key_and_reuses_it(self):
-        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        receiver = core.ROOT / "utils" / "lib" / "deploy-all" / "deploy-recovery-bc250.sh"
         script = r"""
 source "$1"
 key_dir=$2
@@ -2329,7 +2329,7 @@ recovery_identity rw
 
     @unittest.skipUnless(shutil.which("sfdisk"), "sfdisk required to test the GPT write")
     def test_recovery_creates_p4_only_in_the_free_gap(self):
-        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        receiver = core.ROOT / "utils" / "lib" / "deploy-all" / "deploy-recovery-bc250.sh"
         script = r"""
 source "$1"
 disk=$2
@@ -2363,7 +2363,7 @@ create_identity_partition
                     self.assertEqual(after, before)
 
     def test_recovery_formats_only_an_unrecognized_blank_partition(self):
-        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        receiver = core.ROOT / "utils" / "lib" / "deploy-all" / "deploy-recovery-bc250.sh"
         script = r"""
 source "$1"
 identity_device=$2
@@ -2391,7 +2391,7 @@ ensure_identity_partition
                 self.assertEqual("formatted" in result.stderr, probe == "blank")
 
     def test_recovery_receiver_uses_matching_kernel_initrd_and_boot_options(self):
-        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        receiver = core.ROOT / "utils" / "lib" / "deploy-all" / "deploy-recovery-bc250.sh"
         script = r"""
 source "$1"
 bsdtar() {
@@ -2428,7 +2428,7 @@ extract_boot fake.iso "$2" test-digest
                     self.assertEqual(result.stdout, "")
 
     def test_recovery_status_reads_mounted_iso_without_bsdtar(self):
-        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        receiver = core.ROOT / "utils" / "lib" / "deploy-all" / "deploy-recovery-bc250.sh"
         work = self.home / "status"
         scratch = work / "scratch"
         iso = scratch / "iso"
@@ -2495,7 +2495,7 @@ read_status
                 self.assertEqual(sorted(p.name for p in scratch.iterdir()), ["iso", "store"])
 
     def test_recovery_device_probes_are_consolidated(self):
-        receiver = core.ROOT / "utils" / "deploy-recovery-bc250.sh"
+        receiver = core.ROOT / "utils" / "lib" / "deploy-all" / "deploy-recovery-bc250.sh"
         script = r"""
 set -euo pipefail
 source "$1"

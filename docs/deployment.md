@@ -418,7 +418,7 @@ prevents accidental changes, not copying by someone with disk access.
 
 Writing the recovery partition is not atomic; keep a separate bootable copy
 in case the write is interrupted. When the partition layout changes, review
-the device checks in `utils/deploy-recovery-bc250.sh` before using this command.
+the device checks in `utils/lib/deploy-all/deploy-recovery-bc250.sh` before using this command.
 
 Run `recovery` explicitly to establish the first deployment baseline. After
 that, the default rollout only offers another image when the set of main public keys or

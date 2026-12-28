@@ -100,7 +100,7 @@ def build_iso(workdir, revision):
 
 def deploy_recovery(revision):
     repo.check_revision(revision)
-    receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
+    receiver = (core.ROOT / "utils" / "lib" / "deploy-all" / "deploy-recovery-bc250.sh").read_text()
     header = receiver_header(receiver)
     header_bytes = header.encode()
     pin = core.output("nix", "eval", "--raw", "--file", str(core.ROOT / "constants.nix"),
@@ -131,7 +131,7 @@ def deploy_recovery(revision):
 
 
 def live_recovery(job, shared=None):
-    receiver = (core.ROOT / "utils" / "deploy-recovery-bc250.sh").read_text()
+    receiver = (core.ROOT / "utils" / "lib" / "deploy-all" / "deploy-recovery-bc250.sh").read_text()
     header = receiver_header(receiver)
     command = receiver_command("status", len(header.encode()))
     result = core.probe(*core.PROBE_SSH, "--", cfg.BC250, command,
