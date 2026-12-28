@@ -19,10 +19,10 @@ parent. A dirty working copy or a merge is kept as the base instead.
 skip does not apply to it. A --onto naming a workspace (with or without a
 trailing @) means that workspace's working copy.
 
-With no <revision>, every branch that has diverged from the destination
-is synced: each divergent head -- a bookmarked tip, a workspace's
-working copy, or an unbookmarked tip -- and the whole branch leading
-up to it, relative to the destination, is rebased onto the destination.
+With no <revision>, every mutable branch that has diverged from the
+destination is synced: each divergent mutable head -- a bookmarked tip,
+a workspace's working copy, or an unbookmarked tip -- and its mutable
+history relative to the destination are rebased onto the destination.
 Branches already based on the destination, or already in its history,
 are left alone unless they share commits being rebased. --onto selects
 the destination for this mode as well.
@@ -35,8 +35,10 @@ the destination for this mode as well.
   * a workspace name, with or without a trailing @, or a bookmark
     whose commit is the last commit of the branch (it has no children
     other than working-copy commits): the last commit of that branch
-    and the whole branch leading up to it, relative to the destination,
-    is rebased.
+    and its mutable history relative to the destination are rebased.
+
+Immutable commits are never moved. An explicitly selected immutable
+revision is rejected; it can still be used as the destination.
 
 Pending changes in the main worktree, in a workspace passed by name,
 and (with no <revision>) in every workspace are snapshotted first, so
@@ -254,12 +256,13 @@ if [[ -z $revision ]]; then
     # Rebase from the roots of all divergent branches in one operation,
     # the multi-branch equivalent of -b. Shared commits move once, and
     # heads with the same change ID need not be resolved individually.
-    heads="visible_heads() ~ (::$destination_id | $destination_id::)"
-    roots="roots($destination_id..($heads))"
+    heads="(visible_heads() & mutable()) ~ (::$destination_id | $destination_id::)"
+    # A mutable head can still have immutable ancestors off the destination.
+    roots="roots(($destination_id..($heads)) & mutable())"
     root_ids=$(jj_ignore log --no-graph -r "$roots" -T 'commit_id') ||
         die 'failed to find divergent branch roots'
     if [[ -z $root_ids ]]; then
-        printf 'All branches are already synced.\n'
+        printf 'All mutable branches are already synced.\n'
         exit 0
     fi
     collect_affected "$roots::"
@@ -277,12 +280,19 @@ else
     source_rev=$revision
 fi
 
+require_mutable_source() {
+    local mutable_id
+    mutable_id=$(jj_ignore log --no-graph -r "$source_id & mutable()" -T 'commit_id')
+    [[ -n $mutable_id ]] || die "revision '$source_rev' is immutable and cannot be rebased"
+}
+
 source_id=$(resolve_single "$source_rev")
+require_mutable_source
 if [[ -n $source_workspace ]] || is_leaf_bookmark "$revision" "$source_id"; then
     mode=branch
     [[ $source_id != "$destination_id" ]] ||
         die "revision '$source_rev' is already at the destination"
-    collect_affected "($destination_id..$source_id)::"
+    collect_affected "(($destination_id..$source_id) & mutable())::"
 else
     mode=range
     collect_affected "$source_id::"
@@ -293,8 +303,15 @@ snapshot_affected
 # IDs inside revsets so the caller's operators cannot change their scope.
 source_id=$(resolve_single "$source_rev")
 destination_id=$(resolve_single "$destination")
+require_mutable_source
 if [[ $mode == branch ]]; then
-    jj_main rebase -b "$source_id" -o "$destination_id"
+    roots="roots(($destination_id..$source_id) & mutable())"
+    root_ids=$(jj_ignore log --no-graph -r "$roots" -T 'commit_id')
+    if [[ -z $root_ids ]]; then
+        printf 'Branch is already in the destination history.\n'
+        exit 0
+    fi
+    jj_main rebase -s "$roots" -o "$destination_id"
 else
     jj_main rebase -r "$source_id::" -o "$destination_id"
 fi

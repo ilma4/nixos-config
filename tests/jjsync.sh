@@ -11,7 +11,7 @@ export JJ_CONFIG="$work/jj-config.toml"
 : > "$JJ_CONFIG"
 
 "$script" -h | grep '^Usage:'
-"$script" -h | grep -q 'every branch that has diverged'
+"$script" -h | grep -q 'every mutable branch that has diverged'
 
 jj git init "$work/repo" >/dev/null
 cd "$work/repo"
@@ -325,7 +325,7 @@ jj -R "$feat_root" log --no-graph -r @ -T commit_id >/dev/null
 
 # A second run is a no-op: everything is already based on the destination.
 feat2_commit=$(rev feat2)
-[[ $($script) == 'All branches are already synced.' ]]
+[[ $($script) == 'All mutable branches are already synced.' ]]
 [[ $(rev feat2) == "$feat2_commit" ]]
 
 # --onto without a revision syncs every branch onto that revision.
@@ -449,3 +449,47 @@ for version in version-1 version-2; do
     [[ $(change_id "$version_rev") == "$shared_id" ]]
     [[ $(parent_change_id "$version_rev") == "$(change_id main-tip)" ]]
 done
+
+# Protect both an independent head and the shared prefix of two local branches.
+jj git init "$work/repo5" >/dev/null
+cd "$work/repo5"
+make_branch base 'root()'
+make_branch main-tip base
+make_branch protected-tip base
+make_branch protected-prefix base
+make_branch bulk-local protected-prefix
+make_branch explicit-local protected-prefix
+jj new main-tip >/dev/null
+cat > "$JJ_CONFIG" <<'EOF'
+[revset-aliases]
+"immutable_heads()" = "protected-tip | protected-prefix"
+EOF
+protected_tip=$(rev protected-tip)
+protected_prefix=$(rev protected-prefix)
+
+# Reject direct requests in both leaf-bookmark and first-commit modes.
+for protected in protected-tip protected-prefix; do
+    if error=$("$script" "$protected" 2>&1); then
+        echo "Expected syncing $protected to fail" >&2
+        exit 1
+    fi
+    [[ $error == *"revision '$protected' is immutable and cannot be rebased"* ]]
+done
+
+# A mutable leaf only moves the mutable part of its branch.
+"$script" explicit-local
+[[ $(parent_change_id explicit-local) == "$(change_id main-tip)" ]]
+[[ $(parent_change_id bulk-local) == "$(change_id protected-prefix)" ]]
+
+# Bulk mode moves remaining mutable work without touching either protected commit.
+"$script"
+[[ $(parent_change_id bulk-local) == "$(change_id main-tip)" ]]
+[[ $(rev protected-tip) == "$protected_tip" ]]
+[[ $(rev protected-prefix) == "$protected_prefix" ]]
+[[ $($script) == 'All mutable branches are already synced.' ]]
+
+# An immutable commit remains a valid destination.
+make_branch onto-local base
+"$script" --onto protected-tip onto-local
+[[ $(parent_change_id onto-local) == "$(change_id protected-tip)" ]]
+[[ $(rev protected-tip) == "$protected_tip" ]]
