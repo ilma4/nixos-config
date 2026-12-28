@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 
-UTILS = Path(__file__).resolve().parents[1] / "utils" / "lib" / "deploy-all"
+UTILS = Path(__file__).resolve().parents[2] / "utils" / "lib" / "deploy-all"
 sys.path.insert(0, str(UTILS))
 import deploy_mux
 

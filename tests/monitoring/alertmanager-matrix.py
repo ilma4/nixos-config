@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 import runpy
 import tempfile
 import unittest
@@ -6,7 +7,7 @@ from urllib.error import URLError
 
 
 Bridge = runpy.run_path(
-    str(Path(__file__).resolve().parents[1] / "hosts/nas/prometheus/matrix-webhook.py")
+    str(Path(__file__).resolve().parents[2] / "hosts/nas/prometheus/matrix-webhook.py")
 )["Bridge"]
 
 

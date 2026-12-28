@@ -164,7 +164,7 @@ Linux builder with Podman and Python/PyYAML available:
 
 ```bash
 nix eval --raw .#nixosConfigurations.nas.config.dockerCompose.cypht.composeText > /tmp/mail-archive-cypht.yml
-sudo python3 tests/mail-archive-cypht.py /tmp/mail-archive-cypht.yml
+sudo python3 tests/mail-archive/mail-archive-cypht.py /tmp/mail-archive-cypht.yml
 ```
 
 This uses temporary storage and an isolated network namespace, publishes no

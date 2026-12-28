@@ -269,7 +269,7 @@
       };
     }) (builtins.attrValues systems));
 
-    checks.x86_64-linux.mail-archive = import ./tests/mail-archive.nix {
+    checks.x86_64-linux.mail-archive = import ./tests/mail-archive/mail-archive.nix {
       pkgs = (pkgsSets systems.x86-linux).stable;
       constants = import ./constants.nix;
     };

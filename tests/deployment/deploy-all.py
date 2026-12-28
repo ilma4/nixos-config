@@ -21,12 +21,12 @@ import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "utils" / "lib" / "deploy-all"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "utils" / "lib" / "deploy-all"))
 from deploy_mux import worker_state
 
 
 spec = importlib.util.spec_from_file_location(
-    "deploy_all", Path(__file__).resolve().parents[1] / "utils" / "deploy-all.py"
+    "deploy_all", Path(__file__).resolve().parents[2] / "utils" / "deploy-all.py"
 )
 deploy = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = deploy
@@ -61,7 +61,7 @@ class TerraformWrapperTest(unittest.TestCase):
         directory = root / "infra" / "tailscale"
         directory.mkdir(parents=True)
         self.wrapper = directory / "terraform.sh"
-        shutil.copyfile(Path(__file__).resolve().parents[1] / "infra/tailscale/terraform.sh", self.wrapper)
+        shutil.copyfile(Path(__file__).resolve().parents[2] / "infra/tailscale/terraform.sh", self.wrapper)
         (root / "secrets").mkdir()
         (root / "secrets/example.yaml").write_text("tailscale-terraform:\n")
         key = root / "fake-key"

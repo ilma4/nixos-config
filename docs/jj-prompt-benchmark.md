@@ -39,11 +39,11 @@ Raw Git samples, startup measurements and worker RSS, JJ samples, and before/aft
 set -euo pipefail
 jj file show -r 19193785 home/git-status-daemon.rs > /tmp/jj-prompt-before.rs
 rustc --edition=2021 -C opt-level=3 -C strip=symbols /tmp/jj-prompt-before.rs -o /tmp/jj-prompt-before
-python3 tests/benchmark-git-status-daemon.py --baseline /tmp/jj-prompt-before --baseline-raw \
+python3 tests/vcs/benchmark-git-status-daemon.py --baseline /tmp/jj-prompt-before --baseline-raw \
   --samples 100 --startup-samples 10 --case non_repo --case small_clean_10_files \
   --case small_deep_git --case large_clean_5000_files \
   --case large_dirty_5000_modified_200_untracked > /tmp/jj-prompt-git.json
-python3 tests/benchmark-jj-status-daemon.py > /tmp/jj-prompt-jj.json
+python3 tests/vcs/benchmark-jj-status-daemon.py > /tmp/jj-prompt-jj.json
 ```
 
 ## Upstream divergence indicators
@@ -64,7 +64,7 @@ For the tracked-remote workload, run:
 
 ```bash
 set -euo pipefail
-python3 tests/benchmark-jj-status-daemon.py --tracked-remote --samples 100
+python3 tests/vcs/benchmark-jj-status-daemon.py --tracked-remote --samples 100
 ```
 
 Tracked-remote measurements (30 requests per case, ten warmups):
@@ -123,7 +123,7 @@ saved before/after binaries:
 ```bash
 set -euo pipefail
 GIT_STATUS_DAEMON=/tmp/jj-prompt-optimization/after \
-  python3 tests/benchmark-git-status-daemon.py \
+  python3 tests/vcs/benchmark-git-status-daemon.py \
   --baseline /tmp/jj-prompt-optimization/before --baseline-raw \
   --samples 50 --startup-samples 5 --case checkout
 ```
@@ -164,7 +164,7 @@ Matched-compiler binaries and raw measurements are in `/tmp/jj-prompt-next`:
 ```bash
 set -euo pipefail
 GIT_STATUS_DAEMON=/tmp/jj-prompt-next/after \
-  python3 tests/benchmark-git-status-daemon.py \
+  python3 tests/vcs/benchmark-git-status-daemon.py \
   --baseline /tmp/jj-prompt-next/before --baseline-raw \
   --samples 50 --startup-samples 5 --case checkout
 ```
@@ -209,7 +209,7 @@ to reproduce distant-bookmark fixtures:
 ```bash
 set -euo pipefail
 GIT_STATUS_DAEMON=/tmp/jj-prompt-depth/after \
-  python3 tests/benchmark-jj-status-daemon.py \
+  python3 tests/vcs/benchmark-jj-status-daemon.py \
   --tracked-remote --depth 65 --samples 40
 ```
 

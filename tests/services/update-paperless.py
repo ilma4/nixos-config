@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 
-UTILS = Path(__file__).resolve().parents[1] / "utils"
+UTILS = Path(__file__).resolve().parents[2] / "utils"
 sys.path.insert(0, str(UTILS))
 import http_client
 

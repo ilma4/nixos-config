@@ -1,6 +1,7 @@
+#!/usr/bin/env python3
 """Compare worker RSS and request latency against a saved Zsh or Rust worker.
 
-Usage: python3 tests/benchmark-git-status-daemon.py --legacy /tmp/legacy.zsh
+Usage: python3 tests/vcs/benchmark-git-status-daemon.py --legacy /tmp/legacy.zsh
        [--native /nix/store/.../git-status-daemon] [--samples 100]
        Use --baseline /tmp/before instead of --legacy for a quoted-line Rust baseline;
        add --baseline-raw for the current byte-length-prefixed request format.
@@ -130,7 +131,7 @@ def main():
     commands = ({"before": [str(args.baseline.resolve())], "after": [native]}
                 if args.baseline else
                 {"zsh": ["zsh", "-f", str(args.legacy.resolve())], "rust": [native]})
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     report = {"platform": platform.platform(), "machine": platform.machine(),
               "git": subprocess.check_output(["git", "--version"], text=True).strip(),
               "commands": commands, "samples": args.samples,

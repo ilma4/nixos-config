@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Smoke-test the evaluated production Compose file with disposable storage.
 
 Run as root on a Linux builder with Python/PyYAML, Podman, nsenter and ip. No ports are

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Check the Git fields sent to Powerlevel10k's VCS renderer."""
 
 import os

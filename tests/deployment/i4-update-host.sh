@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script="${1:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../scripts" && pwd)/i4-update-host.sh}"
+script="${1:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts" && pwd)/i4-update-host.sh}"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 export work

@@ -15,7 +15,7 @@ def daemon():
     tmp = tempfile.TemporaryDirectory(prefix="git-status-daemon-")
     atexit.register(tmp.cleanup)
     binary = Path(tmp.name) / "git-status-daemon"
-    source = Path(__file__).resolve().parents[1] / "home/git-status-daemon.rs"
+    source = Path(__file__).resolve().parents[2] / "home/git-status-daemon.rs"
     subprocess.run([
         "rustc", "--edition=2021", "-C", "opt-level=3", "-C", "strip=symbols",
         str(source), "-o", str(binary),

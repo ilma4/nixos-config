@@ -3,7 +3,7 @@
   constants,
 }: let
   inherit (pkgs) lib;
-  archiveFiles = import ../lib/mail-archive.nix {inherit lib constants;};
+  archiveFiles = import ../../lib/mail-archive.nix {inherit lib constants;};
   upstreamConfig = pkgs.writeText "mail-archive-fixture-imap.conf" ''
     dovecot_config_version = 2.4.0
     dovecot_storage_version = 2.4.0
@@ -52,7 +52,7 @@ in
     name = "mail-archive";
     node.specialArgs = {inherit constants;};
     nodes.archive = {...}: {
-      imports = [../modules/mail-archive.nix];
+      imports = [../../modules/mail-archive.nix];
       environment.systemPackages = [pkgs.python3];
       virtualisation.memorySize = 3072;
       virtualisation.cores = 2;

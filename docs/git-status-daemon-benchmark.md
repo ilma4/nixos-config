@@ -75,7 +75,7 @@ request format. The script emits JSON with all raw timing and RSS samples.
 ```bash
 set -euo pipefail
 jj file show -r 503c307c home/git-status-daemon.zsh > /tmp/git-status-legacy.zsh
-python3 tests/benchmark-git-status-daemon.py \
+python3 tests/vcs/benchmark-git-status-daemon.py \
   --legacy /tmp/git-status-legacy.zsh \
   > /tmp/git-status-benchmark.json
 ```

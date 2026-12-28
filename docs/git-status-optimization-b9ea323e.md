@@ -210,7 +210,7 @@ The latency command within `benchmark.sh` is:
 set -euo pipefail
 artifact_dir="$PWD/tmp/improve-git-status.iGyoz0/1"
 TMPDIR="$artifact_dir" PYTHONDONTWRITEBYTECODE=1 \
-  python3 tests/benchmark-git-status-daemon.py \
+  python3 tests/vcs/benchmark-git-status-daemon.py \
   --baseline "$artifact_dir/before" --baseline-raw \
   --native "$artifact_dir/after" --samples 100 --startup-samples 10
 ```

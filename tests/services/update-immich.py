@@ -1,4 +1,5 @@
-"""Run with: nix develop -c python3 tests/update-immich.py"""
+#!/usr/bin/env python3
+"""Run with: nix develop -c python3 tests/services/update-immich.py"""
 
 from contextlib import redirect_stdout
 from importlib.util import module_from_spec, spec_from_file_location
@@ -11,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 
-UTILS = Path(__file__).resolve().parents[1] / "utils"
+UTILS = Path(__file__).resolve().parents[2] / "utils"
 sys.path.insert(0, str(UTILS))
 SPEC = spec_from_file_location("update_immich", UTILS / "update-immich.py")
 updater = module_from_spec(SPEC)

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Check that malformed or missing VPN profiles cannot open firewall egress."""
 
 from pathlib import Path
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "hosts/nas/qbittorrent-vpn-endpoint.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "hosts/nas/qbittorrent-vpn-endpoint.py"
 
 
 class EndpointTest(unittest.TestCase):

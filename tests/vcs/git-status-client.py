@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Exercise the interactive Git prompt and its single daemon lifecycle."""
 
 import io
@@ -15,7 +16,7 @@ import unittest
 
 from git_status_support import daemon
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CLIENT = Path(os.environ.get("GIT_STATUS_CLIENT", ROOT / "home/git-status-client.zsh"))
 
 

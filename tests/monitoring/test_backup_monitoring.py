@@ -12,7 +12,7 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-BACKUP_DIR = Path(__file__).resolve().parents[1] / "modules" / "backup"
+BACKUP_DIR = Path(__file__).resolve().parents[2] / "modules" / "backup"
 sys.path.insert(0, str(BACKUP_DIR))
 
 from backup import record_backup_status

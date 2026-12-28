@@ -40,8 +40,8 @@ not treated as a disk failure.
 
 ```sh
 promtool check rules hosts/nas/prometheus/alerts.yml
-promtool test rules tests/smart-alerts.test.yml
-promtool test rules tests/backup-alerts.test.yml
+promtool test rules tests/monitoring/smart-alerts.test.yml
+promtool test rules tests/monitoring/backup-alerts.test.yml
 ./utils/flake-check.sh
 ```
 

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """JJ backend integration tests against real temporary repositories."""
 import json
 import os

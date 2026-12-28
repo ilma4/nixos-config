@@ -1,6 +1,7 @@
+#!/usr/bin/env python3
 """Measure JJ refreshes, including snapshotting, in isolated repositories.
 
-Run with GIT_STATUS_DAEMON=/path/to/worker python3 tests/benchmark-jj-status-daemon.py.
+Run with GIT_STATUS_DAEMON=/path/to/worker python3 tests/vcs/benchmark-jj-status-daemon.py.
 """
 import argparse
 import json

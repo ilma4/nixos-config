@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-helper="$(dirname -- "${BASH_SOURCE[0]}")/../scripts/nix-rebuild.sh"
+helper="$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/nix-rebuild.sh"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 source_dir="$work/source checkout"

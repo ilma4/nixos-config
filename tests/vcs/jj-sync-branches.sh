@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../scripts" && pwd)/jj-sync-branches"
+script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts" && pwd)/jj-sync-branches"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 

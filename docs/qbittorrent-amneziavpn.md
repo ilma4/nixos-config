@@ -119,7 +119,7 @@ The next start reapplies the `awg0` binding.
 ## Validation
 
 Run `./utils/flake-check.sh` and
-`python3 tests/qbittorrent-vpn-endpoint.py` before deployment. Flake checks
+`python3 tests/services/qbittorrent-vpn-endpoint.py` before deployment. Flake checks
 evaluate the configuration; the guest must also be built on Linux to run the
 nftables rules checker, including its runtime-include fixture. After deployment,
 check `systemctl status microvm@qbittorrent-amneziavpn` on NAS.
