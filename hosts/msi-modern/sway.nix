@@ -6,6 +6,12 @@
 }: let
   swaylock = "${pkgs.swaylock}/bin/swaylock";
   swaymsg = "${pkgs.sway}/bin/swaymsg";
+  setXwaylandDpi = pkgs.writeShellScript "sway-set-xwayland-dpi" ''
+    set -euo pipefail
+    [[ -n "''${DISPLAY:-}" ]] || exit 0
+    ${lib.getExe pkgs.gawk} -v scale="$SWAY_XWAYLAND_SCALE" 'BEGIN { printf "Xft.dpi: %.0f\n", 96 * scale }' |
+      ${lib.getExe pkgs.xrdb} -quiet -merge
+  '';
   lockScreen = pkgs.writeShellScript "lock-screen" ''
     set -euo pipefail
 
@@ -861,6 +867,9 @@ in {
   wayland.windowManager.sway.extraConfig = ''
     font pango:DejaVu Sans 10
     seat seat0 xcursor_theme Adwaita 24
+    # XWayland has one global scale: follow the active output (2x docked, 1x undocked).
+    xwayland_scale_command ${setXwaylandDpi}
+    xwayland_scaling auto
     # Reloading Sway resets the outputs even when the Kanshi profile hasn't changed.
     exec_always ${pkgs.systemd}/bin/systemctl --user try-restart kanshi.service
     bindsym --inhibited Mod1+c exec ${wl-copy}
