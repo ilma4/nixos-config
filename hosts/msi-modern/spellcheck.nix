@@ -18,9 +18,10 @@ in {
   }: let
     telegramDictionaries = "${config.xdg.dataHome}/TelegramDesktop/tdata/dictionaries";
   in {
-    home.packages = [hunspell];
-
-    programs.zed-editor.extraPackages = with pkgs; [harper codebook];
+    # Zed discovers language servers through the login shell's PATH, not the
+    # `extraPackages` wrapper PATH, so install them into the profile (see
+    # home/zed.nix).
+    home.packages = [hunspell] ++ (with pkgs; [harper codebook]);
     i4.zed.extraSettings.auto_install_extensions = {
       harper = true;
       codebook = true; # Uses Hunspell-format dictionaries via Spellbook.

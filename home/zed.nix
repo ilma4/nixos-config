@@ -34,13 +34,19 @@
       markdown-oxide
       ruff
       rust-analyzer
+      tailwindcss-language-server
       taplo
       typescript
+      typescript-language-server
+      vtsls
       vscode-langservers-extracted
       yaml-language-server
     ]
     ++ lib.optionals (!isDarwin) linuxOnlyLanguageServers
     ++ lib.optionals nixToolsEnabled nixLanguageServers;
+
+  # Formatters Zed invokes through PATH (see `prettierFormatter` below).
+  formatters = with pkgs; [prettier];
 
   # Language servers this host does not install. Zed downloads the binary of the
   # extension's language server unless it is already in PATH, so extensions that
@@ -58,6 +64,56 @@
   blacklistedExtensions = lib.unique (
     lib.concatMap (server: extensionsByLanguageServer.${lib.getName server} or []) missingLanguageServers
   );
+
+  # Zed's built-in Prettier integration only looks for Prettier in project
+  # `node_modules` and otherwise npm-installs a default one into
+  # `~/.local/share/zed/prettier`. Point the languages Prettier supports
+  # natively at the Nix `prettier` instead, and disable the built-in
+  # integration for the plugin-only languages (Astro, Java, PHP, Svelte, ...),
+  # so Zed falls back to the language server and never downloads Prettier.
+  # The eslint adapter never looks up a user-installed binary, so without an
+  # explicit `binary` Zed downloads `vscode-eslint` from GitHub; the Nix
+  # `vscode-langservers-extracted` package provides the same binary.
+  # These depend only on `home.packages` below, so they always apply.
+  prettierFormatter = {
+    formatter.external = {
+      command = "prettier";
+      arguments = ["--stdin-filepath" "{buffer_path}"];
+    };
+    prettier.allowed = false;
+  };
+  prettierLanguages = [
+    "CSS"
+    "GraphQL"
+    "HTML"
+    "JavaScript"
+    "JSON"
+    "JSONC"
+    "Markdown"
+    "SCSS"
+    "TSX"
+    "TypeScript"
+    "Vue.js"
+    "YAML"
+  ];
+  prettierPluginLanguages = [
+    "Astro"
+    "Blade"
+    "Java"
+    "PHP"
+    "Svelte"
+    "Twig"
+    "XML"
+  ];
+  nixSettings = {
+    languages = lib.recursiveUpdate
+      (lib.genAttrs prettierLanguages (_: prettierFormatter))
+      (lib.genAttrs prettierPluginLanguages (_: {prettier.allowed = false;}));
+    lsp.eslint.binary = {
+      path = "vscode-eslint-language-server";
+      arguments = ["--stdio"];
+    };
+  };
 
   # The dotfile holds everything that works without extra tooling; settings that
   # depend on Nix tooling are only merged in when it is actually installed, so
@@ -77,10 +133,7 @@
     };
   };
   settingsJson = let
-    merged =
-      if nixToolsEnabled
-      then lib.recursiveUpdate baseSettings nixToolingSettings
-      else baseSettings;
+    merged = lib.recursiveUpdate (lib.recursiveUpdate baseSettings nixSettings) (lib.optionalAttrs nixToolsEnabled nixToolingSettings);
     withOverrides = lib.recursiveUpdate merged cfg.extraSettings;
     # Plain `//` (not recursiveUpdate) so removed keys really disappear.
     autoInstallExtensions =
@@ -115,15 +168,15 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
-    # Zed prefers language servers found in PATH over downloading its own.
-    # The Linux package is wrapped with this PATH; Homebrew Zed on Darwin
-    # discovers the same binaries through the Home Manager profile.
-    home.packages = lib.optionals isDarwin languageServers;
+    # Zed discovers language servers and external formatters through the
+    # login shell's PATH (`delegate.which` / `shell_env`), not through the
+    # PATH prepended by the `programs.zed-editor.extraPackages` wrapper, which
+    # Zed discards when it re-derives its environment. Install them into the
+    # Home Manager profile instead, on every platform, so Zed uses the Nix
+    # builds instead of downloading its own copies.
+    home.packages = languageServers ++ formatters;
 
-    programs.zed-editor = {
-      enable = !isDarwin;
-      extraPackages = languageServers;
-    };
+    programs.zed-editor.enable = !isDarwin;
 
     home.file.".config/zed".source = zedConfigDir;
   };
