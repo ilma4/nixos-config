@@ -515,9 +515,9 @@ class DeploymentTest(unittest.TestCase):
             patch.object(core, "run") as run,
             patch.object(ssh_keys, "replace_authorized_keys") as replace,
         ):
-            review = ssh_keys.review_keys("bc250-keys", "bc250", {new: ""})
+            review = ssh_keys.review_keys("bc250-keys", "bc250", {new: ""}, protected={})
             with self.assertRaisesRegex(core.DeployError, "changed since review"):
-                ssh_keys.deploy_keys("bc250-keys", "bc250", None, {new: ""}, review)
+                ssh_keys.deploy_keys("bc250-keys", "bc250", None, {new: ""}, review, protected={})
         run.assert_not_called()
         replace.assert_not_called()
 
@@ -666,6 +666,7 @@ class DeploymentTest(unittest.TestCase):
 
         with (
             patch.object(ssh_keys, "public_keys", return_value={desired: ""}),
+            patch.object(ssh_keys, "protected_keys", return_value={}),
             patch.object(repo, "clean_revision", return_value=REVISION),
             patch.object(ssh_keys, "live_authorized_keys", side_effect=lambda name: current),
             patch.object(core, "confirm", side_effect=(True, False)) as confirm,
@@ -697,9 +698,9 @@ class DeploymentTest(unittest.TestCase):
                 patch.object(core, "confirm", return_value=True),
                 patch.object(ssh_keys, "replace_authorized_keys") as replace,
             ):
-                review = ssh_keys.review_keys("bc250-keys", "bc250", {desired: ""}, remove_extra=True)
+                review = ssh_keys.review_keys("bc250-keys", "bc250", {desired: ""}, protected={}, remove_extra=True)
                 with self.assertRaisesRegex(core.DeployError, error):
-                    ssh_keys.remove_extra_keys("bc250-keys", "bc250", None, {desired: ""}, review)
+                    ssh_keys.remove_extra_keys("bc250-keys", "bc250", None, {desired: ""}, review, protected={})
                 replace.assert_not_called()
 
     def test_deploy_schedules_parallel_checks_then_approved_jobs(self):
@@ -836,26 +837,38 @@ class DeploymentTest(unittest.TestCase):
                              [["check", "home"], payload])
 
     def test_bc250_live_status_checks_both_file_trees(self):
-        job = targets.target_job(cfg.BC250_JOB, REVISION)
-        with patch.object(bc250, "bc250_request", side_effect=(
-            {"drift": []}, {"drift": ["/home/ilma4/.config/sway/config"]},
-        )) as request:
-            self.assertEqual(targets.live_status(job, {}), (
-                "pending", "1 file(s) differ: /home/ilma4/.config/sway/config",
+        payloads = {"system": '{"files":{"etc/test":{}}}', "home": '{"files":{".config/sway/config":{}}}'}
+        checks = {
+            "system": {"drift": ["/etc/test"], "inactive": [], "packages": []},
+            "home": {"drift": ["/home/ilma4/.config/sway/config"], "inactive": [], "packages": []},
+        }
+        with (
+            patch.object(bc250, "bc250_bundle", return_value=("receiver", payloads)),
+            patch.object(core, "probe", return_value=SimpleNamespace(stdout=json.dumps(checks))) as probe,
+        ):
+            self.assertEqual(targets.live_status(targets.Job(cfg.BC250_JOB, {}), {}), (
+                "pending", "2 file(s) differ: /etc/test, /home/ilma4/.config/sway/config",
             ))
-        self.assertEqual([call.args[:2] for call in request.call_args_list],
-                         [("check", "system"), ("check", "home")])
+        probe.assert_called_once()
+        self.assertEqual(probe.call_args.args[:-1], (*core.PROBE_SSH, "--", cfg.BC250))
+        self.assertEqual(shlex.split(probe.call_args.args[-1])[-2:], [
+            bc250.receiver_command("check", "system"), bc250.receiver_command("check", "home"),
+        ])
+        self.assertEqual(probe.call_args.kwargs["input"].splitlines(),
+                         [json.dumps("receiver"), payloads["system"], payloads["home"]])
 
     def test_bc250_package_drift_is_pending_without_file_changes(self):
-        with patch.object(bc250, "bc250_request", side_effect=(
-            {"drift": [], "packages": ["gamescope-dmabuf-extent"]}, {"drift": []},
-        )):
+        with patch.object(bc250, "bc250_checks", return_value={
+            "system": {"drift": [], "inactive": [], "packages": ["gamescope-dmabuf-extent"]},
+            "home": {"drift": [], "inactive": [], "packages": []},
+        }):
             self.assertEqual(bc250.live_bc250(), ("pending", "packages: gamescope-dmabuf-extent"))
 
     def test_bc250_inactive_governor_is_pending_without_file_drift(self):
-        with patch.object(bc250, "bc250_request", side_effect=(
-            {"drift": [], "inactive": ["cyan-skillfish-governor.service"]}, {"drift": []},
-        )):
+        with patch.object(bc250, "bc250_checks", return_value={
+            "system": {"drift": [], "inactive": ["cyan-skillfish-governor.service"], "packages": []},
+            "home": {"drift": [], "inactive": [], "packages": []},
+        }):
             self.assertEqual(bc250.live_bc250(), (
                 "pending", "inactive: cyan-skillfish-governor.service",
             ))
@@ -872,34 +885,42 @@ class DeploymentTest(unittest.TestCase):
             with self.assertRaisesRegex(core.DeployError, "does not describe a foot"):
                 kindle.foot_terminfo_source()
 
-    def test_kindle_job_desired_hashes_keys_and_terminfo(self):
+    def test_kindle_job_desired_hashes_keys_terminfo_and_rss(self):
         keys = {device_key(b"a"): "", device_key(b"b"): "comment"}
         with (patch.object(ssh_keys, "public_keys", return_value=keys),
-              patch.object(kindle, "foot_terminfo_source", return_value="foot|...")):
+              patch.object(kindle, "foot_terminfo_source", return_value="foot|..."),
+              patch.object(kindle, "rss_config_text", return_value="return {}\n")):
             job = targets.extra_job("kindle", REVISION)
         self.assertEqual(job.desired, {
             "keys": ssh_keys.key_fingerprint(keys),
             "terminfo": core.sha256(b"foot|..."),
+            "rss": core.sha256(b"return {}\n"),
             "destination": f"{cfg.KINDLE}:{cfg.KINDLE_PORT}",
         })
         self.assertIn("kindle", cfg.EXTRAS)
         self.assertEqual(cfg.TARGET_GROUPS["kindle"], ("kindle", "config"))
 
-    def test_kindle_live_status_reports_missing_keys_and_terminfo(self):
+    def test_kindle_live_status_reports_missing_keys_terminfo_and_rss(self):
         keys = {device_key(b"a"): "", device_key(b"b"): ""}
         with (patch.object(ssh_keys, "public_keys", return_value=keys),
               patch.object(kindle, "foot_terminfo_source", return_value="foot|..."),
+              patch.object(kindle, "rss_config_text", return_value="return {}\n"),
               patch.object(kindle, "live_authorized_keys", return_value=device_key(b"a") + "\n"),
-              patch.object(kindle, "terminfo_matches", return_value=False)):
+              patch.object(kindle, "terminfo_matches", return_value=False),
+              patch.object(kindle, "rss_matches", return_value=False) as rss):
             self.assertEqual(targets.live_status(targets.Job("kindle", {}), {}), (
                 "pending", "1 SSH key(s) missing from KOReader; "
-                           "foot terminfo missing or differs from the local entry",
+                           "foot terminfo missing or differs from the local entry; "
+                           "RSS feed config missing or differs from the deployment script",
             ))
+        rss.assert_called_once_with("return {}\n")
         with (patch.object(ssh_keys, "public_keys", return_value=keys),
               patch.object(kindle, "foot_terminfo_source", return_value="foot|..."),
+              patch.object(kindle, "rss_config_text", return_value="return {}\n"),
               patch.object(kindle, "live_authorized_keys",
                            return_value="\n".join(keys) + "\n"),
-              patch.object(kindle, "terminfo_matches", return_value=True)):
+              patch.object(kindle, "terminfo_matches", return_value=True),
+              patch.object(kindle, "rss_matches", return_value=True)):
             self.assertEqual(targets.live_status(targets.Job("kindle", {}), {}), ("deployed", ""))
 
     def test_kindle_terminfo_matches_compares_remote_hashes(self):
@@ -924,13 +945,15 @@ class DeploymentTest(unittest.TestCase):
         self.assertIn('/mnt/us/koreader/settings/SSH"', run.call_args.args[-1])
         self.assertEqual(run.call_args.kwargs["input"], desired + "\n")
 
-    def test_kindle_deploy_installs_keys_and_terminfo(self):
+    def test_kindle_deploy_installs_keys_terminfo_and_rss(self):
         with (patch.object(kindle, "deploy_kindle_keys", return_value=2) as keys,
-              patch.object(kindle, "deploy_kindle_terminfo") as terminfo):
-            self.assertEqual(kindle.deploy_kindle({"k": ""}, "foot|..."),
-                             "added 2 SSH key(s) to KOReader, installed foot terminfo")
+              patch.object(kindle, "deploy_kindle_terminfo") as terminfo,
+              patch.object(kindle, "deploy_kindle_rss", return_value=True) as rss):
+            self.assertEqual(kindle.deploy_kindle({"k": ""}, "foot|...", "return {}\n"),
+                             "added 2 SSH key(s) to KOReader, installed foot terminfo, updated")
         keys.assert_called_once_with({"k": ""})
         terminfo.assert_called_once_with("foot|...")
+        rss.assert_called_once_with("return {}\n")
 
     def test_explicit_kindle_deploys_without_push(self):
         job = targets.Job("kindle", {"keys": "new"}, lambda: "deployed")
@@ -1182,14 +1205,19 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(eval_output.call_count, 1)
 
     def test_bc250_live_check_reuses_bundle_built_for_desired(self):
+        bundle = ("receiver", {"system": "{}", "home": "{}"})
         with (
-            patch.object(bc250, "_build_bc250_bundle", return_value=("receiver", {"system": "{}", "home": "{}"})) as build,
-            patch.object(bc250, "bc250_request", side_effect=[{"drift": []}, {"drift": []}]),
+            patch.object(bc250, "_build_bc250_bundle", return_value=bundle) as build,
+            patch.object(bc250, "bc250_checks", return_value={
+                "system": {"drift": [], "inactive": [], "packages": []},
+                "home": {"drift": [], "inactive": [], "packages": []},
+            }) as checks,
         ):
             with core.shared_inputs():
                 job = targets.target_job(cfg.BC250_JOB, REVISION)
                 self.assertEqual(targets.live_status(job, {}), ("deployed", "managed files match"))
         build.assert_called_once_with()
+        checks.assert_called_once_with(*bundle)
 
     def test_kindle_live_check_reuses_keys_and_terminfo_built_for_desired(self):
         keys = {device_key(b"a"): "", device_key(b"b"): ""}
@@ -1939,7 +1967,7 @@ else:
         ):
             ssh_keys.deploy_keys("bc250-keys", "bc250", None, {
                 first: "missing workstation key", second: "configured comment", third: "another comment",
-            })
+            }, protected={})
         self.assertIn(f"missing: {ssh_keys.key_label(first)}  'missing workstation key'", stdout.getvalue())
         self.assertIn(f"present: {ssh_keys.key_label(second)}  'configured comment'", stdout.getvalue())
         self.assertIn(f"present: {ssh_keys.key_label(third)}  'remote comment'", stdout.getvalue())
@@ -1949,6 +1977,7 @@ else:
         with (
             patch.dict(os.environ, {}, clear=True),
             patch.object(ssh_keys, "public_keys", return_value={device_key(b"a"): ""}),
+            patch.object(ssh_keys, "protected_keys", return_value={}),
             patch.object(core, "run") as run,
             patch.object(core, "probe", return_value=SimpleNamespace(stdout=b"")) as probe,
         ):
@@ -2000,6 +2029,7 @@ else:
             with (
                 self.subTest(name=name),
                 patch.object(ssh_keys, "public_keys", return_value={desired: ""}),
+                patch.object(ssh_keys, "protected_keys", return_value={}),
                 patch.object(ssh_keys, "live_authorized_keys", return_value=before),
                 patch.object(repo, "clean_revision", return_value=REVISION),
                 patch.object(core, "confirm", side_effect=(False, True)) as confirm,
@@ -2575,20 +2605,33 @@ class BC250ReceiverTest(unittest.TestCase):
         r = self.receiver
         packages = json.loads(bc250.bc250_bundle()[1]["system"])["packages"]
         versions = {name: f"{name} 1-1" for name in packages}
+
         def build(stage, name, files):
             return stage / f"{name}.pkg.tar.zst", versions[name]
 
+        def query_installed(args, *, text, capture_output):
+            self.assertEqual(args, ["/usr/bin/pacman", "-Q", *sorted(packages)])
+            self.assertTrue(text and capture_output)
+            installed = [versions[name] for name in args[2:] if versions[name] is not None]
+            return subprocess.CompletedProcess(args, int(len(installed) != len(packages)),
+                                               stdout="\n".join(installed), stderr="")
+
         with (patch.object(r, "package_identity", side_effect=lambda op, name: versions.get(name)),
               patch.object(r, "build_package", side_effect=build),
-              patch.object(r.subprocess, "run") as run,
+              patch.object(r.subprocess, "run", side_effect=query_installed) as run,
               patch.object(r.tempfile, "TemporaryDirectory", return_value=nullcontext(str(self.root)))):
             pending = r.plan_packages(self.root, packages)
             self.assertEqual(set(pending), set(packages))
+            run.assert_called_once()
             run.side_effect = subprocess.CalledProcessError(1, "pacman")
             with self.assertRaises(subprocess.CalledProcessError):
                 r.install_packages(pending)
             self.assertFalse((self.root / r.SYSTEM_STATE).exists())
             run.side_effect = None
+            with (patch.object(r, "package_identity", return_value=None),
+                  self.assertRaisesRegex(ValueError, "pacman did not install")):
+                r.install_packages(pending)
+            self.assertFalse((self.root / r.SYSTEM_STATE).exists())
             run.reset_mock()
             r.install_packages(pending)
             run.assert_called_once()
@@ -2596,6 +2639,7 @@ class BC250ReceiverTest(unittest.TestCase):
                 r.PACMAN, "-U", "--noconfirm", "--ask=4",
                 *(str(self.root / f"{name}.pkg.tar.zst") for name in packages),
             ])
+            run.side_effect = query_installed
             self.assertEqual(r.plan_packages(self.root, packages), {})
             name = "gamescope-dmabuf-extent"
             for identity in (None, f"{name} 2-1"):
