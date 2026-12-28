@@ -44,9 +44,9 @@ Then run:
 ./infra/tailscale/terraform.sh deploy    # Review the new plan, then type yes to apply
 ```
 
-`plan` and `deploy` need access to the SOPS age key and the existing local
-`infra/tailscale/terraform.tfstate`. They decrypt the credentials only for the
-Terraform process. The provider version and checksums are pinned in
+`plan` and `deploy` need access to the SOPS age key. If the local state is
+missing, the wrapper imports it before planning. It decrypts the credentials
+only for the Terraform process. The provider version and checksums are pinned in
 `.terraform.lock.hcl` for Apple Silicon and Linux amd64/arm64.
 
 Required OAuth scopes: `dns`, `devices:routes`, `policy_file`,
@@ -87,23 +87,16 @@ There is no GitHub Actions apply workflow. Before adding CI or running from
 multiple machines, migrate state to a persistent remote backend with locking.
 Do not run independent local states against this tailnet.
 
-If the local state is lost, restore its backup. If no backup exists, import the
-existing resources before planning:
-
-```bash
-terraform import tailscale_acl.policy acl
-terraform import tailscale_tailnet_settings.settings tailnet_settings
-terraform import tailscale_dns_preferences.dns dns_preferences
-terraform import tailscale_dns_search_paths.search dns_search_paths
-terraform import tailscale_device_subnet_routes.nas '<NAS_NODE_ID>'
-```
-
-Use the NAS's stable node ID from the Tailscale API, not a different device.
-Split DNS is enabled by default. Import the existing entry as well:
-
-```bash
-terraform import 'tailscale_dns_split_nameservers.home[0]' ilma4.home.arpa
-```
+If the local state is lost, restore its backup if available. Otherwise, run
+`./utils/deploy-all.py status tailscale --refresh` from the repository root
+or run `./infra/tailscale/terraform.sh plan`. Plain `status tailscale` only
+shows the cache. The wrapper looks up the NAS's stable node ID and imports
+the existing policy, tailnet settings, MagicDNS preferences, DNS search paths,
+NAS route approvals, and the `ilma4.home.arpa` split DNS entry if present.
+It writes the rebuilt state only after the imports succeed and does not
+change the tailnet. It won't overwrite an existing state file; restore or
+move aside an empty or damaged file before retrying. If state is missing
+when applying a saved plan, rebuild state and review a new plan instead.
 
 The resources have `prevent_destroy` to catch accidental removals, including
 explicitly disabling split DNS. Review any replacement/destruction instead

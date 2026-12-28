@@ -54,6 +54,126 @@ def device_key(byte):
     return f"{kind.decode()} {base64.b64encode(blob).decode()}"
 
 
+class TerraformWrapperTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = root / "infra" / "tailscale"
+        directory.mkdir(parents=True)
+        self.wrapper = directory / "terraform.sh"
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "infra/tailscale/terraform.sh", self.wrapper)
+        (root / "secrets").mkdir()
+        (root / "secrets/example.yaml").write_text("tailscale-terraform:\n")
+        key = root / "fake-key"
+        key.touch()
+        original = root / "original checkout"
+        original.mkdir()
+        self.state = original / "terraform.tfstate"
+        self.log = root / "calls.jsonl"
+        self.env = dict(PATH=f"{root}{os.pathsep}{os.environ['PATH']}", HOME=str(root),
+                        I4_TAILSCALE_STATE_FILE=str(self.state), SOPS_AGE_KEY_FILE=str(key),
+                        CALLS=str(self.log))
+        sops = root / "sops"
+        sops.write_text("#!/usr/bin/env bash\nset -euo pipefail\necho dummy-credential\n")
+        sops.chmod(0o700)
+        terraform = root / "terraform"
+        terraform.write_text(f"#!{sys.executable}\n" + """
+import json, os, sys
+from pathlib import Path
+
+cmd, *args = sys.argv[1:]
+with open(os.environ["CALLS"], "a") as log:
+    print(json.dumps([cmd, *args]), file=log)
+if cmd == "init":
+    sys.exit(0)
+if cmd == "show":
+    if args[-1].endswith("nas.plan"):
+        print(json.dumps({"prior_state": {"values": {"root_module": {"resources": [
+            {"address": "data.tailscale_device.nas", "values": {"node_id": "nas-node-id"}}
+        ]}}}}))
+    else:
+        print(json.dumps({"values": {"root_module": {"resources": [
+            {"address": "tailscale_dns_split_nameservers.home[0]",
+             "values": {"nameservers": [] if os.getenv("NO_SPLIT_DNS") else ["192.168.1.200"]}}
+        ]}}}))
+    sys.exit(0)
+state = Path(next(arg.split("=", 1)[1] for arg in args if arg.startswith("-state=")))
+real_state = Path(os.environ["I4_TAILSCALE_STATE_FILE"])
+if cmd == "plan":
+    if "-target=data.tailscale_device.nas" in args:
+        assert state != real_state
+    else:
+        assert state == real_state and state.stat().st_size
+        sys.exit(2 if "-detailed-exitcode" in args else 0)
+elif cmd == "import":
+    assert state != real_state
+    if args[-2] == os.getenv("FAIL_IMPORT"):
+        sys.exit("Error: mock import failure")
+    if args[-2] == "tailscale_dns_split_nameservers.home[0]" and os.getenv("RACE"):
+        real_state.write_text("concurrent state")
+    with state.open("a") as f:
+        print(args[-2], file=f)
+elif cmd == "state" and args[0] == "rm":
+    assert state != real_state
+    state.write_text(state.read_text().replace(args[-1] + "\\n", ""))
+else:
+    sys.exit(f"Unexpected Terraform command: {cmd}")
+""")
+        terraform.chmod(0o700)
+
+    def run_wrapper(self, action, *args, **env):
+        return subprocess.run(("bash", str(self.wrapper), action, *args), capture_output=True,
+                              text=True, env=dict(self.env, **env))
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def test_status_imports_all_resources_once_and_preserves_detailed_exitcode(self):
+        expected = [
+            ["tailscale_acl.policy", "acl"],
+            ["tailscale_tailnet_settings.settings", "tailnet_settings"],
+            ["tailscale_dns_preferences.dns", "dns_preferences"],
+            ["tailscale_dns_search_paths.search", "dns_search_paths"],
+            ["tailscale_device_subnet_routes.nas", "nas-node-id"],
+            ["tailscale_dns_split_nameservers.home[0]", "ilma4.home.arpa"],
+        ]
+        result = self.run_wrapper("status")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        commands = self.calls()
+        self.assertEqual([cmd[-2:] for cmd in commands if cmd[0] == "import"], expected)
+        self.assertEqual(self.state.read_text().splitlines(), [address for address, _ in expected])
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(any(cmd[0] == "apply" for cmd in commands))
+        self.assertEqual(self.run_wrapper("status").returncode, 2)
+        self.assertEqual([cmd[0] for cmd in self.calls()[len(commands):]], ["init", "plan"])
+
+    def test_missing_split_dns_does_not_leave_placeholder_in_saved_state(self):
+        plan = str(self.state.with_suffix(".plan"))
+        result = self.run_wrapper("save-plan", plan, NO_SPLIT_DNS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("tailscale_dns_split_nameservers", self.state.read_text())
+        self.assertIn(f"-out={plan}", self.calls()[-1])
+
+    def test_failed_import_leaves_no_state_or_full_plan(self):
+        result = self.run_wrapper("status", FAIL_IMPORT="tailscale_dns_search_paths.search")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("mock import failure", result.stderr)
+        self.assertEqual(list(self.state.parent.iterdir()), [])
+        self.assertEqual(self.calls()[-1][0], "import")
+        self.assertEqual(self.run_wrapper("status").returncode, 2)
+
+    def test_concurrent_state_is_not_overwritten(self):
+        result = self.run_wrapper("status", RACE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No state was replaced", result.stderr)
+        self.assertEqual(self.state.read_text(), "concurrent state")
+
+    def test_saved_plan_requires_existing_state(self):
+        result = self.run_wrapper("apply-plan", str(self.state.with_suffix(".plan")))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("generate a new plan", result.stderr)
+        self.assertEqual(self.calls(), [])
+
+
 class DeploymentTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

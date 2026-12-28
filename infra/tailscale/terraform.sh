@@ -35,10 +35,71 @@ if [[ "$action" == validate ]]; then
 fi
 
 state_file="${I4_TAILSCALE_STATE_FILE:-$project_dir/terraform.tfstate}"
-if [[ "$state_file" != /* || ! -s "$state_file" ]]; then
-    echo "Existing Terraform state not found at $state_file. Restore the local state before running $action; see infra/tailscale/README.md." >&2
+if [[ "$state_file" != /* ]]; then
+    echo "Terraform state path must be absolute: $state_file" >&2
     exit 1
 fi
+if [[ -e "$state_file" || -L "$state_file" ]]; then
+    if [[ ! -f "$state_file" || ! -s "$state_file" ]]; then
+        echo "Terraform state is empty or unusable at $state_file. Restore it or move it aside before retrying." >&2
+        exit 1
+    fi
+elif [[ "$action" == apply-plan ]]; then
+    echo "Terraform state is missing at $state_file. Restore it or generate a new plan before applying." >&2
+    exit 1
+fi
+
+bootstrap_state() (
+    # Stage beside the real state so a failed import never leaves partial state,
+    # and publish without overwriting state created by another process.
+    echo "Rebuilding missing Terraform state from the existing tailnet: $state_file" >&2
+    tmp="$(mktemp -d "${state_file}.bootstrap.XXXXXXXX")"
+    trap 'rm -rf -- "$tmp"' EXIT
+    staged="$tmp/terraform.tfstate"
+
+    # Resolve the same stable node ID the route resource uses in normal plans.
+    # Terraform records data read during planning under prior_state.
+    terraform plan -input=false -no-color -state="$staged" \
+        -target=data.tailscale_device.nas -out="$tmp/nas.plan" >/dev/null
+    nas_id="$(terraform show -json "$tmp/nas.plan" | python3 -c '
+import json, sys
+resources = json.load(sys.stdin).get("prior_state", {}).get("values", {}).get("root_module", {}).get("resources", [])
+node_id = next((r["values"].get("node_id") for r in resources
+                if r["address"] == "data.tailscale_device.nas"), None)
+if not isinstance(node_id, str) or not node_id.strip():
+    sys.exit("Error: Terraform could not resolve the NAS node ID.")
+print(node_id)
+')"
+
+    adopt=(terraform import -input=false -no-color -state="$staged")
+    "${adopt[@]}" tailscale_acl.policy acl
+    "${adopt[@]}" tailscale_tailnet_settings.settings tailnet_settings
+    "${adopt[@]}" tailscale_dns_preferences.dns dns_preferences
+    "${adopt[@]}" tailscale_dns_search_paths.search dns_search_paths
+    "${adopt[@]}" tailscale_device_subnet_routes.nas "$nas_id"
+
+    # Adopt existing split DNS even if the desired count is zero, so the real
+    # plan still enforces prevent_destroy. The provider imports a missing domain
+    # as an empty nameserver set; discard that placeholder from staged state.
+    split='tailscale_dns_split_nameservers.home[0]'
+    "${adopt[@]}" -var=home_dns_enabled=true "$split" ilma4.home.arpa
+    nameserver_count="$(terraform show -json "$staged" | python3 -c '
+import json, sys
+resources = json.load(sys.stdin)["values"]["root_module"]["resources"]
+print(len(next(r["values"]["nameservers"] for r in resources if r["address"] == sys.argv[1])))
+' "$split")"
+    if [[ "$nameserver_count" == 0 ]]; then
+        terraform state rm -state="$staged" "$split"
+    fi
+
+    python3 - "$staged" "$state_file" <<'PY'
+import os, sys
+try:
+    os.link(sys.argv[1], sys.argv[2])
+except FileExistsError:
+    sys.exit("Error: Terraform state appeared during recovery. No state was replaced; retry the command.")
+PY
+)
 
 secrets_file="$repo_dir/secrets/example.yaml"
 age_key="${SOPS_AGE_KEY_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/sops/age/keys.txt}"
@@ -64,6 +125,9 @@ unset TAILSCALE_API_KEY TAILSCALE_IDENTITY_TOKEN TAILSCALE_AUDIENCE
 export TAILSCALE_OAUTH_CLIENT_ID="$client_id" TAILSCALE_OAUTH_CLIENT_SECRET="$client_secret"
 
 "${init[@]}"
+if [[ "$action" != apply-plan && ! -e "$state_file" ]]; then
+    bootstrap_state
+fi
 case "$action" in
     plan) exec terraform plan -input=false -state="$state_file" ;;
     status) exec terraform plan -input=false -no-color -detailed-exitcode -state="$state_file" ;;
