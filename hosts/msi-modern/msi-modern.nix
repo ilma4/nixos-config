@@ -51,20 +51,10 @@
     AccuracySec = "1s";
   };
 
-  systemd.services.battery-charge-limit = {
-    description = "Limit battery charging to 80%";
-    wantedBy = ["multi-user.target"];
-    requires = ["systemd-modules-load.service"];
-    after = ["systemd-modules-load.service"];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-    };
+  services.tlp = {
+    enable = true;
     # MSI firmware fixes the start threshold at 10% below the end threshold.
-    script = ''
-      set -euo pipefail
-      echo 80 > /sys/class/power_supply/BAT1/charge_control_end_threshold
-    '';
+    settings.STOP_CHARGE_THRESH_BAT1 = 80;
   };
 
   disko.devices.disk.main = {
