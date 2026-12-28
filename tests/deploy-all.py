@@ -1714,17 +1714,21 @@ class DeploymentTest(unittest.TestCase):
 
     def test_inventory_runs_read_only_and_is_listed_in_status_and_deploy_results(self):
         name = f"{cfg.LOCAL}-zed"
+        data_home = self.home / ".local/share"
+        zed_root = self.home / "Library/Application Support/Zed" if sys.platform == "darwin" else data_home / "zed"
+        extension = zed_root / "extensions/installed/extra-extension"
+        extension.mkdir(parents=True)
+        (extension / "extension.toml").touch()
+        settings = {"home": str(self.home), "dataHome": str(data_home), "extensions": []}
         with (
+            patch.dict(os.environ, HOME=str(self.home), XDG_DATA_HOME=str(data_home)),
             patch.object(inventory, "audit_targets", return_value=(name,)),
             patch.object(inventory, "local_output", return_value="msi-modern"),
             patch.object(cfg, "HOSTS", ()),
             patch.object(cfg, "EXTRAS", ()),
             patch.object(repo, "working_copy", return_value=(REVISION, False)),
             patch.object(repo, "clean_revision", return_value=REVISION),
-            patch.object(inventory, "audit_settings", return_value={"home": str(self.home)}),
-            patch.object(inventory, "audit_probe", return_value=json.dumps(
-                [str(self.home), {"Extensions": ["extra-extension"]}]
-            )),
+            patch.object(inventory, "audit_settings", return_value=settings),
             patch.object(core, "confirm") as confirm,
             patch.object(repo, "prepare_publish") as publish,
             patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,

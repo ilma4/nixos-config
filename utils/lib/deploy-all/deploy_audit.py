@@ -80,7 +80,7 @@ def audit_settings(config, user, app, revision, *, batch=False):
 
 
 def audit_probe(host, user, home, app, settings):
-    script = (Path(__file__).resolve().parents[1] / "deploy_inventory.py").read_text()
+    script = Path(__file__).resolve().with_name("deploy_inventory.py").read_text()
     args = ("-c", script, app, json.dumps(settings))
     if host == cfg.LOCAL:
         if Path(home).resolve() != Path.home().resolve():
