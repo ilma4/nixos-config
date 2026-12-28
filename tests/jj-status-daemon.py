@@ -87,7 +87,7 @@ class JJStatusTest(unittest.TestCase):
         self.assertEqual(state[6], '1')
         self.assertEqual(self.status(), state)
 
-    def test_upstream_divergence_includes_working_copy(self):
+    def test_upstream_divergence_ignores_only_empty_working_copy(self):
         # Keep @ editable when the test introduces a remote bookmark on it.
         with (self.root / 'config.toml').open('a') as config:
             config.write('[revset-aliases]\n"immutable_heads()"="none()"\n')
@@ -101,8 +101,14 @@ class JJStatusTest(unittest.TestCase):
         self.jj('bookmark', 'track', 'main@origin')
         self.assertEqual(self.status()[7:], ['0', '0'])
         self.jj('new')
+        self.assertEqual(self.status()[7:], ['0', '0'])
         self.jj('new')
+        self.assertEqual(self.status()[7:], ['1', '0'])
+        edit = self.repo / 'edit'
+        edit.write_text('local edit\n')
         self.assertEqual(self.status()[7:], ['2', '0'])
+        edit.unlink()
+        self.assertEqual(self.status()[7:], ['1', '0'])
         self.jj('new', 'main')
         (self.repo / 'remote').write_text('remote\n')
         remote = self.jj('log', '-G', '-r', '@', '-T', 'commit_id')
@@ -110,7 +116,7 @@ class JJStatusTest(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.repo), 'update-ref', 'refs/remotes/origin/main', remote], check=True)
         self.jj('git', 'import')
         self.jj('bookmark', 'set', 'main', '-r', '@', '--allow-backwards')
-        self.assertEqual(self.status()[7:], ['1', '1'])
+        self.assertEqual(self.status()[7:], ['0', '1'])
         self.jj('edit', 'main@origin-')
         self.jj('bookmark', 'set', 'main', '-r', '@', '--allow-backwards')
         self.assertEqual(self.status()[7:], ['0', '1'])
@@ -131,7 +137,7 @@ class JJStatusTest(unittest.TestCase):
         self.jj('bookmark', 'set', 'main', '-r', base, '--allow-backwards')
         cold = self.status()
         self.assertEqual(cold[1], 'main')
-        self.assertEqual(cold[7:], ['1', '2'])
+        self.assertEqual(cold[7:], ['0', '2'])
         self.assertEqual(self.status(), cold)
 
     def test_multiple_remote_targets_and_origin_preference(self):
@@ -149,11 +155,11 @@ class JJStatusTest(unittest.TestCase):
 
         track('first', base)
         track('second', base)
-        self.assertEqual(self.status()[7:], ['2', '0'])
+        self.assertEqual(self.status()[7:], ['1', '0'])
         track('second', tip)
         self.assertEqual(self.status()[7:], ['0', '0'])
         track('origin', base)
-        self.assertEqual(self.status()[7:], ['2', '0'])
+        self.assertEqual(self.status()[7:], ['1', '0'])
 
     def test_escaped_bookmark_with_upstream(self):
         with (self.root / 'config.toml').open('a') as config:
@@ -166,6 +172,7 @@ class JJStatusTest(unittest.TestCase):
         self.jj('git', 'import')
         self.jj('bookmark', 'track', f'{json.dumps(name)}@origin')
         self.jj('new')
+        (self.repo / 'edit').write_text('local edit\n')
         state = self.status()
         self.assertEqual(state[1], 'topic\\"quoted|%')
         self.assertEqual(state[7:], ['1', '0'])
@@ -216,7 +223,7 @@ class JJStatusTest(unittest.TestCase):
                         'refs/remotes/origin/old', base], check=True)
         self.jj('git', 'import')
         self.jj('bookmark', 'track', 'old@origin')
-        self.assertEqual(refresh('old', 1)[7:], ['1', '0'])
+        self.assertEqual(refresh('old', 1)[7:], ['0', '0'])
         self.jj('bookmark', 'untrack', 'old@origin')
         self.assertEqual(refresh('old', 1)[7:], ['0', '0'])
         self.jj('bookmark', 'delete', 'unrelated')

@@ -49,8 +49,9 @@ impl JjUpstreamQuery {
             format!("({targets}) | (({comparison})..{current}) | ({current}..({comparison}))");
         let targets = targets.replace('\\', "\\\\").replace('"', "\\\"");
         let upstream = comparison.replace('\\', "\\\\").replace('"', "\\\"");
+        // Omit an empty working copy from the ahead count only.
         let template = format!(
-            r#"concat("D|", if(self.contained_in("{targets}"), "T"), if(self.contained_in("({upstream})..{current}"), "A"), if(self.contained_in("{current}..({upstream})"), "B"), "\n")"#
+            r#"concat("D|", if(self.contained_in("{targets}"), "T"), if(self.contained_in("({upstream})..{current}") && !(self.contained_in("{current}") && empty), "A"), if(self.contained_in("{current}..({upstream})"), "B"), "\n")"#
         );
         Self { revision, template }
     }
