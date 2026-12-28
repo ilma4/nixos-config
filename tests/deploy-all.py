@@ -2676,6 +2676,44 @@ class BC250ReceiverTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "refusing to replace non-file"):
             self.receiver.payload_files(self.root, "home", {".local/dir": entry})
 
+    def test_q36_autostart_removal_is_planned_and_rejected_from_tree(self):
+        r = self.receiver
+        wants = self.root / r.Q36_ENABLEMENT
+        self.assertEqual(r.planned_removals(self.root, "home"), [])
+        self.assertEqual(r.planned_removals(self.root, "system"), [])
+        with self.assertRaisesRegex(ValueError, "autostart is disabled"):
+            r.payload_files(self.root, "system", {r.Q36_ENABLEMENT: {"link": "../q36-muse.service"}})
+        wants.parent.mkdir(parents=True)
+        wants.symlink_to("../q36-muse.service")
+        self.assertEqual(r.planned_removals(self.root, "system"), [wants])
+
+    def test_system_apply_removes_q36_enablement_and_stops_running_service(self):
+        r = self.receiver
+        wants = self.root / r.Q36_ENABLEMENT
+        wants.parent.mkdir(parents=True)
+        wants.symlink_to("../q36-muse.service")
+        with patch.object(r.subprocess, "run", side_effect=[
+            subprocess.CompletedProcess([], 0),  # daemon-reload
+            subprocess.CompletedProcess([], 0),  # is-active: running
+            subprocess.CompletedProcess([], 0),  # stop
+        ]) as run:
+            result = r.apply(self.root, "system", {}, [], removals=r.planned_removals(self.root, "system"))
+        self.assertEqual(result["updated"], 1)
+        self.assertFalse(wants.exists())
+        self.assertFalse(wants.is_symlink())
+        backup = Path(result["backup"])
+        self.assertEqual(os.readlink(backup / wants.relative_to(self.root)), "../q36-muse.service")
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            [r.SYSTEMCTL, "daemon-reload"],
+            [r.SYSTEMCTL, "is-active", "--quiet", "q36-muse.service"],
+            [r.SYSTEMCTL, "stop", "q36-muse.service"],
+        ])
+        # Once removed, a later apply leaves a manually started service alone.
+        with patch.object(r.subprocess, "run") as run:
+            self.assertEqual(r.planned_removals(self.root, "system"), [])
+            r.apply(self.root, "system", {}, [])
+        self.assertEqual([call.args[0] for call in run.call_args_list], [[r.SYSTEMCTL, "daemon-reload"]])
+
     def test_q36_plan_reports_pending_build_until_artifacts_match_pin(self):
         r = self.receiver
         self.assertRegex(r.Q36_REVISION, r"^[0-9a-f]{40}$")

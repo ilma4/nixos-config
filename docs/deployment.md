@@ -372,8 +372,9 @@ recovery partitions. In addition to the managed files, the system apply
 downloads the pinned [q36](https://github.com/Ninnix/q36) source tarball
 from GitHub and SHA-256-verifies it before building the server, downloads
 and SHA-256-verifies the Muse Glimmer 1.5 model pair, creates the `q36`
-system user, and (re)starts
-`q36-muse.service`. This target is also part of the default and `hosts`
+system user. `q36-muse.service` autostart is disabled (its enablement link
+is removed on deploy), so deployment provisions it without starting it.
+This target is also part of the default and `hosts`
 plans; unlike the Nix hosts, it doesn't need a push.
 
 ## Recovery ISO on BC250

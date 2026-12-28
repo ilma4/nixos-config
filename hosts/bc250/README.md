@@ -379,7 +379,10 @@ using the host's normal maintenance workflow. Reload Sway separately if desired.
 
 The system unit [`q36-muse.service`](system/etc/systemd/system/q36-muse.service)
 starts a [q36](https://github.com/Ninnix/q36) Vulkan inference server as the
-dedicated system user `q36`, so it runs at boot without a login session.
+dedicated system user `q36`. Autostart is disabled: deployment removes the
+`multi-user.target.wants` enablement link and does not start the service, so
+start it manually with `sudo systemctl start q36-muse.service` (it runs
+without a login session once started).
 The upstream source is not vendored in this repo: it is pinned to commit
 `a18f173842c6f807b3256ddc313ffebba5e69617` in `receive.py`, which downloads
 the SHA-256-verified GitHub tarball from `https://github.com/Ninnix/q36`
@@ -400,9 +403,9 @@ The server starts with a 16k context, `--prefill-chunk 256`, KV cache
 `-ctk q8_0 -ctv q4_0`, DFlash2 speculative decoding (`--mtp-draft 4
 --mtp-margin 0`), and a disk KV cache under `/var/lib/q36/kv`
 (`--kv-disk-space-mb 8192`), binding `192.168.1.101:8000`. It has no
-authentication; keep the bind address on the LAN. Deployment restarts the
-service when the build, models, user, or unit changes, or when it is not
-running. To check it from another host:
+authentication; keep the bind address on the LAN. Deployment provisions the
+build, models, and user but leaves the service stopped (see above). To check
+it from another host:
 
 ```sh
 curl http://192.168.1.101:8000/v1/models

@@ -48,6 +48,13 @@ Q36_MANIFEST = f"{SYSTEM_STATE}/q36-artifacts.txt"
 Q36_MAKE = ("-B", "q36-server", "VULKAN_CFLAGS=-DQ36_VULKAN_REQUIRE_BC250")
 Q36_MODEL_DIR = "var/lib/q36/models"
 Q36_USER = "q36"
+Q36_ENABLEMENT = "etc/systemd/system/multi-user.target.wants/q36-muse.service"
+# q36-muse autostart is disabled: the unit stays installed for manual
+# `systemctl start`, but its multi-user.target enablement link is removed
+# on deploy. The tree no longer ships the link, and the receiver must also
+# delete a link left on the host by an earlier deploy (managed files are
+# never pruned otherwise).
+DISABLED_ENABLEMENTS = (Q36_ENABLEMENT,)
 Q36_MODELS = (
     {
         "name": "Muse-Glimmer-1.5-30B-UD-IQ3_XXS.gguf",
@@ -117,6 +124,8 @@ def payload_files(root, scope, files):
     result = {}
     generated = {path for path, _ in BUILDS.values()} if scope == "system" else set()
     for name, spec in files.items():
+        if name in DISABLED_ENABLEMENTS:
+            raise ValueError(f"autostart is disabled for {name}")
         if not name.startswith(prefixes) or name in generated or name.startswith(HOME_STATE + "/"):
             raise ValueError(f"path outside the managed {scope} tree: {name!r}")
         path = destination(root, name)
@@ -315,11 +324,23 @@ def service_active(unit):
     return True
 
 
+def planned_removals(root, scope):
+    if scope != "system":
+        return []
+    removals = []
+    for name in DISABLED_ENABLEMENTS:
+        path = destination(root, name)
+        if (info := metadata(path)) is not None:
+            if not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                raise ValueError(f"refusing to remove non-file: {path}")
+            removals.append(path)
+    return removals
+
+
 def inactive_services(start_tt):
-    units = [TT_GOVERNOR] if start_tt else []
-    if Path("/etc/systemd/system/q36-muse.service").exists():
-        units.append("q36-muse.service")
-    return [unit for unit in units if not service_active(unit)]
+    # q36-muse is intentionally not autostarted, so a stopped service is
+    # not drift.
+    return [TT_GOVERNOR] if start_tt and not service_active(TT_GOVERNOR) else []
 
 
 def file_sha256(path):
@@ -484,7 +505,7 @@ def download_q36_models(root):
         replace(stamp, ((model["sha256"] + "\n").encode(), 0o644))
 
 
-def apply(root, scope, changes, builds, *, start_tt=False, q36=None):
+def apply(root, scope, changes, builds, *, start_tt=False, q36=None, removals=()):
     system = scope == "system"
     state = destination(root, (SYSTEM_STATE if system else HOME_STATE) + "/backup").parent
     if system and Path("/var/lib/pacman/db.lck").exists():
@@ -507,10 +528,15 @@ def apply(root, scope, changes, builds, *, start_tt=False, q36=None):
                 path = destination(root, rel)
                 if changed(path, value):
                     changes[path] = value
-    backup = save_backup(state, root, changes) if changes else None
+    backup = save_backup(state, root, {**changes, **dict.fromkeys(removals)}) if changes or removals else None
     try:
         for path in sorted(changes, key=install_order):
             replace(path, changes[path])
+        removed = []
+        for path in removals:
+            if (info := metadata(path)) is not None and (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                path.unlink()
+                removed.append(path)
         runtime = Path(f"/run/user/{os.getuid()}")
         if system or (runtime / "bus").exists():
             command = [SYSTEMCTL]
@@ -520,13 +546,15 @@ def apply(root, scope, changes, builds, *, start_tt=False, q36=None):
             subprocess.run([*command, "daemon-reload"], check=True, stdout=sys.stderr)
         if system and start_tt and not service_active(TT_GOVERNOR):
             subprocess.run([SYSTEMCTL, "start", TT_GOVERNOR], check=True, stdout=sys.stderr)
+        if system and any(str(path).endswith(Q36_ENABLEMENT) for path in removed) and service_active("q36-muse.service"):
+            subprocess.run([SYSTEMCTL, "stop", "q36-muse.service"], check=True, stdout=sys.stderr)
         if q36 is not None:
+            # Autostart is disabled: provision build/models/user, but do not
+            # (re)start the service; start it manually when wanted.
             download_q36_models(root)
-            if q36[1] or q36[2] or q36[3] or not service_active("q36-muse.service"):
-                subprocess.run([SYSTEMCTL, "restart", "q36-muse.service"], check=True, stdout=sys.stderr)
     except (OSError, subprocess.CalledProcessError) as error:
         raise ValueError(f"{error}; backup: {backup}") from error
-    return {"updated": len(changes), "backup": str(backup) if backup else None}
+    return {"updated": len(changes) + len(removed), "backup": str(backup) if backup else None}
 
 
 def main():
@@ -547,10 +575,12 @@ def main():
     builds = plan_builds(root, request["sources"]) if system else []
     packages = plan_packages(root, request["packages"]) if system else {}
     start_tt = manages_tt_governor(scope, request["files"])
+    removals = planned_removals(root, scope)
     q36 = q36_plan(root) if system else None
     if action == "check":
         result = {
-            "drift": [str(path) for path in changes] + [str(build[3]) for build in builds],
+            "drift": [str(path) for path in changes] + [str(build[3]) for build in builds]
+                     + [str(path) for path in removals],
             "inactive": inactive_services(start_tt),
             "packages": list(packages),
         }
@@ -564,7 +594,7 @@ def main():
                 pending.append("user")
             result["drift"].append(f"q36 ({', '.join(pending)} pending)")
     else:
-        result = apply(root, scope, changes, builds, start_tt=start_tt, q36=q36)
+        result = apply(root, scope, changes, builds, start_tt=start_tt, q36=q36, removals=removals)
         # The managed pacman wrapper and review hook must be in place first.
         result["installed"] = install_packages(packages)
     print(json.dumps(result))
