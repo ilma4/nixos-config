@@ -272,6 +272,13 @@ then remove the new user mask, path enablement link and
 
 ## Suspend policy
 
+Sway requests suspend after 10 minutes of session inactivity, respecting
+Wayland idle inhibitors and systemd sleep inhibitors. Install `swayidle` on
+BC250 (`sudo pacman -S --needed swayidle`) and start a new Sway session after
+deploying. Controller input alone may not reset Sway's idle timer; for games
+that don't inhibit idle themselves, use `systemd-inhibit --what=sleep` to wrap
+the game command.
+
 Normal suspend uses ACPI S3 via the vendored
 [bc250-sleep](https://github.com/superkeka/bc250-sleep/tree/9f1b0d2d48b0498d4e3406b0ec409189f09ac78c) 1.2.3.
 The regular deploy manages [config](system/etc/bc250-sleep/config) and
