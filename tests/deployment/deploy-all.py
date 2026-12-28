@@ -560,21 +560,84 @@ class DeploymentTest(unittest.TestCase):
                     values["main-pub-keys"] = [device_key(b"c")]
 
     def test_expand_targets_groups_leaves_aliases_and_dedup(self):
-        audit = ("nas-zed", f"{cfg.LOCAL}-zed")
-        with patch.object(inventory, "audit_targets", return_value=audit):
+        local = "local:msi-modern.example"
+        nix_hosts = (local, "nas", "quicksilver")
+        audit = ("nas-zed", f"{local}-zed", f"{local}-pi")
+        with (
+            patch.object(cfg, "LOCAL", local),
+            patch.object(cfg, "NIX_HOSTS", nix_hosts),
+            patch.object(cfg, "HOSTS", (*nix_hosts, cfg.BC250_JOB)),
+            patch.object(inventory, "local_output", return_value="msi-modern"),
+            patch.object(inventory, "audit_targets", return_value=audit),
+        ):
             self.assertEqual(deploy.expand_targets(("keys",)), cfg.KEY_JOBS)
             self.assertEqual(deploy.expand_targets(("keys-remove-extra",)), tuple(cfg.KEY_CLEANUP_JOBS))
             self.assertEqual(deploy.expand_targets(("hosts",)), cfg.HOSTS)
-            self.assertEqual(deploy.expand_targets(("zed",)), audit)
+            self.assertEqual(deploy.expand_targets(("zed",)), audit[:2])
             self.assertEqual(deploy.expand_targets(("all",)), (*cfg.HOSTS, *cfg.EXTRAS, *audit))
             self.assertEqual(
-                deploy.expand_targets(("nas", "keys", "bc250-keys", "local")),
-                ("nas", *cfg.KEY_JOBS, cfg.LOCAL),
+                deploy.expand_targets(("nas", "keys", "bc250.keys", "bc250-keys", "local", "msi-modern")),
+                ("nas", "nas-zed", *cfg.KEY_JOBS, local, f"{local}-zed", f"{local}-pi"),
             )
-            with patch.object(cfg, "LOCAL", "local:msi-modern"):
-                self.assertEqual(deploy.expand_targets(("msi-modern",)), ("local:msi-modern",))
+            self.assertEqual(deploy.expand_targets(("local.pi", "msi-modern", "msi-modern.config")),
+                             (f"{local}-pi", local, f"{local}-zed"))
+            self.assertEqual(deploy.expand_targets(("bc250",)),
+                             ("bc250", "bc250-keys", "bc250-keys-remove-extra", "recovery"))
         with self.assertRaisesRegex(ValueError, "unknown deployment target: bogus"):
             deploy.expand_targets(("bogus",))
+
+    def test_expand_targets_rejects_group_cycles(self):
+        with (
+            patch.object(deploy, "target_catalog", return_value=({}, {"a": ["b"], "b": ["a"]})),
+            self.assertRaisesRegex(ValueError, "cyclic deployment group: a -> b -> a"),
+        ):
+            deploy.expand_targets(("a",))
+
+    def test_local_alias_and_host_group_share_the_same_config(self):
+        local = "local:MacBook.example"
+        with (
+            patch.object(cfg, "LOCAL", local),
+            patch.object(cfg, "NIX_HOSTS", (local, "nas", "quicksilver")),
+            patch.object(cfg, "HOSTS", (local, "nas", "quicksilver", "bc250")),
+            patch.object(inventory, "local_output", return_value="quicksilver"),
+            patch.object(inventory, "audit_targets", return_value=(f"{local}-pi",)),
+        ):
+            self.assertEqual(deploy.expand_targets(("quicksilver", "local", "MacBook.config")),
+                             (local, f"{local}-pi"))
+            self.assertEqual(deploy.expand_targets(("hosts",)), (local, "nas", "bc250"))
+
+    def test_status_host_group_prints_cached_audit_details(self):
+        local = "local:msi-modern"
+        cache = {}
+        for job, state, detail in ((local, "deployed", "running"),
+                                   (f"{local}-zed", "reported", "1 unmanaged item\nLanguage servers: ruff"),
+                                   (f"{local}-pi", "reported", "1 unmanaged item\nExtensions: extra.ts")):
+            storage.record_observation(self.cache_file, cache, targets.Job(job, {"revision": REVISION}), state, detail)
+        with (
+            patch.object(cfg, "LOCAL", local),
+            patch.object(cfg, "NIX_HOSTS", (local, "nas", "quicksilver")),
+            patch.object(cfg, "HOSTS", (local, "nas", "quicksilver", "bc250")),
+            patch.object(inventory, "local_output", return_value="msi-modern"),
+            patch.object(inventory, "audit_targets", return_value=(f"{local}-zed", f"{local}-pi")),
+            patch.object(storage, "cache_file", return_value=self.cache_file),
+            patch.object(repo, "working_copy", return_value=(REVISION, False)),
+            patch.object(targets, "live_status") as live,
+        ):
+            for selector, present, absent in (
+                ("msi-modern", ("running", "Language servers: ruff", "Extensions: extra.ts"), "nas.config"),
+                ("msi-modern.pi", ("Extensions: extra.ts",), "Language servers: ruff"),
+                ("msi-modern.config", ("running",), "unmanaged item"),
+            ):
+                with (
+                    self.subTest(selector=selector),
+                    patch.object(sys, "argv", ["deploy-all.py", "status", selector]),
+                    patch.object(sys, "stdout", new_callable=io.StringIO) as stdout,
+                ):
+                    self.assertEqual(deploy.main(), 0)
+                    for detail in present:
+                        self.assertIn(detail, stdout.getvalue())
+                    self.assertNotIn(absent, stdout.getvalue())
+            live.assert_not_called()
 
     def test_main_forwards_named_targets_to_deploy_and_status(self):
         self.enterContext(patch.object(sys.stdin, "isatty", return_value=True))
@@ -622,6 +685,18 @@ class DeploymentTest(unittest.TestCase):
             deploy.deploy_targets("deploy", self.cache_file, {}, False, [], names=("tailscale", "kindle"))
         plan.assert_not_called()
         self.assertEqual(tuple(job.name for job in execute.call_args.args[0]), ("tailscale", "kindle"))
+
+    def test_non_interactive_extra_group_omits_implicit_key_cleanup(self):
+        with (
+            patch.object(sys, "argv", ["deploy-all.py", "deploy", "hetzner", "--non-interactive", "--yes"]),
+            patch.object(storage, "cache_file", return_value=self.cache_file),
+            patch.object(repo, "clean_revision", return_value=REVISION),
+            patch.object(repo, "check_revision"),
+            patch.object(targets, "extra_job", side_effect=lambda name, _: targets.Job(name, {})),
+            patch.object(deploy, "execute_plan", return_value=0) as execute,
+        ):
+            self.assertEqual(deploy.main(), 0)
+        self.assertEqual(tuple(job.name for job in execute.call_args.args[0]), ("hetzner-keys",))
 
     def test_named_host_uses_preflight_with_or_without_deploy_mode(self):
         self.enterContext(patch.object(sys.stdin, "isatty", return_value=True))
@@ -989,6 +1064,7 @@ class DeploymentTest(unittest.TestCase):
         self.enterContext(patch.object(sys.stdout, "isatty", return_value=True))
         cases = ((["deploy", "kindle"], "require --yes"),
                  (["deploy", "all", "keys-remove-extra", "--yes"], "per-key approval"),
+                 (["deploy", "bc250.keys-remove-extra", "--yes"], "per-key approval"),
                  (["bc250-keys-remove-extra", "--yes"], "per-key approval"))
         for args, message in cases:
             with (self.subTest(args=args), patch.object(sys, "argv", ["deploy-all.py", "--non-interactive", *args]),
@@ -1653,10 +1729,10 @@ class DeploymentTest(unittest.TestCase):
         self.assertIn(f"missing         present  {ssh_keys.key_label(second)}  'laptop'", logs)
         self.assertIn(f"extra           -        {ssh_keys.key_label(fourth)}  'retired key'", logs)
         self.assertIn("'registered workstation'", logs)
-        self.assertRegex(summary, r"bc250:\n  deploy keys .*2 main key\(s\) missing\n"
-                                  r"  remove extra .*1 extra key\(s\) available for review")
-        self.assertRegex(summary, r"github:\n  deploy keys .*missing registrations: 2 authentication\n"
-                                  r"  remove extra .*1 extra registration\(s\) available for review")
+        self.assertRegex(summary, r"bc250:\n  keys .*2 main key\(s\) missing\n"
+                                  r"  keys-remove-extra .*1 extra key\(s\) available for review")
+        self.assertRegex(summary, r"github:\n  keys .*missing registrations: 2 authentication\n"
+                                  r"  keys-remove-extra .*1 extra registration\(s\) available for review")
         self.assertNotIn("SHA256:", summary)
         self.assertNotIn("SHA256:", self.cache_file.read_text())
         self.assertEqual([call.args[0] for call in authorized.call_args_list], ["bc250-keys", "hetzner-keys"])
@@ -1856,7 +1932,7 @@ class DeploymentTest(unittest.TestCase):
         ):
             self.assertEqual(deploy.show_status(self.cache_file, cache, refresh=True), 1)
             rows = stdout.getvalue().split("Live status summary:\n", 1)[1]
-            self.assertRegex(rows, r"bc250:\n  config +[^\n]*\n  recovery +[^\n]*\nquicksilver ")
+            self.assertRegex(rows, r"bc250:\n  config +[^\n]*\n  recovery +[^\n]*\nquicksilver\.config ")
             for code, state in (("32", "deployed"), ("33", "pending"), ("38;5;208", "unavailable"), ("31", "unknown")):
                 self.assertIn(f"\x1b[{code}m{state}", rows)
             saved = storage.load_cache(self.cache_file)

@@ -4,7 +4,7 @@ This is the live CachyOS setup for `ilma4@bc250`, not a flake output. Deploy
 from the repository with:
 
 ```sh
-./utils/deploy-all.py bc250
+./utils/deploy-all.py bc250.config
 ```
 
 The usual clean Jujutsu revision requirement applies (or use

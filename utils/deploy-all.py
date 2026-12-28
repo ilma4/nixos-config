@@ -37,53 +37,82 @@ def color_state(state, label):
 
 
 def deployment_groups():
+    local = inventory.local_output()
+    audit_labels = {}
+    for name in inventory.audit_targets(cfg.AUDIT_APPS):
+        host, app = name.rsplit("-", 1)
+        audit_labels[name] = (local if host == cfg.LOCAL else host, app)
     return {
         **cfg.TARGET_GROUPS,
-        **{name: (name.removesuffix("-keys"), "deploy keys") for name in cfg.KEY_JOBS},
-        **{name: (add.removesuffix("-keys"), "remove extra") for name, add in cfg.KEY_CLEANUP_JOBS.items()},
-        **{host: (host, "config") for host in cfg.NIX_HOSTS},
-        **{name: tuple(name.rsplit("-", 1)) for name in inventory.audit_targets(cfg.AUDIT_APPS)},
+        **{name: (name.removesuffix("-keys"), "keys") for name in cfg.KEY_JOBS},
+        **{name: (add.removesuffix("-keys"), "keys-remove-extra") for name, add in cfg.KEY_CLEANUP_JOBS.items()},
+        **{host: (local if host == cfg.LOCAL else host, "config") for host in cfg.NIX_HOSTS},
+        **audit_labels,
     }
+
+
+def config_targets():
+    # When run on a configured host, keep its local job, not its remote twin.
+    local = inventory.local_output()
+    return tuple(name for name in cfg.HOSTS if cfg.LOCAL not in cfg.HOSTS or name != local)
 
 
 def all_target_names():
-    return (*cfg.HOSTS, *cfg.EXTRAS, *inventory.audit_targets(cfg.AUDIT_APPS))
+    return (*config_targets(), *cfg.EXTRAS, *inventory.audit_targets(cfg.AUDIT_APPS))
 
 
-def target_groups_map():
-    """Leaf names for each group name; leaves map to themselves in expand_targets."""
-    return {
-        "all": all_target_names(),
-        "hosts": tuple(cfg.HOSTS),
-        **cfg.KEY_SELECTIONS,
-        **{app: inventory.audit_targets((app,)) for app in cfg.AUDIT_APPS},
-    }
+def target_catalog():
+    """Public selectors map to existing job IDs, so old caches remain valid."""
+    labels = deployment_groups()
+    leaves = {}
+    groups = {name: [] for name in ("all", "hosts", *cfg.KEY_SELECTIONS, *cfg.AUDIT_APPS)}
+    selectors = {}
+    for job in all_target_names():
+        if job in labels:
+            group, member = labels[job]
+            selector = f"{group}.{member}"
+            groups.setdefault(group, []).append(selector)
+        else:
+            selector = job
+        selectors[job] = selector
+        leaves[selector] = job
+    groups["hosts"] = [selectors[job] for job in config_targets()]
+    for name, jobs in cfg.KEY_SELECTIONS.items():
+        groups[name] = [selectors[job] for job in jobs if job in selectors]
+    for app in cfg.AUDIT_APPS:
+        groups[app] = [selectors[job] for job in selectors if job.endswith(f"-{app}")]
+    groups["all"] = ["hosts", *(selectors[job] for job in cfg.EXTRAS), *cfg.AUDIT_APPS]
+
+    local = inventory.local_output()
+    short_host = cfg.LOCAL.removeprefix("local:").split(".")[0]
+    if local in groups:
+        for alias in ("local", short_host):
+            if alias not in groups and alias not in leaves:
+                groups[alias] = [local]
+                leaves.update({f"{alias}.{selector.removeprefix(local + '.')}": leaves[selector]
+                               for selector in groups[local]})
+    return leaves, groups
 
 
 def expand_targets(requested):
-    """Expand leaf targets and groups to canonical leaf names, in order, de-duplicated.
+    """Expand nested groups in order, returning each job ID at most once."""
+    leaves, groups = target_catalog()
+    legacy = set(leaves.values())
+    expanded = {}
 
-    Aliases ``local`` and the bare local hostname resolve to ``cfg.LOCAL``,
-    unless that string is itself a real target (e.g. ``nas`` when running on
-    the NAS). Raises ValueError for an unknown target.
-    """
-    leaves = set(all_target_names())
-    groups = target_groups_map()
-    local_host = cfg.LOCAL.removeprefix("local:").split(".")[0]
-    aliases = {"local": cfg.LOCAL, local_host: cfg.LOCAL}
-    expanded = []
-    for item in requested:
-        if item in leaves:
-            members = (item,)
-        elif item in groups:
-            members = groups[item]
-        elif item in aliases:
-            members = (aliases[item],)
+    def visit(item, active):
+        if item in groups:
+            if item in active:
+                raise ValueError(f"cyclic deployment group: {' -> '.join((*active, item))}")
+            for member in groups[item]:
+                visit(member, (*active, item))
+        elif item in leaves or item in legacy:
+            expanded[leaves.get(item, item)] = None
         else:
             raise ValueError(f"unknown deployment target: {item}")
-        for name in members:
-            if name not in expanded:
-                expanded.append(name)
+
+    for item in requested:
+        visit(item, ())
     return tuple(expanded)
 
 
@@ -106,11 +135,11 @@ def status_row(name, last, state, detail="", *, checked_at=None, reason=""):
 def summary_targets(names):
     for group, members in target_groups(names, deployment_groups()):
         # A standalone config doesn't need a redundant heading and child row.
-        if group and members != [(group, "config")]:
+        if group and not (len(members) == 1 and members[0][1] == "config"):
             print(f"{group}:", flush=True)
             yield from ((name, f"  {label}") for name, label in members)
         else:
-            yield from ((name, name) for name, _ in members)
+            yield from ((name, f"{group}.{label}" if group else name) for name, label in members)
 
 
 def print_status(name, last, state, detail="", **kwargs):
@@ -358,6 +387,8 @@ def extra_jobs(names, revision):
 
 def deploy_targets(selection, path, cache, yes, summary, *, refresh=False, selected_hosts=None, names=None):
     revision = repo.clean_revision()
+    if names is not None and core.non_interactive.get():
+        names = tuple(name for name in names if name not in cfg.KEY_CLEANUP_JOBS)
     if names is not None and not any(name in cfg.NIX_HOSTS or inventory.is_audit(name) for name in names):
         # Explicitly named extras only: deploy directly, without a preflight
         # check, as a bare leaf/group target did before (e.g. `deploy recovery`).
@@ -370,11 +401,11 @@ def deploy_targets(selection, path, cache, yes, summary, *, refresh=False, selec
         if names is not None:
             selected = list(names)
         elif selection == "hosts":
-            selected = cfg.HOSTS if selected_hosts is None else selected_hosts
+            selected = config_targets() if selected_hosts is None else selected_hosts
         else:
             selected = all_target_names()
         # Don't start a second switch via SSH when running on that host.
-        local_host = cfg.LOCAL.removeprefix("local:").split(".")[0]
+        local_host = inventory.local_output()
         selected = [name for name in selected if name not in cfg.NIX_HOSTS or name != local_host]
         if core.non_interactive.get():
             selected = [name for name in selected if name not in cfg.KEY_CLEANUP_JOBS]
@@ -520,14 +551,18 @@ def main():
     host_choices = {name: name for name in cfg.HOSTS if name != cfg.LOCAL}
     if local_host != cfg.BC250_JOB:
         host_choices[local_host] = cfg.LOCAL
+    output = inventory.local_output()
+    if output != cfg.BC250_JOB:
+        host_choices[output] = cfg.LOCAL
     host_choices["local"] = cfg.LOCAL
     parser.add_argument("target", nargs="?",
-                        help="mode: status, deploy, hosts; or a deployment target "
-                             "(implies deploy; audit apps zed/pi are read-only)")
+                        help="mode: status, deploy, hosts; or a target or group "
+                             "(implies deploy; audit-only selections are read-only)")
     parser.add_argument("targets", nargs="*",
-                        help="deployment targets (leaves or groups: all, hosts, keys, "
-                             "keys-remove-extra, zed, pi) after deploy/status; "
+                        help="targets (e.g. nas.config, nas.zed) or groups (e.g. nas, hosts, keys, all) "
+                             "after deploy/status; groups expand recursively; "
                              "no targets means all targets")
+    parser.add_argument("--list-targets", action="store_true", help="list target and group selectors")
     parser.add_argument("--host", action="append", choices=host_choices,
                         help="with 'hosts', check and deploy only this host (repeatable)")
     parser.add_argument("--refresh", action="store_true",
@@ -542,6 +577,11 @@ def main():
     revision.add_argument("--parent", dest="revision", action="store_const", const="@-",
                           help="alias for --revision @-")
     args = parser.parse_args()
+    if args.list_targets:
+        leaves, groups = target_catalog()
+        for name in sorted(leaves.keys() | groups.keys()):
+            print(f"{name}:{'target group' if name in groups else 'individual target'}")
+        return 0
     selection = args.target
     # The first positional is a mode or a legacy bare target; every
     # positional after it is a deployment target (leaf or group).
@@ -551,17 +591,17 @@ def main():
         mode, requested = "deploy", []
     else:
         mode, requested = "deploy", [selection, *args.targets]
-    # Bare audit apps stay live, read-only checks, as before.
-    if selection in cfg.AUDIT_APPS:
-        mode, refresh = "status", True
-    else:
-        refresh = args.refresh
+    refresh = args.refresh
     names = None
     if requested:
         try:
             names = expand_targets(requested)
         except ValueError as error:
             parser.error(str(error))
+    # Bare audit selectors stay live, read-only checks, as before.
+    if (mode == "deploy" and selection != "deploy" and names is not None
+            and all(inventory.is_audit(name) for name in names)):
+        mode, refresh = "status", True
     if args.host and (selection != "hosts" or args.targets):
         parser.error("--host requires the hosts target")
     selected_hosts = tuple(dict.fromkeys(host_choices[name] for name in args.host)) if args.host else None
@@ -573,7 +613,8 @@ def main():
     if non_interactive and mode != "status":
         if not args.yes:
             parser.error("non-interactive deployments require --yes")
-        if any(name == "keys-remove-extra" or name in cfg.KEY_CLEANUP_JOBS for name in requested):
+        if any(name == "keys-remove-extra" or name in cfg.KEY_CLEANUP_JOBS
+               or name.endswith(".keys-remove-extra") for name in requested):
             parser.error("key removal requires interactive per-key approval")
     token = core.non_interactive.set(non_interactive)
     try:
@@ -587,7 +628,7 @@ def run_command(args, selection, mode, refresh, names, selected_hosts):
     checkout = repo.revision_workspace(args.revision) if args.revision is not None else nullcontext()
     try:
         if mode == "status" and not refresh and args.revision is None:
-            if names:
+            if names is not None:
                 return show_status(path, storage.load_cache(path), names=names)
             return show_status(path, storage.load_cache(path))
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -599,11 +640,11 @@ def run_command(args, selection, mode, refresh, names, selected_hosts):
             with checkout:
                 if mode == "status":
                     status_kwargs = {"refresh": refresh}
-                    if names:
+                    if names is not None:
                         status_kwargs["names"] = names
                     return show_status(path, storage.load_cache(path), **status_kwargs)
                 deploy_kwargs = {"yes": args.yes, "refresh": refresh, "selected_hosts": selected_hosts}
-                if names:
+                if names is not None:
                     deploy_kwargs["names"] = names
                 return deploy(selection, path, storage.load_cache(path), **deploy_kwargs)
     except core.COMMAND_ERRORS as error:

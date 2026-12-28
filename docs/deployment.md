@@ -8,21 +8,22 @@ SSH access used for the previous Bash script:
 ./utils/deploy-all.py status --refresh # check live state without deploying
 ./utils/deploy-all.py deploy   # check targets, ask what to deploy, then apply (also the default)
 ./utils/deploy-all.py deploy --refresh # force a fresh Tailscale check during preflight
-./utils/deploy-all.py deploy nas                # check and deploy only the NAS
-./utils/deploy-all.py deploy nas tailscale      # check and deploy only these targets
-./utils/deploy-all.py deploy hosts              # Nix hosts and BC250 only (like `hosts`)
+./utils/deploy-all.py deploy nas.config         # check and deploy only the NAS configuration
+./utils/deploy-all.py deploy nas.config tailscale # check and deploy only these targets
+./utils/deploy-all.py deploy hosts              # host configurations only (like `hosts`)
 ./utils/deploy-all.py deploy keys               # SSH keys only, no Nix hosts or push
-./utils/deploy-all.py deploy recovery           # always rebuild, even if nothing changed
-./utils/deploy-all.py status nas                # cached status for one target
+./utils/deploy-all.py deploy bc250.recovery     # always rebuild, even if nothing changed
+./utils/deploy-all.py status msi-modern         # cached configuration, Zed, and Pi status for this laptop
+./utils/deploy-all.py status msi-modern.zed     # just this laptop's Zed inventory
 ./utils/deploy-all.py status keys --refresh     # live status for a group
 ./utils/deploy-all.py status zed --refresh      # live Zed inventory only
 ./utils/deploy-all.py hosts    # check and approve host updates only
 ./utils/deploy-all.py hosts --yes  # deploy pending hosts without asking
 ./utils/deploy-all.py hosts --host nas  # check and approve NAS updates only
 ./utils/deploy-all.py hosts --host nas --host quicksilver --yes  # deploy pending updates on these two hosts
-./utils/deploy-all.py bc250    # deploy CachyOS files without a Nix rebuild
+./utils/deploy-all.py bc250.config # deploy CachyOS files without a Nix rebuild
 ./utils/deploy-all.py status --refresh --revision main@origin
-./utils/deploy-all.py github-keys --parent
+./utils/deploy-all.py github.keys --parent
 ./utils/deploy-all.py zed             # list unmanaged Zed extensions and downloads
 ./utils/deploy-all.py pi              # list unmanaged global Pi extensions and packages
 ```
@@ -36,15 +37,26 @@ fpath=("$PWD/scripts/completions" "${fpath[@]}")
 autoload -Uz compinit && compinit -D
 ```
 
-After `deploy` or `status`, every further argument is a deployment target:
-a leaf (`nas`, `quicksilver`, `local`, `tailscale`, `bc250-keys`,
-`nas-zed`, …) or a group (`all`, `hosts`, `keys`, `keys-remove-extra`,
-`zed`, `pi`). With no targets, all targets are used. Groups expand in
-place and duplicates are dropped. Selections with a Nix host or an audit
+After `deploy` or `status`, each argument selects a target (`nas.config`,
+`nas.zed`, `bc250.keys`, `tailscale`, …) or a group (`nas`, `all`, `hosts`,
+`keys`, `keys-remove-extra`, `zed`, `pi`, …). A host group selects all its
+available targets, including read-only Zed and Pi inventories where applicable.
+For example, `status nas` selects `nas.config`, `nas.zed`, and `nas.pi`.
+`bc250` selects its configuration, SSH key deployment and cleanup, and
+recovery ISO; use `bc250.config` to select only the configuration.
+
+Groups expand recursively in place and duplicate targets are checked only once.
+For example, `all` includes the `hosts`, `zed`, and `pi` groups. `hosts` remains
+configuration-only; `local` selects the local machine's group and `local.config`
+selects just its configuration. With no targets, all targets are used. Run
+`./utils/deploy-all.py --list-targets` to see which selectors are available.
+
+Selections with a Nix host or an audit
 target go through the live preflight and only offer pending targets;
 selections of extras only (`deploy tailscale`, `deploy keys`) deploy
 directly, as a bare target did. Bare targets without a mode still work
-(`./utils/deploy-all.py bc250-keys`, `./utils/deploy-all.py zed`).
+(`./utils/deploy-all.py bc250.keys`, `./utils/deploy-all.py zed`). Existing
+job IDs such as `bc250-keys` and `recovery` also remain accepted aliases.
 
 By default, deployments require a clean, empty working change on top of the
 revision to roll out. Use `--revision REVSET` (which must select one commit),
@@ -67,9 +79,9 @@ valid revision is considered pending. A local host whose revision check
 fails can still be selected to establish a deployment baseline.
 Without a terminal, use `hosts --yes` for
 an unattended host rollout. Repeat `--host` with `hosts` to limit both checks
-and deployment to specific hosts. Use `local` or the current machine's short
-hostname for a local rebuild; selecting `nas` on NAS or `quicksilver` on
-Quicksilver also rebuilds locally rather than connecting over SSH.
+and deployment to specific hosts. Use `local.config` for only a local rebuild;
+`nas.config` on the NAS or `quicksilver.config` on Quicksilver also rebuilds
+locally rather than connecting over SSH.
 
 If GitHub key deployment was selected, the script attempts it before pushing
 so the new keys can be used for authentication and signature verification.
@@ -104,7 +116,7 @@ to force the same behavior.
 
 ```sh
 ./utils/deploy-all.py status --refresh nas > status.log
-./utils/deploy-all.py deploy --yes --revision main@origin nas > deploy.log 2>&1
+./utils/deploy-all.py deploy --yes --revision main@origin nas.config > deploy.log 2>&1
 ```
 
 Every non-interactive deployment requires `--yes`, including when deploying
@@ -365,7 +377,7 @@ and NAS to apply Terraform **before** switching NAS.
 
 ## CachyOS configuration on BC250
 
-`./utils/deploy-all.py bc250` copies the managed files in
+`./utils/deploy-all.py bc250.config` copies the managed files in
 [`hosts/bc250/`](../hosts/bc250/README.md) to `ilma4@bc250` over SSH, with
 noninteractive sudo for system files. It doesn't require Nix or write to the
 recovery partitions. In addition to the managed files, the system apply
@@ -386,7 +398,7 @@ and mount state, and requires the expected EFI partition and existing recovery
 entry under `/boot`. It needs non-interactive sudo on that machine.
 
 ```sh
-./utils/deploy-all.py recovery
+./utils/deploy-all.py bc250.recovery
 ```
 
 The recovery command builds `.#bc250-recovery-iso`, the BC250 variant of the

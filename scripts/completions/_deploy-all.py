@@ -16,41 +16,14 @@ _deploy_all_revisions() {
 }
 
 _deploy-all.py() {
-  local context state state_descr line word target
+  local context state state_descr line word target script=$words[1] catalog
   local -A opt_args
-  local -a specs targets
+  local -a specs targets target_names
   local -a host_choices=(nas quicksilver bc250 local)
   local local_host=${HOST%%.*}
   if [[ -n $local_host && $local_host != (nas|quicksilver|bc250|local) ]]; then
     host_choices+=("$local_host")
   fi
-  local -a target_names=(
-    'all:all targets'
-    'hosts:Nix hosts and BC250'
-    'keys:deploy SSH keys to all key targets'
-    'keys-remove-extra:review extra SSH keys for removal on all key targets'
-    'bc250:deploy CachyOS configuration files to BC250'
-    'bc250-keys:deploy SSH keys to BC250'
-    'bc250-keys-remove-extra:review extra SSH keys on BC250 for removal'
-    'keenetic-keys:deploy SSH keys to Keenetic'
-    'keenetic-keys-remove-extra:review extra SSH keys on Keenetic for removal'
-    'hetzner-keys:deploy SSH keys to Hetzner'
-    'hetzner-keys-remove-extra:review extra SSH keys on Hetzner for removal'
-    'github-keys:register SSH authentication and signing keys on GitHub'
-    'github-keys-remove-extra:review extra SSH registrations on GitHub for removal'
-    'kindle:deploy SSH keys and foot terminfo to the Kindle'
-    'tailscale:apply the Tailscale Terraform configuration'
-    'recovery:build and deploy the BC250 recovery ISO'
-    'zed:list unmanaged Zed extensions and downloads (read-only)'
-    'pi:list unmanaged global Pi extensions and packages (read-only)'
-    'nas:deploy the NAS'
-    'quicksilver:deploy Quicksilver'
-    'local:deploy this machine'
-  )
-  if [[ -n $local_host && $local_host != (nas|quicksilver|bc250|local) ]]; then
-    target_names+=("$local_host:deploy this machine")
-  fi
-
   # Options may precede the first positional. Skip separate option values.
   local -i skip=0 endopts=0
   for word in "${(@)words[2,CURRENT-1]}"; do
@@ -88,12 +61,14 @@ _deploy-all.py() {
 
   _arguments -C -S "${specs[@]}" '*:deployment target:->target' && return
   if [[ $state == target ]]; then
+    catalog=$(command "$script" --list-targets 2>/dev/null) || return
+    target_names=("${(@f)catalog}")
     if [[ -z $target ]]; then
       targets=(
         'status:show deployment status'
         'deploy:check targets and deploy approved changes in parallel'
         'hosts:check and deploy pending host updates'
-        "${target_names[@]}"
+        "${(@)target_names:#hosts:*}"
       )
     elif [[ $target != hosts ]]; then
       # After deploy/status (or a bare target), further positionals are
