@@ -7,6 +7,8 @@ trap 'rm -rf -- "$work"' EXIT
 
 export JJ_USER='Sync Test'
 export JJ_EMAIL='sync@example.invalid'
+export JJ_CONFIG="$work/jj-config.toml"
+: > "$JJ_CONFIG"
 
 "$script" -h | grep '^Usage:'
 "$script" -h | grep -q 'every branch that has diverged'
@@ -362,3 +364,88 @@ if "$script" --bogus onto1 >/dev/null 2>&1; then
     echo 'Expected an unknown option to fail' >&2
     exit 1
 fi
+
+# Regression cases in a fresh repo.
+jj git init "$work/repo4" >/dev/null
+cd "$work/repo4"
+
+make_branch() {
+    local name=$1
+    jj new "$2" >/dev/null
+    printf '%s\n' "$name" > "$name.txt"
+    jj commit -m "$name" >/dev/null
+    jj bookmark create "$name" -r @-
+}
+
+make_branch base 'root()'
+make_branch main-tip base
+make_branch feature base
+make_branch feature-child feature
+jj new main-tip >/dev/null
+
+# Empty arguments must not turn a single-revision request into bulk sync.
+feature_before=$(rev feature)
+for separator in '' --; do
+    args=()
+    [[ -z $separator ]] || args+=("$separator")
+    if "$script" "${args[@]}" '' >/dev/null 2>&1; then
+        echo 'Expected an explicitly empty revision to fail' >&2
+        exit 1
+    else
+        [[ $? -eq 2 ]]
+    fi
+    [[ $(rev feature) == "$feature_before" ]]
+done
+
+# A compound source still selects the whole subtree, including a workspace
+# with pending changes that must be snapshotted and refreshed.
+feature_root="$work/repo4-feature"
+jj workspace add --name feature-ws -r feature-child "$feature_root" >/dev/null
+printf 'pending\n' > "$feature_root/pending.txt"
+"$script" 'feature | none()'
+[[ $(parent_change_id feature) == "$(change_id main-tip)" ]]
+[[ $(parent_change_id feature-child) == "$(change_id feature)" ]]
+[[ $(parent_change_id 'feature-ws@') == "$(change_id feature-child)" ]]
+[[ -f "$feature_root/main-tip.txt" && $(cat "$feature_root/pending.txt") == pending ]]
+[[ -n $(rev 'feature-ws@ ~ empty()') ]]
+jj -R "$feature_root" status >/dev/null
+
+# A compound destination resolves to main-tip before computing divergence.
+make_branch bulk-src base
+jj new main-tip >/dev/null
+"$script" --onto 'none() | main-tip'
+[[ $(parent_change_id bulk-src) == "$(change_id main-tip)" ]]
+
+# With --onto, main still needs stale-workspace recovery before rebasing.
+make_branch stale-src base
+jj new main-tip >/dev/null
+jj --ignore-working-copy rebase -r @ -o base
+"$script" --onto main-tip stale-src
+[[ $(parent_change_id stale-src) == "$(change_id main-tip)" ]]
+jj status >/dev/null
+
+# A clean merge working copy is retained as a single destination.
+make_branch merge-side base
+jj new main-tip merge-side >/dev/null
+[[ $(rev @ 'empty && parents.len() == 2') == true ]]
+merge_id=$(change_id @)
+"$script" stale-src
+[[ $(parent_change_id stale-src) == "$merge_id" ]]
+[[ $(change_id @) == "$merge_id" ]]
+
+# Concurrent edits can create two heads with the same change ID. Both
+# versions should move, without resolving that ambiguous change ID.
+jj new base -m shared >/dev/null
+printf 'shared\n' > shared.txt
+shared_id=$(change_id @)
+shared_op=$(jj op log --limit 1 --no-graph -T id)
+jj describe -m version-1 >/dev/null
+jj --at-op "$shared_op" describe -r "$shared_id" -m version-2 >/dev/null
+jj workspace update-stale >/dev/null
+jj new main-tip >/dev/null
+"$script"
+for version in version-1 version-2; do
+    version_rev="subject(\"$version\") & divergent()"
+    [[ $(change_id "$version_rev") == "$shared_id" ]]
+    [[ $(parent_change_id "$version_rev") == "$(change_id main-tip)" ]]
+done
