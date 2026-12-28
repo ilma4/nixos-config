@@ -90,6 +90,10 @@ in {
     reflector.enable-reflector = lib.mkForce false;
   };
 
+  # Let Avahi manage its PID file under ProtectSystem=strict.
+  # Remove once locked nixpkgs includes 4857abc1c946 (nixos/avahi: add /run/avahi-daemon to ReadWritePaths=).
+  systemd.services.avahi-daemon.serviceConfig.ReadWritePaths = ["/run/avahi-daemon"];
+
   # TPM2 is enrolled separately with systemd-cryptenroll, bound to PCR 7.
   # Keep the existing LUKS passphrase slot for console/initrd SSH fallback.
   boot.initrd.systemd.tpm2.enable = true;
