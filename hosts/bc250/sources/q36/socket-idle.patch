@@ -1,0 +1,169 @@
+--- a/q36_server.c
++++ b/q36_server.c
+@@ -41,7 +41,6 @@
+ #include <unistd.h>
+ 
+ static volatile sig_atomic_t g_stop_requested = 0;
+-static volatile sig_atomic_t g_listen_fd = -1;
+ static bool g_enable_cors = false;
+ 
+ #define Q36_SERVER_RECV_TIMEOUT_SEC 60
+@@ -60,11 +59,6 @@
+     (void)sig;
+     if (g_stop_requested) _exit(130);
+     g_stop_requested = 1;
+-    if (g_listen_fd >= 0) {
+-        int fd = (int)g_listen_fd;
+-        g_listen_fd = -1;
+-        close(fd);
+-    }
+ }
+ 
+ static void die(const char *msg) {
+@@ -6454,6 +6448,7 @@
+     job *tail;
+     bool stopping;
+     int clients;
++    double idle_since;
+     FILE *trace;
+     pthread_mutex_t trace_mu;
+     uint64_t trace_seq;
+@@ -10412,7 +10407,7 @@
+ 
+ static void client_done(server *s) {
+     pthread_mutex_lock(&s->mu);
+-    if (s->clients > 0) s->clients--;
++    if (s->clients > 0 && --s->clients == 0) s->idle_since = now_sec();
+     pthread_cond_broadcast(&s->clients_cv);
+     pthread_mutex_unlock(&s->mu);
+ }
+@@ -11015,6 +11010,25 @@
+ }
+ 
+ #ifndef Q36_SERVER_TEST
++/* systemd retains the listener while the model process is stopped. */
++static int activated_listener(void) {
++    const char *listen_pid = getenv("LISTEN_PID");
++    const char *listen_fds = getenv("LISTEN_FDS");
++    if (!listen_pid && !listen_fds) return -1;
++
++    char pid[32];
++    snprintf(pid, sizeof(pid), "%ld", (long)getpid());
++    const int fd = 3; /* SD_LISTEN_FDS_START */
++    int accepting = 0;
++    socklen_t len = sizeof(accepting);
++    if (!listen_pid || strcmp(listen_pid, pid) ||
++        !listen_fds || strcmp(listen_fds, "1") ||
++        getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &accepting, &len) != 0 || !accepting ||
++        fcntl(fd, F_SETFD, FD_CLOEXEC) != 0)
++        die("invalid systemd listening socket");
++    return fd;
++}
++
+ int main(int argc, char **argv) {
+     signal(SIGPIPE, SIG_IGN);
+     struct sigaction sa;
+@@ -11025,6 +11039,17 @@
+     sigaction(SIGTERM, &sa, NULL);
+ 
+     server_config cfg = parse_options(argc, argv);
++    const int inherited_fd = activated_listener();
++    int idle_seconds = 0;
++    const char *idle = getenv("Q36_IDLE_EXIT_SECONDS");
++    if (idle) {
++        char *end;
++        errno = 0;
++        long seconds = strtol(idle, &end, 10);
++        if (errno || end == idle || *end || seconds < 1 || seconds > INT_MAX)
++            die("invalid Q36_IDLE_EXIT_SECONDS");
++        idle_seconds = (int)seconds;
++    }
+     g_enable_cors = cfg.enable_cors;
+     bool mtp_requested = cfg.engine.mtp_path != NULL;
+     if (cfg.batched_sessions > 0) {
+@@ -11158,7 +11183,7 @@
+         die("failed to start worker");
+     }
+ 
+-    int lfd = listen_on(cfg.host, cfg.port);
++    int lfd = inherited_fd >= 0 ? inherited_fd : listen_on(cfg.host, cfg.port);
+     if (lfd < 0) {
+         server_log(Q36_LOG_DEFAULT, "q36-server: failed to listen on %s:%d: %s", cfg.host, cfg.port, strerror(errno));
+         pthread_mutex_lock(&s.mu);
+@@ -11178,14 +11203,37 @@
+         server_close_resources(&s);
+         return 1;
+     }
+-    g_listen_fd = lfd;
++    int flags = fcntl(lfd, F_GETFL);
++    if (flags < 0 || fcntl(lfd, F_SETFL, flags | O_NONBLOCK) != 0)
++        die("failed to set listening socket nonblocking");
+     server_log(Q36_LOG_DEFAULT, "q36-server: listening on http://%s:%d", cfg.host, cfg.port);
+ 
++    s.idle_since = now_sec();
+     while (!g_stop_requested) {
++        /* Prefer queued connections to an idle exit. Before accepting a new
++         * client, only this thread can increase the active client count. */
++        struct pollfd listener = {.fd = lfd, .events = POLLIN};
++        int ready = poll(&listener, 1, 1000);
++        if (g_stop_requested) break;
++        if (ready < 0 && errno == EINTR) continue;
++        if (ready < 0 || (ready > 0 && !(listener.revents & POLLIN)))
++            die("poll on the listening socket failed");
++        if (ready == 0) {
++            if (idle_seconds) {
++                pthread_mutex_lock(&s.mu);
++                bool expired = s.clients == 0 && now_sec() - s.idle_since >= idle_seconds;
++                pthread_mutex_unlock(&s.mu);
++                if (expired) {
++                    server_log(Q36_LOG_DEFAULT, "q36-server: idle for %d seconds, exiting", idle_seconds);
++                    break;
++                }
++            }
++            continue;
++        }
+         int fd = accept(lfd, NULL, NULL);
+         if (fd < 0) {
+             if (g_stop_requested) break;
+-            if (errno == EINTR) continue;
++            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+             server_log(Q36_LOG_DEFAULT, "q36-server: accept failed: %s", strerror(errno));
+             continue;
+         }
+@@ -11194,6 +11242,13 @@
+             break;
+         }
+ 
++        /* Accepted sockets may inherit O_NONBLOCK on some platforms. */
++        int client_flags = fcntl(fd, F_GETFL);
++        if (client_flags < 0 || ((client_flags & O_NONBLOCK) &&
++            fcntl(fd, F_SETFL, client_flags & ~O_NONBLOCK) != 0)) {
++            close(fd);
++            continue;
++        }
+         configure_client_socket(fd);
+         client_arg *ca = xmalloc(sizeof(*ca));
+         ca->srv = &s;
+@@ -11203,20 +11258,14 @@
+         pthread_mutex_unlock(&s.mu);
+         pthread_t th;
+         if (pthread_create(&th, NULL, client_main, ca) != 0) {
+-            pthread_mutex_lock(&s.mu);
+-            s.clients--;
+-            pthread_cond_broadcast(&s.clients_cv);
+-            pthread_mutex_unlock(&s.mu);
+             free(ca);
+             close(fd);
++            client_done(&s);
+             continue;
+         }
+         pthread_detach(th);
+     }
+-    if (g_listen_fd >= 0) {
+-        close(lfd);
+-        g_listen_fd = -1;
+-    }
++    close(lfd);
+ 
+     server_log(Q36_LOG_DEFAULT, "q36-server: shutdown requested, draining requests");
+     pthread_mutex_lock(&s.mu);

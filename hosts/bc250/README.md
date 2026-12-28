@@ -379,19 +379,28 @@ using the host's normal maintenance workflow. Reload Sway separately if desired.
 
 The system unit [`q36-muse.service`](system/etc/systemd/system/q36-muse.service)
 starts a [q36](https://github.com/Ninnix/q36) Vulkan inference server as the
-dedicated system user `q36`. Autostart is disabled: deployment removes the
-`multi-user.target.wants` enablement link and does not start the service, so
-start it manually with `sudo systemctl start q36-muse.service` (it runs
-without a login session once started).
+dedicated system user `q36`. Only `q36-muse.socket` starts at boot; the
+model stays unloaded until the first request. Deployment installs the socket's
+`sockets.target.wants` link and removes the old service enablement link.
+To start listening before the next reboot, run
+`sudo systemctl start q36-muse.socket`. To preload the model, run
+`sudo systemctl start q36-muse.service` (this also starts the socket).
+After 15 minutes without active client connections, q36 saves eligible KV
+cache state and exits, releasing model and Vulkan memory. The socket stays
+open and the next request starts q36 again, so allow for model load time.
+Run `sudo systemctl stop q36-muse.socket` to stop both units and prevent
+further activation. If the old service was running during deployment, stop
+it before starting the new socket for the first time.
 The upstream source is not vendored in this repo: it is pinned to commit
 `a18f173842c6f807b3256ddc313ffebba5e69617` in `receive.py`, which downloads
 the SHA-256-verified GitHub tarball from `https://github.com/Ninnix/q36`
-onto bc250 whenever a rebuild is pending, then builds
+onto bc250 whenever a rebuild is pending, applies
+[`socket-idle.patch`](sources/q36/socket-idle.patch), then builds
 `make -B q36-server VULKAN_CFLAGS=-DQ36_VULKAN_REQUIRE_BC250` as `ilma4`
-when the pinned revision, build flags, or installed artifacts differ, and installs
+when the pinned revision, patch, build flags, or installed artifacts differ, and installs
 the binary and compiled `vulkan/*.spv` shaders to `/usr/local/lib/q36/`
 (the server loads shaders from its working directory). The build needs
-`make`, a C compiler, `glslangValidator`, and the Vulkan loader on bc250.
+`make`, `patch`, a C compiler, `glslangValidator`, and the Vulkan loader on bc250.
 
 Deployment downloads the recommended pair from `download_model.sh` into
 `/var/lib/q36/models/`, verifying size and SHA-256 before installing:
@@ -404,7 +413,7 @@ The server starts with a 16k context, `--prefill-chunk 256`, KV cache
 --mtp-margin 0`), and a disk KV cache under `/var/lib/q36/kv`
 (`--kv-disk-space-mb 8192`), binding `192.168.1.101:8000`. It has no
 authentication; keep the bind address on the LAN. Deployment provisions the
-build, models, and user but leaves the service stopped (see above). To check
+build, models, and user without starting the listener or loading the model. To check
 it from another host:
 
 ```sh

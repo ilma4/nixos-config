@@ -48,6 +48,9 @@ def _build_bc250_bundle():
         path.name: base64.b64encode(path.read_bytes()).decode("ascii")
         for path in (host / "sources/hibernate/keep.rs", host / "sources/codex/transaction.rs")
     }
+    payloads["system"]["q36_idle_patch"] = base64.b64encode(
+        (host / "sources/q36/socket-idle.patch").read_bytes()
+    ).decode("ascii")
     # Only send tracked build inputs, never local makepkg output or benchmark patches.
     payloads["system"]["packages"] = {
         name: {file: base64.b64encode((host / "sources" / folder / file).read_bytes()).decode("ascii")

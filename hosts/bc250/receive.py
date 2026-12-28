@@ -34,9 +34,8 @@ PACKAGES = {"wlroots0.20-shared-blend", "gamescope-dmabuf-extent", "winewayland-
 # Q36 Muse Glimmer 1.5 inference server (upstream source downloaded from GitHub at deploy time,
 # BC-250 Vulkan build). Recommended pair from q36's download_model.sh: glimmer15 (IQ3_XXS) +
 # muse-dflash2 (DFlash2 Q2-600M).
-# The source is not vendored in this repo: only the pinned revision and the
-# SHA-256/size of its GitHub tarball live here. receive.py fetches and
-# verifies the tarball on bc250 whenever a rebuild is pending.
+# The upstream source is not vendored. On rebuild, receive.py verifies the
+# pinned GitHub tarball and applies the socket activation/idle exit patch.
 Q36_REPO = "Ninnix/q36"
 Q36_REVISION = "a18f173842c6f807b3256ddc313ffebba5e69617"
 Q36_SOURCE_URL = f"https://github.com/{Q36_REPO}/archive/{Q36_REVISION}.tar.gz"
@@ -49,11 +48,8 @@ Q36_MAKE = ("-B", "q36-server", "VULKAN_CFLAGS=-DQ36_VULKAN_REQUIRE_BC250")
 Q36_MODEL_DIR = "var/lib/q36/models"
 Q36_USER = "q36"
 Q36_ENABLEMENT = "etc/systemd/system/multi-user.target.wants/q36-muse.service"
-# q36-muse autostart is disabled: the unit stays installed for manual
-# `systemctl start`, but its multi-user.target enablement link is removed
-# on deploy. The tree no longer ships the link, and the receiver must also
-# delete a link left on the host by an earlier deploy (managed files are
-# never pruned otherwise).
+# Only q36-muse.socket is enabled at boot. Remove any legacy link that
+# directly starts the model service (managed files are not otherwise pruned).
 DISABLED_ENABLEMENTS = (Q36_ENABLEMENT,)
 Q36_MODELS = (
     {
@@ -338,8 +334,7 @@ def planned_removals(root, scope):
 
 
 def inactive_services(start_tt):
-    # q36-muse is intentionally not autostarted, so a stopped service is
-    # not drift.
+    # q36 runs on demand; the boot-enabled socket can wait for the next boot.
     return [TT_GOVERNOR] if start_tt and not service_active(TT_GOVERNOR) else []
 
 
@@ -351,9 +346,9 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def q36_key():
+def q36_key(idle_patch):
     pin = {"repo": Q36_REPO, "revision": Q36_REVISION, "url": Q36_SOURCE_URL,
-           "size": Q36_SOURCE_SIZE, "sha256": Q36_SOURCE_SHA256}
+           "size": Q36_SOURCE_SIZE, "sha256": Q36_SOURCE_SHA256, "idle_patch": sha256(idle_patch)}
     return sha256(json.dumps(pin, sort_keys=True).encode() + b"\0" + " ".join(Q36_MAKE).encode())
 
 
@@ -367,13 +362,13 @@ def q36_model_ready(root, model):
             and read_current(stamp, 0o644) == (model["sha256"] + "\n").encode())
 
 
-def q36_plan(root):
+def q36_plan(root, idle_patch):
     """Return (key, build_pending, models_pending, user_pending) for the q36 server.
 
     The source tarball is downloaded only when build_pending is set, so a
     check never touches the network for q36.
     """
-    key = q36_key()
+    key = q36_key(idle_patch)
     build_pending = read_current(destination(root, Q36_STAMP), 0o644) != (key + "\n").encode()
     if not build_pending:
         try:
@@ -438,7 +433,7 @@ def extract_q36_source(archive, src):
     (src / "glslc").chmod(0o755)
 
 
-def build_q36(stage):
+def build_q36(stage, idle_patch):
     """Download, extract, and build q36-server as ilma4; return ({install path: (data, mode)}, manifest bytes)."""
     builder = pwd.getpwnam(BUILDER)
     stage.chmod(0o755)  # The builder must traverse into the stage to read and write the source tree.
@@ -448,6 +443,8 @@ def build_q36(stage):
     subprocess.run(["/usr/bin/chown", "-R", f"{builder.pw_uid}:{builder.pw_gid}", str(src)], check=True, stdout=sys.stderr)
     user = dict(user=builder.pw_uid, group=builder.pw_gid, extra_groups=[], cwd=src,
                 env={"HOME": str(src), "USER": BUILDER, "LOGNAME": BUILDER, "PATH": "/usr/bin"}, check=True)
+    subprocess.run(["/usr/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                   input=idle_patch, **user, stdout=sys.stderr)
     subprocess.run(["/usr/bin/make", *Q36_MAKE, f"-j{os.cpu_count() or 1}"], **user, stdout=sys.stderr)
     rels = ["q36-server"] + sorted(p.relative_to(src).as_posix() for p in (src / "vulkan").glob("*.spv"))
     artifacts = {}
@@ -505,7 +502,7 @@ def download_q36_models(root):
         replace(stamp, ((model["sha256"] + "\n").encode(), 0o644))
 
 
-def apply(root, scope, changes, builds, *, start_tt=False, q36=None, removals=()):
+def apply(root, scope, changes, builds, *, start_tt=False, q36=None, idle_patch=None, removals=()):
     system = scope == "system"
     state = destination(root, (SYSTEM_STATE if system else HOME_STATE) + "/backup").parent
     if system and Path("/var/lib/pacman/db.lck").exists():
@@ -518,7 +515,7 @@ def apply(root, scope, changes, builds, *, start_tt=False, q36=None, removals=()
                             "--repo-list"], check=True, stdout=subprocess.DEVNULL)
         changes.update(compile_helpers(stage, builds))
         if q36 is not None and q36[1]:  # build_pending
-            artifacts, manifest = build_q36(stage)
+            artifacts, manifest = build_q36(stage, idle_patch)
             for rel, value in artifacts.items():
                 path = destination(root, rel)
                 if changed(path, value):
@@ -549,8 +546,7 @@ def apply(root, scope, changes, builds, *, start_tt=False, q36=None, removals=()
         if system and any(str(path).endswith(Q36_ENABLEMENT) for path in removed) and service_active("q36-muse.service"):
             subprocess.run([SYSTEMCTL, "stop", "q36-muse.service"], check=True, stdout=sys.stderr)
         if q36 is not None:
-            # Autostart is disabled: provision build/models/user, but do not
-            # (re)start the service; start it manually when wanted.
+            # Provision the model without starting the listener or server.
             download_q36_models(root)
     except (OSError, subprocess.CalledProcessError) as error:
         raise ValueError(f"{error}; backup: {backup}") from error
@@ -576,7 +572,8 @@ def main():
     packages = plan_packages(root, request["packages"]) if system else {}
     start_tt = manages_tt_governor(scope, request["files"])
     removals = planned_removals(root, scope)
-    q36 = q36_plan(root) if system else None
+    idle_patch = base64.b64decode(request["q36_idle_patch"], validate=True) if system else None
+    q36 = q36_plan(root, idle_patch) if system else None
     if action == "check":
         result = {
             "drift": [str(path) for path in changes] + [str(build[3]) for build in builds]
@@ -594,7 +591,8 @@ def main():
                 pending.append("user")
             result["drift"].append(f"q36 ({', '.join(pending)} pending)")
     else:
-        result = apply(root, scope, changes, builds, start_tt=start_tt, q36=q36, removals=removals)
+        result = apply(root, scope, changes, builds, start_tt=start_tt, q36=q36,
+                       idle_patch=idle_patch, removals=removals)
         # The managed pacman wrapper and review hook must be in place first.
         result["installed"] = install_packages(packages)
     print(json.dumps(result))

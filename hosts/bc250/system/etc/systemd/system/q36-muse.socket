@@ -1,0 +1,9 @@
+[Unit]
+Description=On-demand listener for Q36 Muse Glimmer 1.5
+
+[Socket]
+ListenStream=192.168.1.101:8000
+FreeBind=true
+
+[Install]
+WantedBy=sockets.target
