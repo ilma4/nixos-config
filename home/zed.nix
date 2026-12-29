@@ -28,6 +28,8 @@
       nodejs # zed might need node and npm anyway
 
       bash-language-server
+      clang-tools # provides clangd
+      dockerfile-language-server # provides docker-langserver
       # jdt-language-server
       # kotlin-lsp # TODO uncomment when added to nixpkgs
       # kotlin-language-server # do not add, obsolete. Use `kotlin-lsp` instead
@@ -48,6 +50,11 @@
   # Formatters Zed invokes through PATH (see `prettierFormatter` below).
   formatters = with pkgs; [prettier];
 
+  # `docker-compose` is intentionally absent from `auto_install_extensions`:
+  # the extension is retired and unconditionally npm-installs its language
+  # server, while the `dockerfile` extension already covers Docker Compose
+  # through `docker-language-server` (above).
+  #
   # Language servers this host does not install. Zed downloads the binary of the
   # extension's language server unless it is already in PATH, so extensions that
   # would pull one of these are skipped from `auto_install_extensions`.
@@ -73,7 +80,9 @@
   # so Zed falls back to the language server and never downloads Prettier.
   # The eslint adapter never looks up a user-installed binary, so without an
   # explicit `binary` Zed downloads `vscode-eslint` from GitHub; the Nix
-  # `vscode-langservers-extracted` package provides the same binary.
+  # `vscode-langservers-extracted` package provides the same binary. Use
+  # `/usr/bin/env` so the name is resolved through PATH — a bare relative
+  # `path` is resolved against the buffer file and fails with ENOTDIR.
   # These depend only on `home.packages` below, so they always apply.
   prettierFormatter = {
     formatter.external = {
@@ -110,8 +119,8 @@
       (lib.genAttrs prettierLanguages (_: prettierFormatter))
       (lib.genAttrs prettierPluginLanguages (_: {prettier.allowed = false;}));
     lsp.eslint.binary = {
-      path = "vscode-eslint-language-server";
-      arguments = ["--stdio"];
+      path = "/usr/bin/env";
+      arguments = ["vscode-eslint-language-server" "--stdio"];
     };
   };
 

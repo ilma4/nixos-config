@@ -22,7 +22,6 @@
   },
   "auto_install_extensions": {
     "basher": true,
-    "docker-compose": true,
     "dockerfile": true,
     "html": true,
     "ini": true,
