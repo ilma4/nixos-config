@@ -106,6 +106,13 @@ in {
   services.openssh = {
     enable = true;
     openFirewall = true;
+    hostKeys = lib.mkDefault [
+      {
+        type = "ecdsa";
+        bits = 384;
+        path = "/etc/ssh/ssh_host_ecdsa_p384_key";
+      }
+    ];
     # Do not let a home-directory authorized_keys file add login keys.
     authorizedKeysInHomedir = false;
     settings = {

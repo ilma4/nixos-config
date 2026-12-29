@@ -2,7 +2,7 @@ let
   nasTailscaleHost = "nas.tail09544e.ts.net";
   hetznerResticRepo = "/home/restic";
   nasServerHetznerResticRepo = "/home/nas-server";
-  nasToHetznerStoragePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIRQBAjkq3ZCygIdMaOzz0mn81oBqMuldBrCgSK0NSaP nas-to-hetzer-storage-backup";
+  nasToHetznerStoragePublicKey = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBBBk731wlmUCTiba/tsS6H4cKrxG9vLCEYEwvryUVjlB8nwdj6yM2Ts/AqFq4fReScxilXCxEucORhPF2XxjOxXN3Dp3B9Ox2ukNl7hR1dFgAAqmD8GRWSyO3oArKhvCXg== nas-to-hetzer-storage-backup";
   # Public key for the NAS /srv (nas-server) Hetzner backup key, ECDSA P-384.
   nasToHetznerStorageNasServerPublicKey = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBGOfu1Tk0iqwAPNisRK3lm5U2yY7S5ePN+GHKBB5FJjaEglwswU2d04lS5N6OQf72iE5ShLDEC4xUsKi7/ex9hlpv451XIcG11OoKfuJPPn+gQsVx/ZNMpRz4YeZc/jNOw== nas-to-hetzer-storage-nas-server";
 
@@ -30,8 +30,6 @@ in {
   msi-modern-host-public-key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBBdK60+9LCxUSoxeQqkp2Etvy/WzdeJOB6eLGI/i7gyDfc+fpa19oVXhKPKYZVQpUjkFI9VQbVuFirnJBpKu0fs+l8r+ZPUTI8TWCwUnnMGvi++/loSaXF1ikxNrsgXGEg==";
 
   gsettings-desktop-schema-data-dir = package: "${package}/share/gsettings-schemas/${package.name}";
-
-  ios-pub-key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOKaUONhI8X/55/+nNWKvFdvQlGcipI+WUGY/OuveceC ios-key";
 
   telegram = {
     my-id-secret = "telegram/my_id";
@@ -94,7 +92,7 @@ in {
     # Quicksilver and msi-modern share the append-only NAS staging repository.
     backup-password-secret = "restic_password/quicksilver_local";
     backup-private-secret = "quicksilver-backup-key";
-    backup-pub-key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMvrzYraYfx9T5iQOrsU19YvfdgUCZlANxdSjJTKaRBR qucksilver-backup-key";
+    backup-pub-key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBAtVlvE4Yx/cPONdq6QxnHuwV2NddXAo8tBNRO/RicA+Aw8Cz1OQMWFQgYRJ/iuc2JfTr9JHtZNfnXUVskSYMG/E944TylocuQx+CaoWRGVbXTEGbzWaMl/JtFrRHt7aFQ== quicksilver-backup-key";
   };
 
   backup-ssh-keys = {

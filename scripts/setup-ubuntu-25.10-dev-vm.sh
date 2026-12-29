@@ -562,10 +562,10 @@ main() {
   rm -f "${vm_dir}/${vm_name}.pid" "${vm_dir}/${vm_name}.ports" "${vm_dir}/${vm_name}.spice"
   rm -f "${vm_dir}/${vm_name}-autoinstall.pid" "${vm_dir}/${vm_name}-autoinstall.ports" "${vm_dir}/${vm_name}-autoinstall.spice"
 
-  ssh_key="${vm_dir}/autoinstall-ed25519"
+  ssh_key="${vm_dir}/autoinstall-ecdsa-p384"
   if [[ ! -f "$ssh_key" ]]; then
     log "Generating SSH key for verification"
-    ssh-keygen -q -t ed25519 -N "" -f "$ssh_key" -C "quickemu-${vm_name}-autoinstall"
+    ssh-keygen -q -t ecdsa -b 384 -N "" -f "$ssh_key" -C "quickemu-${vm_name}-autoinstall"
   fi
   ssh_pub="$(<"${ssh_key}.pub")"
 

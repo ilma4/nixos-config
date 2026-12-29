@@ -7,10 +7,6 @@
 }: let
   containerName = "agent-dev-box";
 
-  # Dedicated key that is forced into agent-dev-box only.
-  # TODO: dedicated key
-  containerOnlySshPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM4gqAl3ZqveXhNkOrOb6tv9EBbSfV3RlvvP778PzAyN ilma4@DE-UNIT-1832";
-
   enterScript = pkgs.writeShellScriptBin "agent-dev-box-enter" ''
     set -euo pipefail
 
@@ -94,10 +90,8 @@ in {
     description = "Restricted SSH account to enter agent-dev-box container";
     createHome = false;
     shell = pkgs.bash;
-    openssh.authorizedKeys.keys = [
-      # TODO: enable with new key
-      # "command=\"${pkgs.sudo}/bin/sudo /run/current-system/sw/bin/agent-dev-box-enter\",no-agent-forwarding,no-port-forwarding,no-X11-forwarding ${containerOnlySshPublicKey}"
-    ];
+    # Keep disabled until a dedicated, forced-command P-384 key is provisioned.
+    openssh.authorizedKeys.keys = [];
   };
 
   security.sudo.extraRules = [

@@ -75,7 +75,7 @@ in {
   # macOS manages the existing login account. Don't put it in users.knownUsers.
   users.users.${primaryUser} = {
     home = "/Users/${primaryUser}";
-    openssh.authorizedKeys.keys = constants.main-pub-keys ++ [constants.ios-pub-key];
+    openssh.authorizedKeys.keys = constants.main-pub-keys;
   };
 
   home-manager.users.${primaryUser} = import ./malakhov-home.nix;

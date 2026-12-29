@@ -17,8 +17,8 @@ key lives:
 
 ```nix
 main-pub-keys = [
-  # quicksilver secretive 'main-key'
-  "ecdsa-sha2-nistp256 AAAA... ilya.malakhov4@gmail.com"
+  # TPM-backed main key
+  "ecdsa-sha2-nistp384 AAAA... ilma4@msi-modern"
 
   # Bitwarden 'main-key'
   "ssh-ed25519 AAAA..."

@@ -15,7 +15,7 @@ umask 077
 tmp_dir="$(mktemp -d /dev/shm/nas-nix-builder.XXXXXXXX)"
 trap 'rm -rf -- "$tmp_dir"' EXIT
 
-ssh-keygen -q -t ed25519 -N '' -C nas-to-msi-modern-nix-builder -f "$tmp_dir/id_ed25519"
-python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' < "$tmp_dir/id_ed25519" \
+ssh-keygen -q -t ecdsa -b 384 -N '' -C nas-to-msi-modern-nix-builder -f "$tmp_dir/id_ecdsa"
+python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' < "$tmp_dir/id_ecdsa" \
     | ./scripts/sops/i4-sops-sudo set --value-stdin "$secrets_file" "[\"$secret_key\"]"
-cat "$tmp_dir/id_ed25519.pub"
+cat "$tmp_dir/id_ecdsa.pub"

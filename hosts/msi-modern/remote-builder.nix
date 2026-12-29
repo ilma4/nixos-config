@@ -11,7 +11,7 @@ in {
     group = user;
     useDefaultShell = true;
     openssh.authorizedKeys.keys = [
-      ''restrict,from="${constants.nas.lan-ip}",command="${config.nix.package}/bin/nix-daemon --stdio" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID+A+DQl1YNwq2WbbUulHHaUzFZ5fOtDd3wGtGk9P3BX nas-to-msi-modern-nix-builder''
+      ''restrict,from="${constants.nas.lan-ip}",command="${config.nix.package}/bin/nix-daemon --stdio" ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBE1SVAys5nreKpnn/YBq/uekL272sCkoK4Nvyb698KPg/BRehSphJD0TjzkpkjyAid9ZniKMGbiR38itTzHMy7X+YS8poXLJFRecSE01PN66d/x937sHcY9ey8+gu+BJ4A== nas-to-msi-modern-nix-builder''
     ];
   };
 

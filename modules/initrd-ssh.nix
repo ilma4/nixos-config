@@ -6,7 +6,7 @@
   ...
 }: let
   cfg = config.i4.initrd-ssh;
-  keyPath = "/etc/secrets/initrd/ssh_host_ed25519_key";
+  keyPath = "/etc/secrets/initrd/ssh_host_ecdsa_p384_key";
   keyDirectory = builtins.dirOf keyPath;
 
   # Pure evaluation cannot see this variable. This is intended for the initial
@@ -32,7 +32,8 @@ in {
             ${pkgs.coreutils}/bin/install -d --mode=0700 ${lib.escapeShellArg keyDirectory}
             ${pkgs.openssh}/bin/ssh-keygen \
               -q \
-              -t ed25519 \
+              -t ecdsa \
+              -b 384 \
               -N "" \
               -f ${lib.escapeShellArg keyPath}
           fi
@@ -46,7 +47,6 @@ in {
       boot.initrd.network.ssh = {
         enable = lib.mkDefault true;
 
-        # Keep defaults aligned with previous `hosts/nas/nas.nix` setup.
         hostKeys = lib.mkDefault [keyPath];
 
         authorizedKeys = lib.mkDefault constants.main-pub-keys;

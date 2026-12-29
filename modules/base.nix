@@ -87,10 +87,10 @@ in {
         PubkeyAcceptedAlgorithms = "-rsa-sha2-512,-rsa-sha2-256,-ssh-rsa";
       };
       hostKeys = [
-        # disable RSA key generation. It's less secure than old algorithms
         {
-          type = "ed25519";
-          path = "/etc/ssh/ssh_host_ed25519_key";
+          type = "ecdsa";
+          bits = 384;
+          path = "/etc/ssh/ssh_host_ecdsa_p384_key";
         }
       ];
     };

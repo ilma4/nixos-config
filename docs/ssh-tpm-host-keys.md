@@ -4,7 +4,8 @@ On `msi-modern` and `nas`, the stage-2 SSH daemon offers only its
 TPM-backed ECDSA P-384 host key. It uses public-key authentication and
 ignores home-directory `authorized_keys` files. Interactive login uses
 `constants.main-pub-keys`; the command-restricted backup and remote
-builder keys still work. Initrd SSH is unchanged.
+builder keys still work. Disk unlock uses a separate file-backed P-384
+identity; see [initrd host-key setup](ssh-p384-rotation.md#initrd-host-keys).
 
 On first start, `ssh-tpm-host-key.service` generates
 `/var/lib/ssh-tpm-host-key/host.tpm` using the host TPM. Keep this file
