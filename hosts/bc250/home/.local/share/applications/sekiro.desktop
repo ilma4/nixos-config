@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Sekiro
+Exec=/home/ilma4/.local/bin/sekiro.sh
+Icon=applications-games
+Terminal=false
+Categories=Game;

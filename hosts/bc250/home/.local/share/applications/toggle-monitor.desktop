@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Toggle Monitor
+Comment=Switch the Dell monitor between USB-C and DisplayPort
+Exec=/home/ilma4/.local/bin/toggle-monitor
+Icon=video-display
+Terminal=false

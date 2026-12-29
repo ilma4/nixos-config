@@ -270,6 +270,13 @@ then remove the new user mask, path enablement link and
 `~/.config/pipewire/client.conf.d/90-headphones.conf` on the host
 (deploy does not prune files) before rebooting.
 
+## Application launcher
+
+Before deploying the Sway config, install `ttf-jetbrains-mono` with pacman
+and `aur/tofi` with yay. Reload Sway after deployment. `Mod+Space` (as on
+msi-modern) and `Mod+D` open Tofi's desktop app launcher. Use
+`Mod+Ctrl+Space` to switch focus between floating and tiled windows.
+
 ## Suspend policy
 
 Sway requests suspend after 10 minutes of session inactivity, respecting

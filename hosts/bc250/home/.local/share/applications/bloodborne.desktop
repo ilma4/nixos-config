@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodborne
+Exec=/home/ilma4/.local/bin/bloodborne
+Icon=applications-games
+Terminal=false
+Categories=Game;
