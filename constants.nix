@@ -20,6 +20,7 @@ in {
     "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBKjzZVy7d9jozCHnzGjIcLazhwbPGfoEEIP9b6HDS0WPvJsZgU6BgxaxUel99J/Ey4Wm2ZZz+fDFVPAQVgD+6wK/QZFB+9WA9UY3iOok32Tstk/u0GQ+0dNJD3lEuf2pdA== ilma4@msi-modern | Main SSH authentication | TPM 2.0 ECDSA P-384"
   ];
   github-pub-keys = [
+    # Bitwarden ssh key
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM/LF/1Qn7CPiHRcfdo532DOb22vG66YGhYHF9x1Fph7"
 
     msiModernGithubP384Key
