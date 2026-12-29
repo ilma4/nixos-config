@@ -194,6 +194,13 @@
   };
   users.users.ilma4.extraGroups = ["networkmanager"];
 
+  # When Wi-Fi and Ethernet share a LAN, don't let either interface answer ARP
+  # for the other's address or use the other's address in its own ARP requests.
+  boot.kernel.sysctl = {
+    "net.ipv4.conf.all.arp_ignore" = 1;
+    "net.ipv4.conf.all.arp_announce" = 2;
+  };
+
   # Let btop read Intel i915 performance counters without relaxing perf access system-wide.
   security.wrappers.btop = {
     source = lib.getExe pkgs.btop;
