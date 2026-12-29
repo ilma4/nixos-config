@@ -27,10 +27,16 @@ is `true`.
 | On msi-modern or another tailnet client | `http://quicksilver.tail09544e.ts.net:8080/v1` |
 
 Use `Muse-Glimmer-1.5` as the model ID. Check `GET /v1/models` at either address.
-For Pi, merge the `quicksilver-splash` provider from
+On Quicksilver, Home Manager installs [a Pi extension](../hosts/quicksilver/pi/splash-provider.ts)
+that registers its hardcoded `quicksilver-splash` provider at startup. The
+extension rejects unrecognized fields in that definition and does not edit
+`models.json`. After deployment, verify the provider with
+`pi --list-models quicksilver-splash`, then remove any old `quicksilver-splash`
+entry from mutable `models.json` so its model overrides don't carry over.
+
+On msi-modern or another tailnet client, merge the `quicksilver-splash` provider from
 [`hosts/quicksilver/pi/models.json`](../hosts/quicksilver/pi/models.json) into
-`~/.pi/agent/models.json`. On Quicksilver keep the template's loopback URL;
-on msi-modern set the provider's `baseUrl` to the tailnet URL above. Select
+`~/.pi/agent/models.json` and set its `baseUrl` to the tailnet URL above. Select
 `quicksilver-splash/Muse-Glimmer-1.5` with `/model`. This does not require
 changing Pi's default model.
 The proxy listens only on loopback, and Splash listens on a private Unix

@@ -1,5 +1,6 @@
 {
   config,
+  lib,
   pkgs,
   ...
 }: {
@@ -56,6 +57,9 @@
     ];
 
     home.file = {
+      ".pi/agent/extensions/splash-provider.ts" = lib.mkIf config.i4.pi.enable {
+        source = ./pi/splash-provider.ts;
+      };
       ".config/linearmouse/linearmouse.json".source = ../../dotfiles/linearmouse/linearmouse.json;
       # ~/.config/zed is deployed by ../../home/zed.nix (it merges Nix-tooling
       # settings only on hosts that install those tools).
