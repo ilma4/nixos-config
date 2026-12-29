@@ -7,8 +7,8 @@ are configured in Nix, with their private halves in `secrets/example.yaml`.
 
 1. Run `./utils/deploy-all.py hetzner-keys` to add the new restricted key
    on the Storage Box before deploying the NAS. Don't remove extra keys yet.
-2. Provision the [initrd host keys](#initrd-host-keys) on `nas` and
-   `msi-modern` before rebuilding either host.
+2. Plan to verify and pin the new [initrd host keys](#initrd-host-keys)
+   on `nas` and `msi-modern` before rebooting either host.
 3. Deploy `nas`, then `msi-modern`, then `quicksilver`. This authorizes
    the new backup key on the NAS before either backup client switches to
    it. Between the NAS and laptop deployments, the remote builder won't
@@ -24,9 +24,14 @@ Never add a service key as an unrestricted login key.
 
 ## Initrd host keys
 
-Before deploying the new initrd on an existing `nas` or `msi-modern`,
-run this on each host to provision its separate disk-unlock SSH identity.
-Do not reuse a stage-2 host key or overwrite an existing P-384 key.
+On `nas` and `msi-modern`, the first `nixos-rebuild boot` or `switch`
+generates the separate disk-unlock SSH key if it doesn't exist, before
+the bootloader copies it into the initrd. Don't skip pre-switch checks
+with `NIXOS_NO_CHECK=1` on this first deployment.
+
+To provision the key manually before deployment instead, run these first
+two commands only if the P-384 key is missing. In either case, inspect
+the public key and fingerprint on the host. Do not reuse a stage-2 key.
 
 ```sh
 sudo install -d -m 0700 /etc/secrets/initrd

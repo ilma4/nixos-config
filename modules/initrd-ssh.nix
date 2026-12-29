@@ -8,6 +8,20 @@
   cfg = config.i4.initrd-ssh;
   keyPath = "/etc/secrets/initrd/ssh_host_ecdsa_p384_key";
   keyDirectory = builtins.dirOf keyPath;
+  generateHostKey = ''
+    set -euo pipefail
+    umask 077
+
+    if [[ ! -e ${lib.escapeShellArg keyPath} && ! -L ${lib.escapeShellArg keyPath} ]]; then
+      ${pkgs.coreutils}/bin/install -d --mode=0700 ${lib.escapeShellArg keyDirectory}
+      ${pkgs.openssh}/bin/ssh-keygen \
+        -q \
+        -t ecdsa \
+        -b 384 \
+        -N "" \
+        -f ${lib.escapeShellArg keyPath}
+    fi
+  '';
 
   # Pure evaluation cannot see this variable. This is intended for the initial
   # installation, for example:
@@ -25,21 +39,20 @@ in {
           Type = "oneshot";
           UMask = "0077";
         };
-        script = ''
-          set -euo pipefail
-
-          if [[ ! -e ${lib.escapeShellArg keyPath} ]]; then
-            ${pkgs.coreutils}/bin/install -d --mode=0700 ${lib.escapeShellArg keyDirectory}
-            ${pkgs.openssh}/bin/ssh-keygen \
-              -q \
-              -t ecdsa \
-              -b 384 \
-              -N "" \
-              -f ${lib.escapeShellArg keyPath}
-          fi
-        '';
+        script = generateHostKey;
       };
     }
+
+    (lib.mkIf (config.boot.initrd.network.ssh.enable && builtins.elem keyPath config.boot.initrd.network.ssh.hostKeys) {
+      # The bootloader copies initrd secrets before activation or unit startup.
+      system.preSwitchChecks.generate-initrd-ssh-host-key = ''
+        case "$2" in
+          boot|switch)
+            ${generateHostKey}
+            ;;
+        esac
+      '';
+    })
 
     (lib.mkIf (!disabledForInstall) {
       boot.initrd.network.enable = lib.mkDefault true;
