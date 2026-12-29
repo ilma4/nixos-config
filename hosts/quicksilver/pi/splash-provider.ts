@@ -17,7 +17,7 @@ const provider = {
 			thinkingLevelMap: { off: "none", minimal: null, xhigh: "xhigh" },
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 			contextWindow: 131072,
-			maxTokens: 8192,
+			maxTokens: 32768,
 			compat: {
 				supportsStore: false,
 				supportsDeveloperRole: false,
