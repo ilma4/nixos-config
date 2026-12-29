@@ -183,6 +183,8 @@
   };
 
   # Configure network connections interactively with nmcli or nmtui.
+  # Let route metrics prefer Ethernet without disconnecting Wi-Fi. Reconnecting
+  # Wi-Fi on link loss can fail when its keyring-owned password is unavailable.
   networking.networkmanager.enable = true;
   networking.networkmanager.settings.connectivity = {
     enabled = true;
@@ -190,54 +192,6 @@
     uri = "http://nmcheck.gnome.org/check_network_status.txt";
     response = "NetworkManager is online";
   };
-  networking.networkmanager.dispatcherScripts = let
-    nmcli = lib.getExe' config.networking.networkmanager.package "nmcli";
-  in [
-    {
-      source = pkgs.writeShellScript "prefer-wired-over-keenetic" ''
-        set -euo pipefail
-        export LC_ALL=C
-        wired=4597d55c-1a4a-35d7-8b0b-c8a6d867fdd5 # Wired connection 1
-        wifi=f65a6921-df5f-4503-bc7e-b50cd06e8f0b # Keenetic-2593-5G
-        user=ilma4
-        event="''${CONNECTION_UUID:-}:$2"
-
-        # The Wi-Fi PSK is agent-owned (oo7 keyring), so nmcli must run as
-        # the user with their session bus to fetch it. The dispatcher runs
-        # as root, where NetworkManager reports "No agents were available".
-        # Fall back to a plain nmcli call when no user session exists.
-        nmcli_as_user() {
-          local uid
-          uid=$(id -u "$user" 2>/dev/null || true)
-          if [[ -n $uid && -S "/run/user/$uid/bus" ]]; then
-            ${pkgs.util-linux}/bin/runuser -u "$user" -- env \
-              HOME="/home/$user" \
-              XDG_RUNTIME_DIR="/run/user/$uid" \
-              DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
-              "${nmcli}" "$@"
-          else
-            "${nmcli}" "$@"
-          fi
-        }
-
-        # Also catch Wi-Fi coming up after Ethernet, e.g. during boot.
-        case "$event" in
-          "$wired:up"|"$wired:down"|"$wifi:up") ;;
-          *) exit 0 ;;
-        esac
-
-        # Dispatcher events can be queued; use the current activation state.
-        active=$'\n'"$(nmcli_as_user -t -f UUID,STATE connection show --active)"$'\n'
-        if [[ $active == *$'\n'"$wired:activated"$'\n'* ]]; then
-          if [[ $active == *$'\n'"$wifi:"* ]]; then
-            nmcli_as_user --wait 5 connection down uuid "$wifi"
-          fi
-        elif [[ $event == "$wired:down" && $active != *$'\n'"$wifi:"* ]]; then
-          nmcli_as_user --wait 20 connection up uuid "$wifi"
-        fi
-      '';
-    }
-  ];
   users.users.ilma4.extraGroups = ["networkmanager"];
 
   # Let btop read Intel i915 performance counters without relaxing perf access system-wide.
