@@ -34,6 +34,13 @@
     ./sway-xwayland-scaling.nix
   ];
 
+  nix.gc = {
+    automatic = true;
+    dates = "weekly";
+    # Age-based pruning applies to profile generations, not explicit GC roots.
+    options = "--delete-older-than 30d";
+  };
+
   # The in-tree msi_ec driver rejects this laptop's 14D3EMS1.116 firmware.
   # The packaged driver supports it and exposes battery charge thresholds.
   boot.extraModulePackages = [config.boot.kernelPackages.msi-ec];
