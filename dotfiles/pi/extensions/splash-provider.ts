@@ -2,10 +2,11 @@ import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-age
 
 const providerId = "quicksilver-splash";
 
-// Keep the model settings in sync with the tailnet client example in models.json.
+// Home Manager fills in the endpoint. Keep the model settings in sync with
+// hosts/quicksilver/pi/models.json (the template for other tailnet clients).
 const provider = {
 	name: "Quicksilver (Splash)",
-	baseUrl: "http://127.0.0.1:8080/v1",
+	baseUrl: "@splashBaseUrl@",
 	apiKey: "local",
 	api: "openai-completions",
 	models: [

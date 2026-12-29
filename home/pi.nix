@@ -44,6 +44,11 @@
 in {
   options.i4.pi = {
     enable = lib.mkEnableOption "pi";
+    splashBaseUrl = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "OpenAI-compatible Splash endpoint. When set, install the quicksilver-splash provider.";
+    };
     packages = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       internal = true;
@@ -67,6 +72,13 @@ in {
     home.file.".pi/agent/extensions/codex-stall-watch.ts".source = ../dotfiles/pi/extensions/codex-stall-watch.ts;
     home.file.".pi/agent/extensions/splash-prefill.ts".source = ../dotfiles/pi/extensions/splash-prefill.ts;
     home.file.".pi/agent/extensions/jj-workspace.ts".source = ../dotfiles/pi/extensions/jj-workspace.ts;
+    home.file.".pi/agent/extensions/splash-provider.ts" = lib.mkIf (cfg.splashBaseUrl != null) {
+      text =
+        builtins.replaceStrings
+        [''"@splashBaseUrl@"'']
+        [(builtins.toJSON cfg.splashBaseUrl)]
+        (builtins.readFile ../dotfiles/pi/extensions/splash-provider.ts);
+    };
 
     home.packages = [
       nodejs

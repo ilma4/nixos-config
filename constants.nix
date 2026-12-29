@@ -89,6 +89,7 @@ in {
 
   quicksilver = {
     hostname = "DE-UNIT-1832";
+    tailscale-host = "quicksilver.tail09544e.ts.net";
     # Quicksilver and msi-modern share the append-only NAS staging repository.
     backup-password-secret = "restic_password/quicksilver_local";
     backup-private-secret = "quicksilver-backup-key";

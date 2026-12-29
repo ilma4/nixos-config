@@ -1,5 +1,6 @@
 {
   config,
+  constants,
   lib,
   osConfig,
   pkgs,
@@ -11,7 +12,7 @@
   tailscale = lib.getExe' osConfig.services.tailscale.package "tailscale";
   port = "8080";
   tailscaleBackend = "127.0.0.1:18080";
-  allowedHostArgs = lib.concatMap (host: ["--allowed-host" host]) ["quicksilver" "quicksilver.tail09544e.ts.net"];
+  allowedHostArgs = lib.concatMap (host: ["--allowed-host" host]) ["quicksilver" constants.quicksilver.tailscale-host];
   logDirectory = "${config.home.homeDirectory}/Library/Logs";
   idleProxy = pkgs.rustPlatform.buildRustPackage {
     pname = "splash-idle-proxy";
