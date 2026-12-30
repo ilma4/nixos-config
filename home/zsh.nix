@@ -281,6 +281,34 @@ in {
               [[ $NIX_SHELL_GENERATION != $gen[1] ]]
           }
 
+          ${lib.optionalString (!isGenericLinux && osConfig != null) ''
+            # This must be a shell function: an external script cannot replace
+            # the interactive shell that called it.
+            function i4-latest-shell {
+              local shell=/run/current-system/sw/bin/zsh
+              local env_bin=${if isDarwin then "/usr/bin/env" else "/run/current-system/sw/bin/env"}
+              if [[ ! -x $shell || ! -x $env_bin ]]; then
+                print -u2 'i4-latest-shell: the active system profile is missing zsh or env'
+                return 1
+              fi
+
+              # Rebuild PATH and the system/Home Manager environment from
+              # startup files, without inheriting their "already loaded"
+              # guards, removed variables, or an active direnv overlay.
+              # Keep the terminal, desktop and SSH session connections.
+              local -a session_env
+              local name
+              for name in HOME USER LOGNAME PWD TMPDIR TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION \
+                DISPLAY WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS \
+                XDG_RUNTIME_DIR XDG_SESSION_ID XDG_SESSION_TYPE XDG_SESSION_DESKTOP XDG_CURRENT_DESKTOP \
+                SSH_AUTH_SOCK SSH_AGENT_PID SSH_CONNECTION SSH_CLIENT SSH_TTY GPG_TTY TMUX TMUX_PANE
+              do
+                [[ -v $name ]] && session_env+=("$name=''${(P)name}")
+              done
+              exec "$env_bin" -i "SHELL=$shell" "''${session_env[@]}" "$shell" -il
+            }
+          ''}
+
           # Pre-seed atuin's session id so Home Manager's later
           # `eval "$(atuin init zsh)"` skips its `export ATUIN_SESSION=$(atuin
           # uuid)` — that command substitution forks the ~16ms atuin binary on

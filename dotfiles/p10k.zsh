@@ -1665,7 +1665,11 @@
   # --- Nix generation freshness segment ---
   function prompt_nix_shell_stale() {
     nix-shell-stale || return 0
-    p10k segment -f 196 -i '⚠' -t 'old Nix generation'
+    if (( $+functions[i4-latest-shell] )); then
+      p10k segment -f 196 -i '⚠' -t 'old Nix generation: run i4-latest-shell'
+    else
+      p10k segment -f 196 -i '⚠' -t 'old Nix generation'
+    fi
   }
 
   # Example of a user-defined prompt segment. Function prompt_example will be called on every
