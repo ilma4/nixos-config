@@ -1,6 +1,6 @@
 # KeeneticOS for the KN-3012
 
-This project builds KeeneticOS `5.01.C.8.0-2` for the Keenetic Speedster KN-3012. It retains the stock board identity and adds the admin CLI’s `exec sh` root shell, OPKG integration, and internal UBIFS storage support.
+This project builds KeeneticOS `5.01.C.8.0-2` for the Keenetic Speedster KN-3012. It retains the stock board identity and adds the admin CLI’s `exec sh` root shell, OPKG integration, and internal UBIFS storage support. It can also patch the stock `5.02.C.2.0-1` release without a matching SDK.
 
 ## Build on Linux
 
@@ -14,6 +14,26 @@ cd projects/keenetic-build
 For a fresh checkout, place your export of stock `5.01.C.8.0-2` at `inputs/KN-3012-5.01.C.8.0-2-stock.bin` and run `./firmware.sh build`. The stock export comes from the router’s system-file download. The builder verifies it against the expected SHA-256. The matching KN-1912 and KN-3810 donor files are downloaded from Keenetic if absent. The pinned SDK and verified source downloads are cached under `.work/`. Set `JOBS=4` before the command to reduce parallelism.
 
 Each successful run publishes the image, `build.config`, `SHA256SUMS`, and `validation.json` under `output/<run-id>/`. Build logs are in `logs/`. The SDK generates timestamped image names, so use the checksum from the selected run when identifying a firmware file.
+
+## Patch `5.02.C.2.0-1` without a matching SDK
+
+Keenetic does not publish a `5.02.C.2.0-1` SDK tag. `firmware.sh patch` instead starts from the stock KN-3012 `5.02.C.2.0-1` image and overlays the custom build’s payloads. Supply the stock image and a custom KN-3012 `5.01.C.8.0-2` image (a previous build output or a dump of the active firmware slot):
+
+```bash
+./firmware.sh patch \
+  "$HOME/Downloads/KN-3012_stable_5.2.2_5.02.C.2.0-1.bin" \
+  path/to/KN-3012-5.01.C.8.0-2-custom.bin
+```
+
+The matching KN-1912 `5.02.C.2.0-1` donor is verified against the hash in `container/patch-sources.tsv` and cached under `.work/cache/` (downloaded if absent). The patcher:
+
+- patches the stock kernel’s static `parts[PART_STORAGE_A]` entry to set offset `0x02000000` and clear `skip`, which enables the `Storage_A`/`Storage_B` partitions used by the internal UBI storage on this board;
+- adds the `5.02.C.2.0-1` donor’s storage libraries and kernel modules, plus the custom build’s `ubi.ko`, `ubifs.ko`, and `jffs2.ko` with their `vermagic` updated from `4.9-ndm-5` to `4.9-ndm-6`;
+- adds BusyBox, `ip`/`iptables`/`ip6tables`/`ipset`, `tcpdump`, `wireless-tools`, `ubi-utils`, their metadata, and the `storage` component (without the USB dependency), and appends the storage modules to `etc/modules.autoload`;
+- preserves stock payloads, xattrs, and device nodes, rebuilds SquashFS, and replaces the stock TLV signature block with `0xff` padding (the existing custom build images are also unsigned);
+- runs the same offline checks as the build: uImage/trailer CRCs, SquashFS extraction, stock payload preservation, device nodes, module vermagics, and QEMU execution of BusyBox and `ip6tables`.
+
+Each successful run publishes the patched image, `validation.json`, and `SHA256SUMS` under `output/<run-id>/`. Patching never flashes the router.
 
 ## Offline checks
 

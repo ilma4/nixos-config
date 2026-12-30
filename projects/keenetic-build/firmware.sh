@@ -4,7 +4,8 @@ set -euo pipefail
 usage() {
     printf '%s\n' 'Usage: firmware.sh build [input-dir]' \
         '       firmware.sh verify <image> [input-dir]' \
-        '       firmware.sh test-updater [<image> <sha256>]'
+        '       firmware.sh test-updater [<image> <sha256>]' \
+        '       firmware.sh patch <stock-image> <custom-image>'
 }
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -13,6 +14,7 @@ case "$action" in
     build) (( $# <= 2 )) || { usage >&2; exit 2; }; input_dir=${2:-$project/inputs} ;;
     verify) (( $# >= 2 && $# <= 3 )) || { usage >&2; exit 2; }; input_dir=${3:-$project/inputs} ;;
     test-updater) (( $# == 1 || $# == 3 )) || { usage >&2; exit 2; } ;;
+    patch) (( $# == 3 )) || { usage >&2; exit 2; } ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
@@ -32,6 +34,16 @@ if [[ "$action" == verify || "$action" == test-updater && $# == 3 ]]; then
     fi
     image=$(realpath -- "$2")
     image_mount="/image/${image##*/}"
+fi
+if [[ "$action" == patch ]]; then
+    for firmware in "$2" "$3"; do
+        if [[ ! -f "$firmware" ]]; then
+            printf 'Firmware image does not exist: %s\n' "$firmware" >&2
+            exit 1
+        fi
+    done
+    stock_image=$(realpath -- "$2")
+    custom_image=$(realpath -- "$3")
 fi
 if [[ -n "${JOBS:-}" && ! "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
     printf 'JOBS must be a positive integer\n' >&2
@@ -88,5 +100,24 @@ case "$action" in
         fi
         run_container --network=none "${mounts[@]}" "$(cat "$invocation/image-id")" \
             python3 /updater/test_updater.py "${args[@]}"
+        ;;
+    patch)
+        mkdir -p "$project/output" "$project/logs" "$project/.work/cache"
+        staging=$(mktemp -d "$project/output/.patch.XXXXXXXX")
+        run_id=${staging##*/.}
+        log="$project/logs/$run_id.log"
+        printf 'Patch log: %s\n' "$log"
+        build_container 2>&1 | tee "$log"
+        run_container --env "JOBS=${JOBS:-}" \
+            --volume "$stock_image:/patch-inputs/stock.bin:ro" \
+            --volume "$custom_image:/patch-inputs/custom.bin:ro" \
+            --volume "$project/.work:/work:rw" --volume "$staging:/output:rw" \
+            "$(cat "$invocation/image-id")" \
+            python3 /opt/keenetic/patch-firmware.py \
+                /patch-inputs/stock.bin /patch-inputs/custom.bin /output \
+                --cache-dir /work/cache 2>&1 | tee -a "$log"
+        mv -T -- "$staging" "$project/output/$run_id"
+        staging=
+        printf 'Patched firmware output: %s\n' "$project/output/$run_id"
         ;;
 esac

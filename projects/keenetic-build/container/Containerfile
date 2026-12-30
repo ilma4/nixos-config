@@ -10,7 +10,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 # The SDK calls /sbin/depmod when it assembles the firmware filesystem.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends kmod \
     && test -x /sbin/depmod && rm -rf /var/lib/apt/lists/*
-COPY build.sh customize-sdk.py verify-image.py sources.tsv /opt/keenetic/
+COPY build.sh customize-sdk.py verify-image.py sources.tsv patch-firmware.py patch-sources.tsv /opt/keenetic/
 ENV PYTHONDONTWRITEBYTECODE=1
 USER builder
 WORKDIR /home/builder
