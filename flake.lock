@@ -142,26 +142,6 @@
         "type": "github"
       }
     },
-    "home-manager-unstable": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs-unstable"
-        ]
-      },
-      "locked": {
-        "lastModified": 1798249372,
-        "narHash": "sha256-yM6W4sQ/zq3zhPxuGWHf+3YWEmdH2kLDiOzrBLToFt4=",
-        "owner": "nix-community",
-        "repo": "home-manager",
-        "rev": "b6cc56a63aff4bbf35f9b147820d3ff55a4acdce",
-        "type": "github"
-      },
-      "original": {
-        "owner": "nix-community",
-        "repo": "home-manager",
-        "type": "github"
-      }
-    },
     "hoopsnake": {
       "inputs": {
         "devshell": [
@@ -311,7 +291,6 @@
         "generate-go-sri": "generate-go-sri",
         "home-manager": "home-manager",
         "home-manager-darwin": "home-manager-darwin",
-        "home-manager-unstable": "home-manager-unstable",
         "hoopsnake": "hoopsnake",
         "microvm": "microvm",
         "nix-darwin": "nix-darwin",
