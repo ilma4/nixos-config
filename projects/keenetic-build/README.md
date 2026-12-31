@@ -35,6 +35,8 @@ The matching KN-1912 `5.02.C.2.0-1` donor is verified against the hash in `conta
 
 Each successful run publishes the patched image, `validation.json`, and `SHA256SUMS` under `output/<run-id>/`. Patching never flashes the router.
 
+See [PATCHING.md](PATCHING.md) for the detailed record of the kernel/rootfs patches, storage-module fixes, and on-router verification.
+
 ## Offline checks
 
 ```bash
