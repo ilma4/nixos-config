@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import sys
@@ -166,6 +167,212 @@ class Tests(unittest.TestCase):
     def test_oversized_image_rejected(self):
         d=FakeDevice(self.root)
         with self.assertRaises(u.Refused): u.plan_update(d,0x2000000,SHA)
+
+class FakeRemoteTransport:
+    """Semantic fake of SSHTransport backed by temporary regular files."""
+    def __init__(self, root, slot=1, fault=None):
+        self.root = Path(root)
+        self.fault = fault
+        self.events = []
+        self.values = dict(boot_current=slot, boot_active=slot, boot_backup=3-slot, boot_fails=0)
+        order = ['U-Boot','U-Config','RF-EEPROM']
+        if slot == 1:
+            order += ['Kernel_1','RootFS_1']
+        order += ['Firmware_1','Config_1','Dump','Storage_A','U-State','D-State','RF-EEPROM_res']
+        if slot == 2:
+            order += ['Kernel_2','RootFS_2']
+        order += ['Firmware_2','Config_2','Storage_B','Full','Storage']
+        self.parts = {name:u.Partition(name,order.index(name),offset,size,0x20000,0x400,'nand')
+                      for name,(offset,size) in u.GEOMETRY.items()}
+        self.parts['Storage'] = u.Partition('Storage',order.index('Storage'),0,0x3620000,0x20000,0x400,'nand')
+        self.files_by_index = {}
+        for name,p in self.parts.items():
+            path = self.root / ('part_' + name)
+            if name == 'U-State':
+                path.write_bytes(struct.pack('>4s4B', b'USTA', 1, slot, 3-slot, 0))
+            elif name.startswith('Config_'):
+                path.write_bytes((b'A' if name == 'Config_1' else b'B') * p.size)
+            else:
+                with open(path, 'wb') as f:
+                    f.truncate(p.size)
+            self.files_by_index[p.index] = path
+        self.files = {
+            '/proc/self/status': 'Name:\tsh\nUid:\t0\t0\t0\t0\n',
+            '/proc/version': 'Linux version 4.9-ndm-5 (test) #0 SMP\n',
+            '/proc/cpuinfo': 'cpu model\t\t: MIPS 1004Kc V2.15\n',
+            '/proc/mounts': '/dev/ubi0_0 /storage ubifs rw,relatime 0 0\n',
+        }
+
+    def read_text(self, path):
+        if path.startswith('/proc/dual_image/'):
+            return str(self.values[path.rsplit('/', 1)[1]]) + '\n'
+        return self.files[path]
+
+    def rci_get(self, path):
+        return {'show/version': {'hw_id': 'KN-3012'},
+                'components/auto-update': {'disable': True}}[path]
+
+    def file_exists(self, path):
+        return path == '/lib/libndmOpkg.so'
+
+    def list_mtd(self):
+        return ''.join('mtd%d: %08x %08x "%s"\n' % (p.index, p.size, p.erase, p.name)
+                       for p in sorted(self.parts.values(), key=lambda x: x.index))
+
+    def read_mtd_attrs(self):
+        return {p.index: {'offset': p.offset, 'size': p.size, 'erasesize': p.erase,
+                          'flags': p.flags, 'type': p.kind} for p in self.parts.values()}
+
+    def check_device_node(self, path, block, major, minor):
+        m = re.fullmatch(r'/dev/mtd(block)?(\d+)', path)
+        u.require(m is not None and (m.group(1) == 'block') == block,
+                  'Unexpected MTD device node: ' + path)
+        index = int(m.group(2))
+        u.require(block and major == 31 and minor == index or
+                  not block and major == 90 and minor == 2 * index, 'Unexpected MTD device')
+        self.events.append('node ' + path)
+
+    def open_read(self, path, length):
+        m = re.fullmatch(r'/dev/mtd(\d+)', path)
+        u.require(m is not None, 'Unexpected MTD reader: ' + path)
+        index = int(m.group(1))
+        with open(self.files_by_index[index], 'rb') as f:
+            return io.BytesIO(f.read(length))
+
+    def write_stream(self, path, source, length):
+        m = re.fullmatch(r'/dev/mtdblock(\d+)', path)
+        u.require(m is not None, 'Unexpected MTD writer: ' + path)
+        index = int(m.group(1))
+        target = self.files_by_index[index]
+        name = next(p.name for p in self.parts.values() if p.index == index)
+        self.events.append('write ' + name)
+        if self.fault == 'write-' + name.split('_')[0]:
+            raise OSError('Injected write error')
+        source.seek(0)
+        data = source.read(length)
+        u.require(len(data) == length, 'Short source read')
+        with open(target, 'r+b') as f:
+            f.seek(0)
+            f.write(data)
+        if self.fault == 'corrupt-' + name.split('_')[0]:
+            with open(target, 'r+b') as f:
+                f.write(b'BAD')
+        if self.fault == 'active-config-changed' and name.startswith('Firmware_'):
+            active = 'part_Config_' + str(self.values['boot_current'])
+            with open(self.root / active, 'r+b') as f:
+                f.write(b'changed')
+
+    def write_text(self, path, text):
+        key = path.rsplit('/', 1)[1]
+        if key in ('boot_current', 'boot_active', 'boot_backup', 'boot_fails'):
+            self.events.append('set ' + key + '=' + text.strip())
+            if self.fault == 'set-active' and key == 'boot_active' and text.strip() == '0':
+                raise OSError('Injected state write error')
+            self.values[key] = int(text.strip())
+        elif key == 'commit':
+            self.events.append('commit')
+            if self.fault == 'commit-error':
+                raise OSError('Injected commit error')
+            persisted = self.values.copy()
+            if self.fault == 'persistent-corrupt':
+                persisted['boot_active'] = 1
+            with open(self.files_by_index[self.parts['U-State'].index], 'wb') as f:
+                f.write(struct.pack('>4s4B', b'USTA', 1, persisted['boot_active'],
+                                    persisted['boot_backup'], persisted['boot_fails']))
+        else:
+            raise AssertionError('Unexpected remote write: ' + path)
+
+    def sync(self):
+        self.events.append('sync')
+
+
+class RemoteTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def make_device(self, slot=1, fault=None):
+        transport = FakeRemoteTransport(self.root, slot, fault)
+        device = u.RemoteDevice(transport)
+        device.check_storage()
+        return device, transport
+
+    def test_remote_preflight_and_success(self):
+        device, transport = self.make_device()
+        plan = u.plan_update(device, IMAGE.stat().st_size, SHA)
+        with open(IMAGE, 'rb') as f:
+            target = u.apply_update(device, plan, f, self.root / 'backup')
+        self.assertEqual(target, 2)
+        self.assertEqual(transport.values,
+                         dict(boot_current=1, boot_active=0, boot_backup=1, boot_fails=0))
+        self.assertEqual((self.root / 'part_Config_1').read_bytes(),
+                         (self.root / 'part_Config_2').read_bytes())
+        self.assertEqual(transport.events.count('commit'), 1)
+        self.assertIn('sync', transport.events)
+        self.assertTrue((self.root / 'backup/Config_2.bin').is_file())
+        self.assertTrue((self.root / 'backup/plan.json').is_file())
+
+    def test_remote_slot2_success(self):
+        device, transport = self.make_device(slot=2)
+        plan = u.plan_update(device, IMAGE.stat().st_size, SHA)
+        with open(IMAGE, 'rb') as f:
+            target = u.apply_update(device, plan, f, self.root / 'backup')
+        self.assertEqual(target, 1)
+        self.assertEqual(transport.values['boot_backup'], 2)
+
+    def test_remote_write_and_readback_fail_before_state(self):
+        for fault in ('write-Firmware', 'corrupt-Firmware', 'write-Config',
+                      'corrupt-Config', 'active-config-changed'):
+            with self.subTest(fault=fault):
+                root = self.root / fault
+                root.mkdir()
+                transport = FakeRemoteTransport(root, 1, fault)
+                device = u.RemoteDevice(transport)
+                device.check_storage()
+                plan = u.plan_update(device, IMAGE.stat().st_size, SHA)
+                with open(IMAGE, 'rb') as f, self.assertRaises((u.Refused, OSError)):
+                    u.apply_update(device, plan, f, root / 'backup')
+                self.assertNotIn('commit', transport.events)
+                self.assertFalse(any(e.startswith('set ') for e in transport.events))
+                self.assertEqual(transport.values, plan.state)
+
+    def test_remote_commit_uncertain(self):
+        for fault in ('commit-error', 'persistent-corrupt'):
+            with self.subTest(fault=fault):
+                root = self.root / fault
+                root.mkdir()
+                transport = FakeRemoteTransport(root, 1, fault)
+                device = u.RemoteDevice(transport)
+                device.check_storage()
+                plan = u.plan_update(device, IMAGE.stat().st_size, SHA)
+                with open(IMAGE, 'rb') as f, self.assertRaisesRegex(u.Refused, 'do not reboot'):
+                    u.apply_update(device, plan, f, root / 'backup')
+
+    def test_remote_state_error_restores_ram(self):
+        device, transport = self.make_device(fault='set-active')
+        plan = u.plan_update(device, IMAGE.stat().st_size, SHA)
+        with open(IMAGE, 'rb') as f, self.assertRaises(OSError):
+            u.apply_update(device, plan, f, self.root / 'backup')
+        self.assertEqual(transport.values, plan.state)
+        self.assertNotIn('commit', transport.events)
+
+    def test_remote_device_refusals(self):
+        for path, value, message in (
+            ('/proc/version', 'Linux version 4.9-ndm-6 (test) #0 SMP\n',
+             'Kernel release not audited by this updater'),
+            ('/proc/cpuinfo', 'cpu model : x86\n', 'Only a MIPS Linux router is supported'),
+        ):
+            with self.subTest(path=path):
+                root = self.root / message.replace(' ', '_')
+                root.mkdir()
+                transport = FakeRemoteTransport(root)
+                transport.files[path] = value
+                with self.assertRaisesRegex(u.Refused, re.escape(message)):
+                    u.RemoteDevice(transport)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run offline updater tests")
