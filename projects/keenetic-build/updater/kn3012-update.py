@@ -1,5 +1,5 @@
 #!/opt/bin/python3
-"""KN-3012 4.9-ndm-5 dual-slot updater. Default is read-only preflight.
+"""KN-3012 4.9-ndm-5/4.9-ndm-6 dual-slot updater. Default is read-only preflight.
 Hardware flashing has NOT been validated. See README.md before use.
 
 Use --remote [SSH_HOST] to run the same checks and writes from a host over SSH
@@ -27,6 +27,7 @@ import zlib
 
 CHUNK = 128 * 1024
 MAX_IMAGE = 0x1ce0000
+AUDITED_KERNEL_RELEASES = {'4.9-ndm-5', '4.9-ndm-6'}
 GEOMETRY = {'Firmware_1': (0x60000, 0x1ee0000),
             'Config_1': (0x1f40000, 0x80000),
             'U-State': (0x3ae0000, 0x20000),
@@ -121,7 +122,7 @@ class Device:
     def __init__(self):
         require(os.geteuid() == 0, 'Run from the router root shell')
         require(platform.system() == 'Linux' and platform.machine().startswith('mips'), 'Only a MIPS Linux router is supported')
-        require(platform.release() == '4.9-ndm-5', 'Kernel release not audited by this updater')
+        require(platform.release() in AUDITED_KERNEL_RELEASES, 'Kernel release not audited by this updater')
         require(rci_get('show/version').get('hw_id') == 'KN-3012', 'Router is not KN-3012')
         require(rci_get('components/auto-update').get('disable') is True,
                 'Disable automatic firmware updates in the router UI first')
@@ -438,7 +439,7 @@ class RemoteDevice:
                 'Run from the router root shell')
         version_text = transport.read_text('/proc/version')
         release_match = re.search(r'Linux version (\S+)', version_text)
-        require(release_match is not None and release_match.group(1) == '4.9-ndm-5',
+        require(release_match is not None and release_match.group(1) in AUDITED_KERNEL_RELEASES,
                 'Kernel release not audited by this updater')
         require('mips' in transport.read_text('/proc/cpuinfo').lower(),
                 'Only a MIPS Linux router is supported')
@@ -534,8 +535,11 @@ def plan_update(device, size, sha):
     current = state['boot_current']
     require(current in (1, 2), 'Invalid current slot')
     target = 3 - current
-    require(state == dict(boot_current=current, boot_active=current,
-                          boot_backup=target, boot_fails=0),
+    # boot_active must acknowledge the running slot. boot_backup is the
+    # fallback/previous slot and is valid as either slot number; the kernel
+    # only uses it to derive the current slot when boot_active is 0.
+    require(state['boot_active'] == current and state['boot_backup'] in (current, target)
+            and state['boot_fails'] == 0,
             'Boot state is not a settled, healthy dual-slot state')
     parts = device.partitions()
     for name, geometry in GEOMETRY.items():

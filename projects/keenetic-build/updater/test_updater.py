@@ -148,6 +148,16 @@ class Tests(unittest.TestCase):
     def test_unhealthy_boot_state(self):
         d=FakeDevice(self.root); d.values['boot_fails']=1
         with self.assertRaises(u.Refused): u.plan_update(d,10000,SHA)
+    def test_fresh_install_backup_current_is_accepted(self):
+        d=FakeDevice(self.root); d.values['boot_backup']=1; d.persisted['boot_backup']=1
+        p=u.plan_update(d,IMAGE.stat().st_size,SHA)
+        self.assertEqual((p.current,p.target), (1,2))
+        with open(IMAGE,'rb') as f:
+            self.assertEqual(u.apply_update(d,p,f,self.root/'backup'),2)
+        self.assertEqual(d.values,dict(boot_current=1,boot_active=0,boot_backup=1,boot_fails=0))
+    def test_invalid_boot_backup_is_rejected(self):
+        d=FakeDevice(self.root); d.values['boot_backup']=0; d.persisted['boot_backup']=0
+        with self.assertRaises(u.Refused): u.plan_update(d,10000,SHA)
     def test_persisted_state_mismatch(self):
         d=FakeDevice(self.root); d.persisted['boot_active']=2
         with self.assertRaises(u.Refused): u.plan_update(d,10000,SHA)
@@ -359,9 +369,17 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(transport.values, plan.state)
         self.assertNotIn('commit', transport.events)
 
+    def test_remote_device_accepts_ndm6(self):
+        root = self.root / 'ndm6'
+        root.mkdir()
+        transport = FakeRemoteTransport(root)
+        transport.files['/proc/version'] = 'Linux version 4.9-ndm-6 (test) #0 SMP\n'
+        device = u.RemoteDevice(transport)
+        device.check_storage()
+
     def test_remote_device_refusals(self):
         for path, value, message in (
-            ('/proc/version', 'Linux version 4.9-ndm-6 (test) #0 SMP\n',
+            ('/proc/version', 'Linux version 4.9-ndm-7 (test) #0 SMP\n',
              'Kernel release not audited by this updater'),
             ('/proc/cpuinfo', 'cpu model : x86\n', 'Only a MIPS Linux router is supported'),
         ):

@@ -1,6 +1,6 @@
 # KN-3012 checked updater
 
-This is a dedicated updater for the audited KN-3012 / Linux 4.9-ndm-5 layout. It is not an upstream KeenKit release or an officially supported Keenetic tool.
+This is a dedicated updater for the audited KN-3012 / Linux 4.9-ndm-5 and 4.9-ndm-6 layout. It is not an upstream KeenKit release or an officially supported Keenetic tool.
 
 The offline suite uses a simulated device. A live preflight is required before using the updater on a router.
 

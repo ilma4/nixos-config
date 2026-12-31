@@ -28,7 +28,7 @@ Keenetic does not publish a `5.02.C.2.0-1` SDK tag. `firmware.sh patch` instead 
 The matching KN-1912 `5.02.C.2.0-1` donor is verified against the hash in `container/patch-sources.tsv` and cached under `.work/cache/` (downloaded if absent). The patcher:
 
 - patches the stock kernel’s static `parts[PART_STORAGE_A]` entry to set offset `0x02000000` and clear `skip`, which enables the `Storage_A`/`Storage_B` partitions used by the internal UBI storage on this board;
-- adds the `5.02.C.2.0-1` donor’s storage libraries and kernel modules, plus the custom build’s `ubi.ko`, `ubifs.ko`, and `jffs2.ko` with their `vermagic` updated from `4.9-ndm-5` to `4.9-ndm-6`;
+- adds the `5.02.C.2.0-1` donor’s storage libraries and kernel modules, plus `ubi.ko` and `ubifs.ko` built from Keenetic kernel source with the KN-3012 configuration and symbol-patched for the stock 5.02 kernel’s stripped exports (`container/modules/README.md`; the custom build’s `4.9-ndm-5` modules have an incompatible struct layout, and JFFS2 is omitted because its helpers are stripped from the stock kernel);
 - adds BusyBox, `ip`/`iptables`/`ip6tables`/`ipset`, `tcpdump`, `wireless-tools`, `ubi-utils`, their metadata, and the `storage` component (without the USB dependency), and appends the storage modules to `etc/modules.autoload`;
 - preserves stock payloads, xattrs, and device nodes, rebuilds SquashFS, and replaces the stock TLV signature block with `0xff` padding (the existing custom build images are also unsigned);
 - runs the same offline checks as the build: uImage/trailer CRCs, SquashFS extraction, stock payload preservation, device nodes, module vermagics, and QEMU execution of BusyBox and `ip6tables`.

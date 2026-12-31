@@ -2,10 +2,11 @@
 """Patch the stock KN-3012 5.02.C.2.0-1 firmware with the custom build's features.
 
 The matching 5.02 SDK is not published, so this script takes the stock 5.02.C.2.0-1
-image, overlays the payloads from the 5.01.C.8.0-2 custom build and the matching
-5.02.C.2.0-1 KN-1912 donor, patches the KN-3012 kernel's static Storage_A partition
-entry to enable the extended-storage partitions, and rebuilds the legacy image
-header/trailer and SquashFS filesystem.
+image, overlays the userspace payloads from the 5.01.C.8.0-2 custom build and the
+matching 5.02.C.2.0-1 KN-1912 donor, adds UBI/UBIFS kernel modules built against
+the 5.02 kernel configuration, patches the KN-3012 kernel's static Storage_A
+partition entry to enable the extended-storage partitions, and rebuilds the legacy
+image header/trailer and SquashFS filesystem.
 """
 import argparse
 import hashlib
@@ -30,7 +31,6 @@ DEVICE_ID = 0x12308000
 DONOR_DEVICE_ID = 0x12198000
 KERNEL_BASE = 0x80020000
 KERNEL_RELEASE = "4.9-ndm-6"
-CUSTOM_KERNEL_RELEASE = "4.9-ndm-5"
 SQUASHFS_OFFSET = 0x1C0000
 FIRMWARE_ALIGN = 0x20000
 MAX_IMAGE = 0x1CE0000
@@ -72,7 +72,6 @@ DONOR_PATHS = [
     "lib/libndmStorageBase.so",
     "lib/libndmStorageMtd.so",
     "lib/modules/4.9-ndm-6/crc16.ko",
-    "lib/modules/4.9-ndm-6/crc32c_generic.ko",
     "lib/modules/4.9-ndm-6/ndm_storage.ko",
     "lib/modules/4.9-ndm-6/nls_base.ko",
     "lib/modules/4.9-ndm-6/nls_cp1251.ko",
@@ -84,11 +83,12 @@ DONOR_PATHS = [
     "lib/modules/4.9-ndm-6/zstd_compress.ko",
     "lib/modules/4.9-ndm-6/zstd_decompress.ko",
 ]
-CUSTOM_MODULES = ["ubi.ko", "ubifs.ko", "jffs2.ko"]
+PATCH_MODULES = ["ubi.ko", "ubifs.ko"]
+PATCH_MODULES_DIR = Path(__file__).with_name("modules") / KERNEL_RELEASE
 AUTOLOAD_ADD = [
-    "crc16", "nls_base", "nls_cp1251", "nls_cp437", "nls_cp866", "nls_utf8",
-    "xxhash", "zstd", "zstd_compress", "zstd_decompress", "crc32c_generic",
-    "ubi", "ubifs", "jffs2", "ndm_storage",
+    "ndm_storage", "crc16", "nls_base", "nls_cp1251", "nls_cp437", "nls_cp866",
+    "nls_utf8", "xxhash", "zstd_compress", "zstd_decompress", "zstd",
+    "ubi", "ubifs",
 ]
 REQUIRED_OUTPUT = [
     "bin/busybox", "bin/ash", "bin/wget", "sbin/ifconfig",
@@ -96,14 +96,14 @@ REQUIRED_OUTPUT = [
     "usr/sbin/ubiformat", "usr/sbin/ubinfo", "usr/bin/tcpdump", "usr/sbin/iwconfig",
     "lib/libndmStorageBase.so", "lib/libndmStorageMtd.so",
     "lib/modules/4.9-ndm-6/ubi.ko", "lib/modules/4.9-ndm-6/ubifs.ko",
-    "lib/modules/4.9-ndm-6/jffs2.ko", "lib/modules/4.9-ndm-6/ndm_storage.ko",
+    "lib/modules/4.9-ndm-6/ndm_storage.ko",
     "lib/modules/4.9-ndm-6/zstd.ko", "etc/inittab", "storage",
 ]
 REQUIRED_MODULES = [
-    "crc16.ko", "crc32c_generic.ko", "ndm_storage.ko", "nls_base.ko",
+    "crc16.ko", "ndm_storage.ko", "nls_base.ko",
     "nls_cp1251.ko", "nls_cp437.ko", "nls_cp866.ko", "nls_utf8.ko",
     "xxhash.ko", "zstd.ko", "zstd_compress.ko", "zstd_decompress.ko",
-    "ubi.ko", "ubifs.ko", "jffs2.ko",
+    "ubi.ko", "ubifs.ko",
 ]
 CHANGED_PATHS = {"etc/components.xml", "etc/modules.autoload"}
 
@@ -297,7 +297,7 @@ def copy_xattrs(src, dst):
             pass
 
 
-def copy_path(src, dst, patch_vermagic=False):
+def copy_path(src, dst):
     src, dst = Path(src), Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     if src.is_symlink():
@@ -317,23 +317,14 @@ def copy_path(src, dst, patch_vermagic=False):
         shutil.copystat(src, dst, follow_symlinks=False)
         copy_xattrs(src, dst)
         for child in src.iterdir():
-            copy_path(child, dst / child.name, patch_vermagic)
+            copy_path(child, dst / child.name)
         return
     if dst.exists() or dst.is_symlink():
         if dst.is_dir() and not dst.is_symlink():
             shutil.rmtree(dst)
         else:
             dst.unlink()
-    if patch_vermagic:
-        data = src.read_bytes()
-        old, new = CUSTOM_KERNEL_RELEASE.encode(), KERNEL_RELEASE.encode()
-        count = data.count(old)
-        if count != 1:
-            raise ValueError(f"{src}: expected one vermagic occurrence, found {count}")
-        dst.write_bytes(data.replace(old, new))
-        shutil.copystat(src, dst)
-    else:
-        shutil.copy2(src, dst)
+    shutil.copy2(src, dst)
     copy_xattrs(src, dst)
 
 
@@ -448,14 +439,23 @@ def validate_output(out, stock, donor, stock_root_tree, stock_dev_entries,
         for module in AUTOLOAD_ADD:
             if module not in autoload:
                 raise ValueError(f"modules.autoload missing {module}")
+        # NDM loads modules in list order, so dependencies must precede users.
+        positions = {name: i for i, name in enumerate(autoload)}
+        for name in AUTOLOAD_ADD:
+            data = (root / "lib/modules" / KERNEL_RELEASE / (name + ".ko")).read_bytes()
+            match = re.search(rb"depends=([^\0\n]*)", data)
+            deps = [d for d in match.group(1).decode().split(",") if d] if match else []
+            for dep in deps:
+                if dep in positions and positions[dep] >= positions[name]:
+                    raise ValueError(f"modules.autoload order violates dependency: {name} needs {dep}")
         for module in REQUIRED_MODULES:
             path = root / "lib/modules" / KERNEL_RELEASE / module
             if not path.is_file():
                 raise ValueError(f"Missing module: {module}")
             if KERNEL_RELEASE.encode() not in path.read_bytes():
                 raise ValueError(f"Module vermagic missing {KERNEL_RELEASE}: {module}")
-            if CUSTOM_KERNEL_RELEASE.encode() in path.read_bytes():
-                raise ValueError(f"Module still carries {CUSTOM_KERNEL_RELEASE}: {module}")
+            if b"vermagic=" + KERNEL_RELEASE.encode() not in path.read_bytes():
+                raise ValueError(f"Module has wrong vermagic: {module}")
         shell = qemu_run(root, root / "bin/busybox", "ash", "-c",
                          "printf 'BusyBox ash executes successfully\\n'")
         iptables = qemu_run(root, root / "usr/sbin/ip6tables", "--version")
@@ -544,10 +544,13 @@ def main():
             if not (src.exists() or src.is_symlink()):
                 raise ValueError(f"Missing donor payload: {rel}")
             copy_path(src, root / rel)
-        for name in CUSTOM_MODULES:
-            src = custom_root / "lib/modules" / CUSTOM_KERNEL_RELEASE / name
+        for name in PATCH_MODULES:
+            src = PATCH_MODULES_DIR / name
+            if not src.is_file():
+                raise ValueError(f"Missing patched storage module: {name}")
             dst = root / "lib/modules" / KERNEL_RELEASE / name
-            copy_path(src, dst, patch_vermagic=True)
+            copy_path(src, dst)
+            os.utime(dst, (stock["mtime"], stock["mtime"]))
         stock_xml = (root / "etc/components.xml").read_text()
         donor_xml = (donor_root / "etc/components.xml").read_text()
         (root / "etc/components.xml").write_text(add_storage_xml(stock_xml, donor_xml))
