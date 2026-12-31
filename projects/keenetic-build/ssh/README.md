@@ -11,4 +11,4 @@ node transfer-openssh.cjs openssh-payload.tar.gz <host-ipv4> <router-ipv4>
 
 The servers serve the named archive only to the supplied router IPv4 address at `/ssh-payload.tar.gz` on port 18229 or `/openssh-payload.tar.gz` on port 18230. Stop the server after transferring the archive.
 
-The router-side `admin-ssh-service.sh` uses the OpenSSH runtime under `/opt/ssh-admin/openssh` and a locally prepared `/opt/ssh-admin/sshd_config`. Configure authentication, account files, and host keys on the router, and keep them local. The included `initrc` starts both the SSH service and the NAT66 hook if both have been installed. For NAT66 alone, use the separate NAT66 `initrc`.
+The router-side `admin-ssh-service.sh` uses the OpenSSH runtime under `/opt/ssh-admin/openssh` and a locally prepared `/opt/ssh-admin/sshd_config`. Configure authentication, account files, and host keys on the router, and keep them local. The included `initrc` starts the SSH service, the NAT66 rules, and the radvd/ULA helper watcher if they have been installed. For NAT66 alone, use the separate NAT66 `initrc`.

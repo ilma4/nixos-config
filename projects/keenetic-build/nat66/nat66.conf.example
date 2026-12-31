@@ -1,4 +1,10 @@
-# Copy to /opt/etc/nat66.conf and set the local prefix and interface names.
-LAN_PREFIX=fd00:1234:5678::/64
+# NAT66 source prefix translated to the WAN IPv6 address.
+# fd00::/8 translates every ULA source on the LAN (the Keenetic ULA prefix
+# and any ULA prefix advertised by another LAN router).
+LAN_PREFIX=fd00::/8
 LAN=br0
 WAN=apclii0
+# Optional ULA prefixes advertised by other LAN routers. The ULA helper adds
+# return routes for these prefixes so NAT66 replies can reach LAN clients.
+# ULA_ROUTES="fde5:cd53:685e:78c::/64"
+ULA_ROUTES=

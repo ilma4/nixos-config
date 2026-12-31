@@ -1,3 +1,31 @@
 #!/bin/sh
-# Minimal OPKG startup: no third-party daemons are needed for NAT66.
-/opt/bin/sh /opt/etc/nat66.sh all
+pidfile=/var/run/ula-lan-fix.pid
+start_watcher() {
+    if [ -r "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+        return 0
+    fi
+    (
+        trap 'rm -f "$pidfile"; exit 0' TERM INT
+        while :; do
+            /opt/bin/sh /opt/etc/ula-lan-fix.sh
+            sleep 5
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    echo $! > "$pidfile"
+}
+stop_watcher() {
+    if [ -r "$pidfile" ]; then
+        kill "$(cat "$pidfile")" 2>/dev/null || true
+        rm -f "$pidfile"
+    fi
+}
+case "${1:-start}" in
+    stop)
+        stop_watcher
+        ;;
+    *)
+        /opt/bin/sh /opt/etc/ula-lan-fix.sh
+        start_watcher
+        /opt/bin/sh /opt/etc/nat66.sh all
+        ;;
+esac
