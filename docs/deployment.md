@@ -270,6 +270,8 @@ that already has different SSH options requires manual review. On Hetzner,
 service entries are written via SFTP instead of `install-ssh-key`, which
 would add an unrestricted RFC4716 copy. The NAS relay key can only run the
 append-only restic endpoint on the Storage Box.
+The [Home Assistant Keenetic adapter](../hosts/nas/docker-services/keenetic-adapter/README.md)
+key is restricted to the NAS LAN address and the read-only tracker queries.
 Each extra entry requires its own confirmation, with **No** as the default. Neither
 `--yes` nor a noninteractive run can approve removals. When both actions
 are selected, cleanup waits for successful deployment on that target.

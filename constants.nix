@@ -1,5 +1,24 @@
 let
   nasTailscaleHost = "nas.tail09544e.ts.net";
+  nasLanIp = "192.168.1.33";
+  keenetic = {
+    host = "192.168.1.1";
+    port = 2222;
+    user = "admin";
+    host-public-key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKAqkPTmmqOY1VsbmaM0cT0a+01sR+3UQpa/skoXXHdc";
+    home-assistant-public-key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBK8TpOQBwiVzm9Vg5onk805awGo5ndBagWH55jYthkC69eogZ/uBMmK26qROK+lv0AyFZPWNRwqBMv1dcb9uRwxvq+EooNloA4h35CnQ//QEbSgKekfHB7keW17hceU5TA== home-assistant-to-keenetic";
+    home-assistant-commands = [
+      "show version"
+      "show ip hotspot"
+      "show interface"
+      "show ip arp"
+      "show associations"
+      "show interface WifiMaster[01]/AccessPoint[0-9]"
+    ];
+  };
+  # Quote spaces, but leave the Wi-Fi interface pattern as a shell glob.
+  keeneticPatterns = builtins.concatStringsSep "|" (map (builtins.replaceStrings [" "] ["' '"]) keenetic.home-assistant-commands);
+  keeneticCommand = ''case "$SSH_ORIGINAL_COMMAND" in ${keeneticPatterns}) exec /bin/ndmc -c "$SSH_ORIGINAL_COMMAND";; *) exit 126;; esac'';
   hetznerResticRepo = "/home/restic";
   nasServerHetznerResticRepo = "/home/nas-server";
   nasToHetznerStoragePublicKey = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBBBk731wlmUCTiba/tsS6H4cKrxG9vLCEYEwvryUVjlB8nwdj6yM2Ts/AqFq4fReScxilXCxEucORhPF2XxjOxXN3Dp3B9Ox2ukNl7hR1dFgAAqmD8GRWSyO3oArKhvCXg== nas-to-hetzer-storage-backup";
@@ -9,6 +28,7 @@ let
   # msi-modern TPM2 P-384 GitHub authentication and signing key
   msiModernGithubP384Key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBKUmqLLrQQ0L5PLVXheC/1zX+1L9EwrJg0vp9Bt75QQCl1gctaQEt0GpmcqxrhxPE2PqUF7B8aB7YA5kx0RX+Mn/cHhTZ7CVw5qLpUUPaLKWTbfeze/7o8Ayz/ltyYogyQ== ilma4@msi-modern | GitHub SSH authentication and signing | TPM 2.0 ECDSA P-384";
 in {
+  inherit keenetic;
   # For new main and GitHub keys, include the machine, purpose, and where the
   # private key is stored in the SSH key comment (e.g. "msi-modern GitHub TPM2").
   # How to add a new key: docs/new-main-ssh-key.md
@@ -110,6 +130,9 @@ in {
   };
 
   # Install and preserve restricted authorized_keys entries on their designated target.
+  protected-ssh-keys.keenetic-keys = [
+    ''from="${nasLanIp}",restrict,command="${builtins.replaceStrings ["\""] ["\\\""] keeneticCommand}" ${keenetic.home-assistant-public-key}''
+  ];
   protected-ssh-keys.hetzner-keys =
     [
       ''restrict,command="rclone serve restic --stdio --append-only ${hetznerResticRepo}" ${nasToHetznerStoragePublicKey}''
@@ -133,7 +156,7 @@ in {
   };
 
   nas = {
-    lan-ip = "192.168.1.33";
+    lan-ip = nasLanIp;
     host-public-key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBL4B1QTJ2fuEMR0IEjrBnwnVfXYME0O7ldiyAz+XdFVgRl+Llg/X0skKND75ndDT76HSWD+AS6Lu1YQor0Nv3t9ohjwiFpw+w5gagwRIHw/KWYrQboVmcYExHVKp8NpH2g==";
     pihole = {
       lan-ip = "192.168.1.200";
