@@ -14,3 +14,5 @@ node_modules/
 # Legacy deployment logs
 /*-update.log
 mprocs.log
+
+.pi/notebook.json
