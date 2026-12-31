@@ -1664,7 +1664,7 @@
 
   # --- Nix generation freshness segment ---
   function prompt_nix_shell_stale() {
-    nix-shell-stale || return 0
+    (( _i4_shell_stale )) || return 0
     if (( $+functions[i4-latest-shell] )); then
       p10k segment -f 196 -i '⚠' -t 'old Nix generation: run i4-latest-shell'
     else

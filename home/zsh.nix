@@ -309,6 +309,8 @@ in {
             }
           ''}
 
+          ${builtins.readFile ./zsh-generation-refresh.zsh}
+
           # Pre-seed atuin's session id so Home Manager's later
           # `eval "$(atuin init zsh)"` skips its `export ATUIN_SESSION=$(atuin
           # uuid)` — that command substitution forks the ~16ms atuin binary on
