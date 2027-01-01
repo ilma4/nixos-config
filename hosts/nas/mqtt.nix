@@ -34,7 +34,7 @@
 
   services.openthread-border-router = {
     enable = true;
-    openFirewall = true;
+    openFirewall = false;
     backboneInterfaces = ["enp2s0"];
     # Container churn can push interface indices past the 16-bit MRT6_ADD_MIF
     # limit. Allocate a free low index for the Thread TUN interface instead.
@@ -68,7 +68,7 @@
     };
 
     rest = {
-      listenAddress = "::";
+      listenAddress = "127.0.0.1";
       listenPort = 8081;
     };
   };
