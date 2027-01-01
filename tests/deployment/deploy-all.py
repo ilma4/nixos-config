@@ -102,8 +102,8 @@ if cmd == "show":
              "values": {"nameservers": [] if os.getenv("NO_SPLIT_DNS") else ["192.168.1.200"]}}
         ]}}}))
     sys.exit(0)
-state = Path(backend.read_text())
-real_state = Path(os.environ["I4_TAILSCALE_STATE_FILE"])
+state = Path(backend.read_text()).resolve()
+real_state = Path(os.getenv("I4_TAILSCALE_STATE_FILE", "terraform.tfstate")).resolve()
 if cmd == "plan":
     if "-target=data.tailscale_device.nas" in args:
         assert state != real_state
@@ -153,6 +153,15 @@ else:
         self.assertFalse(any(cmd[0] == "apply" for cmd in commands))
         self.assertEqual(self.run_wrapper("status").returncode, 2)
         self.assertEqual([cmd[0] for cmd in self.calls()[len(commands):]], ["init", "plan"])
+
+    def test_local_backend_keeps_default_path_spelling(self):
+        state = self.wrapper.parent / "terraform.tfstate"
+        state.write_text("existing state")
+        del self.env["I4_TAILSCALE_STATE_FILE"]
+        for overrides in ({}, {"I4_TAILSCALE_STATE_FILE": str(state)}):
+            result = self.run_wrapper("status", **overrides)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("-backend-config=path=terraform.tfstate", self.calls()[-2])
 
     def test_missing_split_dns_does_not_leave_placeholder_in_saved_state(self):
         plan = str(self.state.with_suffix(".plan"))

@@ -1,7 +1,7 @@
 terraform {
   required_version = ">= 1.5.0, < 2.0.0"
 
-  # terraform.sh supplies the absolute state path, including in revision checkouts.
+  # terraform.sh points revision checkouts at the original checkout's state.
   backend "local" {}
 
   required_providers {

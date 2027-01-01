@@ -130,6 +130,11 @@ export TAILSCALE_OAUTH_CLIENT_ID="$client_id" TAILSCALE_OAUTH_CLIENT_SECRET="$cl
 if [[ "$action" != apply-plan && ! -e "$state_file" ]]; then
     bootstrap_state
 fi
+# Terraform compares backend paths as strings. Migrating from the default
+# to its absolute spelling clears the same file after copying it.
+if [[ "$state_file" -ef terraform.tfstate ]]; then
+    state_file=terraform.tfstate
+fi
 "${init[@]}" -reconfigure -backend-config="path=$state_file"
 case "$action" in
     plan) exec terraform plan -input=false ;;
