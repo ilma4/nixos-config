@@ -6,6 +6,21 @@
 }: let
   cfg = config.i4.coding-agents;
   npmPrefix = "${config.home.homeDirectory}/.local";
+  # Both the managed shim and version launcher use /bin/bash. The bundled
+  # Linux executable also needs the standard glibc loader.
+  junieBash =
+    if pkgs.stdenv.hostPlatform.isLinux
+    then
+      pkgs.buildFHSEnv {
+        name = "junie-bash";
+        runScript = lib.getExe pkgs.bash;
+        targetPkgs = p: [p.curl p.unzip p.zlib];
+      }
+    else pkgs.bash;
+  junie = pkgs.writeShellScriptBin "junie" ''
+    set -euo pipefail
+    exec ${lib.getExe junieBash} "$HOME/.local/bin/junie" "$@"
+  '';
 
   updateScript = pkgs.writeShellScriptBin "i4-update-coding-agents" ''
     set -euo pipefail
@@ -14,13 +29,13 @@
     export PATH="${npmPrefix}/bin:${config.home.profileDirectory}/bin:''${PATH:-}:/usr/bin:/bin"
 
     if [[ ! -e "$HOME/.local/share/junie/current" || ! -x ${npmPrefix}/bin/junie ]]; then
-      curl -fsSL https://junie.jetbrains.com/install.sh | ${lib.getExe pkgs.bash}
+      curl -fsSL https://junie.jetbrains.com/install.sh | ${lib.getExe junieBash}
     else
-      junie update
+      ${lib.getExe junie} update
     fi
 
     # The managed launcher applies an update on its next invocation.
-    junie --version --skip-update-check
+    ${lib.getExe junie} --version --skip-update-check
     if [[ -f "$HOME/.local/share/junie/updates/pending-update.json" ]]; then
       echo "Junie update is still pending; keeping installed versions" >&2
       exit 1
@@ -65,6 +80,9 @@ in {
   options.i4.coding-agents.enable = lib.mkEnableOption "coding agents";
 
   config = lib.mkIf cfg.enable {
+    # Put the wrapper ahead of the upstream launcher in ~/.local/bin.
+    home.sessionPath = lib.mkBefore ["${junie}/bin"];
+
     home.packages = [
       updateScript
     ];
