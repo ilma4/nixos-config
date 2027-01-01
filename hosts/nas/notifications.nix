@@ -12,5 +12,5 @@
       upstream-base-url = "https://ntfy.sh";
     };
   };
-  networking.firewall.allowedTCPPorts = [constants.ntfy.port];
+  i4.nasFirewall.proxyTCP = [constants.ntfy.port];
 }

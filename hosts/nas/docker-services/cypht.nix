@@ -96,16 +96,5 @@ in {
     after = ["dovecot.service" "systemd-tmpfiles-setup.service"];
     requires = ["dovecot.service"];
   };
-  networking.firewall.allowedTCPPorts = [cypht.port];
-  networking.nftables.tables.mail-archive-proxy-only = {
-    family = "inet";
-    content = ''
-      chain input {
-        type filter hook input priority -10; policy accept;
-        iifname "lo" tcp dport ${port} accept
-        ip saddr ${constants.nas.traefik-ip} tcp dport ${port} accept
-        tcp dport ${port} drop
-      }
-    '';
-  };
+  i4.nasFirewall.proxyTCP = [cypht.port];
 }

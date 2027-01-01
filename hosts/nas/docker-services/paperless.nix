@@ -188,7 +188,7 @@ in {
   };
 
   networking.firewall.extraInputRules = ''
-    ip saddr 10.20.0.0/24 ip daddr 10.20.0.1 tcp dport ${toString llamaProxyPort} accept
+    iifname "podman*" ip saddr 10.20.0.0/24 ip daddr 10.20.0.1 tcp dport ${toString llamaProxyPort} accept
   '';
 
   systemd.tmpfiles.rules = [

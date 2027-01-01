@@ -10,8 +10,8 @@ in {
     gid = config.users.users.grafana.uid;
   };
 
+  i4.nasFirewall.proxyTCP = [port];
   dockerCompose.grafana = {
-    openTCPPorts = [port];
     composeText = ''
       services:
         grafana:

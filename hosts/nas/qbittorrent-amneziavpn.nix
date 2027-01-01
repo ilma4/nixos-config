@@ -22,24 +22,9 @@
     enable = true;
     internalInterfaces = ["qbt-tap"];
   };
-  networking.firewall.allowedTCPPorts = [8080];
-  # The TCP relay hides the original peer. Restrict access to loopback, Traefik,
-  # and trusted Tailscale peers, which may supply forwarded client addresses.
-  networking.nftables = {
-    enable = true;
-    tables.qbt-webui-proxy-only = {
-      family = "inet";
-      content = ''
-        chain input {
-          type filter hook input priority -10; policy accept;
-          iifname "lo" tcp dport 8080 accept
-          iifname "tailscale0" tcp dport 8080 accept
-          ip saddr ${constants.nas.traefik-ip} tcp dport 8080 accept
-          tcp dport 8080 drop
-        }
-      '';
-    };
-  };
+  networking.nftables.enable = true;
+  # Direct access is restricted separately to tailscale0, never the LAN.
+  i4.nasFirewall.proxyTCP = [8080];
   systemd.sockets.qbt-webui = {
     wantedBy = ["sockets.target"];
     listenStreams = ["8080"];

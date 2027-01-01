@@ -213,7 +213,7 @@ in {
       };
 
       dockerCompose."reverse_proxy" = {
-        openTCPPorts = [80 443 8080];
+        openTCPPorts = [80 443];
         composeText = composeYaml;
       };
 

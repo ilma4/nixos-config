@@ -148,7 +148,7 @@ in {
     };
   };
 
-  networking.firewall.allowedTCPPorts = [
+  i4.nasFirewall.proxyTCP = [
     (lib.toIntBase10 port)
   ];
 }
