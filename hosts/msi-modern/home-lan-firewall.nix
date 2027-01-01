@@ -1,11 +1,13 @@
 {
   config,
   constants,
+  lib,
   pkgs,
   ...
 }: let
   inherit (constants) keenetic;
   subnet = constants.nas.lan-subnet;
+  sshPorts = config.services.openssh.ports;
   llamaPort = toString config.services.llama-cpp.settings.port;
 
   # A generic wired profile can connect anywhere. Probe each link separately:
@@ -27,9 +29,18 @@
     done < <(${pkgs.iproute2}/bin/ip -4 route show default via ${keenetic.host})
   '';
 in {
+  services.openssh.openFirewall = false;
+  networking.firewall.interfaces.${config.services.tailscale.interfaceName}.allowedTCPPorts = sshPorts;
+
   # Rebuild on firewall reload as well as when NetworkManager changes links.
   networking.firewall.extraCommands = ''
     ${refresh}
+    ${lib.concatMapStringsSep "\n" (port: ''
+        # Waydroid is trusted before the normal port rules, so exclude SSH first.
+        ip46tables -w -I nixos-fw -i waydroid0 -p tcp --dport ${toString port} -j DROP
+        iptables -w -A nixos-fw -s ${subnet} -p tcp --dport ${toString port} -j i4-home-lan
+      '')
+      sshPorts}
     iptables -w -A nixos-fw -s ${subnet} -p tcp --dport ${llamaPort} -j i4-home-lan
     # AusweisApp smartphone card reader discovery.
     iptables -w -A nixos-fw -s ${subnet} -p udp --dport 24727 -j i4-home-lan
