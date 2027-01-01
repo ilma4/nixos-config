@@ -1,4 +1,4 @@
-{lib, ...}: {
+{constants, lib, ...}: {
   networking.hostName = "nas";
 
   # Do not let dhcpcd manage virtual interfaces.
@@ -6,8 +6,14 @@
 
   networking.nameservers = ["192.168.1.200" "1.1.1.1" "8.8.8.8"];
 
-  # accept all incoming connections from tailscale
-  networking.firewall.trustedInterfaces = ["tailscale0"];
+  # Do not trust the whole interface. Podman forwards HTTP(S) separately.
+  networking.firewall.interfaces.tailscale0.allowedTCPPorts = [
+    22 # SSH, including backups and deployments
+    8080 # qBittorrent relay
+    8123 # Home Assistant mobile clients
+    constants.nas.matrix-tailscale-port
+    constants.nas.immich-tailscale-port
+  ];
 
   i4.avahi.enable = true;
   # Advertise the NAS on its LAN, without reflecting mDNS through VM and
