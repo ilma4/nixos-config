@@ -132,7 +132,6 @@
         container_name: traefik
         restart: always
         command:
-          - "--api.insecure=true"
           - "--providers.docker=true"
           - "--providers.docker.exposedbydefault=false"
           - "--providers.file.filename=/etc/traefik/dynamic.yaml"
@@ -153,7 +152,6 @@
         ports:
           - "80:80"
           - "443:443"
-          # - "8080:8080"
 
     networks:
       reverse_proxy:
@@ -213,7 +211,6 @@ in {
       };
 
       dockerCompose."reverse_proxy" = {
-        openTCPPorts = [80 443];
         composeText = composeYaml;
       };
 
