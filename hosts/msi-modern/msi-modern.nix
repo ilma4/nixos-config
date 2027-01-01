@@ -130,6 +130,8 @@
   boot.zswap.maxPoolPercent = 50;
 
   i4.avahi.enable = true;
+  # Advertise msi-modern.local without relaying mDNS between Wi-Fi and Ethernet.
+  services.avahi.settings.reflector.enable-reflector = lib.mkForce false;
   i4.initrd-ssh.enable = true;
   i4.deploy.enable = true;
 
