@@ -1,6 +1,9 @@
 terraform {
   required_version = ">= 1.5.0, < 2.0.0"
 
+  # terraform.sh supplies the absolute state path, including in revision checkouts.
+  backend "local" {}
+
   required_providers {
     tailscale = {
       source  = "tailscale/tailscale"

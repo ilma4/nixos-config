@@ -56,10 +56,13 @@ bootstrap_state() (
     tmp="$(mktemp -d "${state_file}.bootstrap.XXXXXXXX")"
     trap 'rm -rf -- "$tmp"' EXIT
     staged="$tmp/terraform.tfstate"
+    # Keep the temporary backend configuration out of the checkout's .terraform.
+    export TF_DATA_DIR="$tmp/.terraform"
+    "${init[@]}" -backend-config="path=$staged"
 
     # Resolve the same stable node ID the route resource uses in normal plans.
     # Terraform records data read during planning under prior_state.
-    terraform plan -input=false -no-color -state="$staged" \
+    terraform plan -input=false -no-color \
         -target=data.tailscale_device.nas -out="$tmp/nas.plan" >/dev/null
     nas_id="$(terraform show -json "$tmp/nas.plan" | python3 -c '
 import json, sys
@@ -71,7 +74,7 @@ if not isinstance(node_id, str) or not node_id.strip():
 print(node_id)
 ')"
 
-    adopt=(terraform import -input=false -no-color -state="$staged")
+    adopt=(terraform import -input=false -no-color)
     "${adopt[@]}" tailscale_acl.policy acl
     "${adopt[@]}" tailscale_tailnet_settings.settings tailnet_settings
     "${adopt[@]}" tailscale_dns_preferences.dns dns_preferences
@@ -89,7 +92,7 @@ resources = json.load(sys.stdin)["values"]["root_module"]["resources"]
 print(len(next(r["values"]["nameservers"] for r in resources if r["address"] == sys.argv[1])))
 ' "$split")"
     if [[ "$nameserver_count" == 0 ]]; then
-        terraform state rm -state="$staged" "$split"
+        terraform state rm "$split"
     fi
 
     python3 - "$staged" "$state_file" <<'PY'
@@ -124,14 +127,14 @@ fi
 unset TAILSCALE_API_KEY TAILSCALE_IDENTITY_TOKEN TAILSCALE_AUDIENCE
 export TAILSCALE_OAUTH_CLIENT_ID="$client_id" TAILSCALE_OAUTH_CLIENT_SECRET="$client_secret"
 
-"${init[@]}"
 if [[ "$action" != apply-plan && ! -e "$state_file" ]]; then
     bootstrap_state
 fi
+"${init[@]}" -reconfigure -backend-config="path=$state_file"
 case "$action" in
-    plan) exec terraform plan -input=false -state="$state_file" ;;
-    status) exec terraform plan -input=false -no-color -detailed-exitcode -state="$state_file" ;;
-    save-plan) exec terraform plan -input=false "${output_args[@]}" -state="$state_file" -out="$2" ;;
-    apply-plan) exec terraform apply -input=false "${output_args[@]}" -state="$state_file" "$2" ;;
-    deploy) exec terraform apply -input=true -auto-approve=false -state="$state_file" ;;
+    plan) exec terraform plan -input=false ;;
+    status) exec terraform plan -input=false -no-color -detailed-exitcode ;;
+    save-plan) exec terraform plan -input=false "${output_args[@]}" -out="$2" ;;
+    apply-plan) exec terraform apply -input=false "${output_args[@]}" "$2" ;;
+    deploy) exec terraform apply -input=true -auto-approve=false ;;
 esac

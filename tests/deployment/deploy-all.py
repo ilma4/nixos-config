@@ -84,7 +84,12 @@ from pathlib import Path
 cmd, *args = sys.argv[1:]
 with open(os.environ["CALLS"], "a") as log:
     print(json.dumps([cmd, *args]), file=log)
+assert not any(arg.startswith("-state=") for arg in args)
+backend = Path(os.getenv("TF_DATA_DIR", ".terraform")) / "backend"
 if cmd == "init":
+    backend.parent.mkdir(exist_ok=True)
+    backend.write_text(next(arg.removeprefix("-backend-config=path=") for arg in args
+                            if arg.startswith("-backend-config=path=")))
     sys.exit(0)
 if cmd == "show":
     if args[-1].endswith("nas.plan"):
@@ -97,7 +102,7 @@ if cmd == "show":
              "values": {"nameservers": [] if os.getenv("NO_SPLIT_DNS") else ["192.168.1.200"]}}
         ]}}}))
     sys.exit(0)
-state = Path(next(arg.split("=", 1)[1] for arg in args if arg.startswith("-state=")))
+state = Path(backend.read_text())
 real_state = Path(os.environ["I4_TAILSCALE_STATE_FILE"])
 if cmd == "plan":
     if "-target=data.tailscale_device.nas" in args:
@@ -105,6 +110,8 @@ if cmd == "plan":
     else:
         assert state == real_state and state.stat().st_size
         sys.exit(2 if "-detailed-exitcode" in args else 0)
+elif cmd == "apply":
+    assert state == real_state and state.stat().st_size
 elif cmd == "import":
     assert state != real_state
     if args[-2] == os.getenv("FAIL_IMPORT"):
@@ -153,6 +160,9 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("tailscale_dns_split_nameservers", self.state.read_text())
         self.assertIn(f"-out={plan}", self.calls()[-1])
+        result = self.run_wrapper("apply-plan", plan)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls()[-1], ["apply", "-input=false", plan])
 
     def test_failed_import_leaves_no_state_or_full_plan(self):
         result = self.run_wrapper("status", FAIL_IMPORT="tailscale_dns_search_paths.search")
