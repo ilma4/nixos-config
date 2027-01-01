@@ -5,6 +5,7 @@
   ...
 }: let
   cfg = config.i4.nasFirewall;
+  fw = config.networking.firewall;
   portList = description:
     lib.mkOption {
       type = lib.types.listOf lib.types.port;
@@ -23,6 +24,23 @@ in {
     lanUDP = portList "Host UDP ports for clients on the physical home LAN.";
     proxyTCP = portList "Host backends reached by Traefik on the reverse proxy gateway.";
   };
+
+  config.assertions = [
+    {
+      assertion = fw.enable && fw.backend == "nftables" && fw.trustedInterfaces == ["lo"];
+      message = "NAS ingress requires nftables and only loopback may bypass host filtering.";
+    }
+    {
+      assertion =
+        fw.allowedTCPPorts
+        == []
+        && fw.allowedTCPPortRanges == []
+        && fw.allowedUDPPortRanges == []
+        && lib.all (port: port == config.services.tailscale.port) fw.allowedUDPPorts;
+      message = "Use i4.nasFirewall or interface rules, not global NAS ports (except Tailscale transport).";
+    }
+  ];
+
   # Rootful Podman DNAT runs before INPUT. Guard the translated endpoint in
   # FORWARD without changing outbound NAT for containers or the torrent VM.
   config.networking.nftables.tables.nas-ingress = {
