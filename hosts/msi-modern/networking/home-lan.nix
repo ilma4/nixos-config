@@ -1,14 +1,10 @@
 {
-  config,
   constants,
-  lib,
   pkgs,
   ...
 }: let
   inherit (constants) keenetic;
   subnet = constants.nas.lan-subnet;
-  sshPorts = config.services.openssh.ports;
-  llamaPort = toString config.services.llama-cpp.settings.port;
 
   # A generic wired profile can connect anywhere. Probe each link separately:
   # Wi-Fi and Ethernet may be on different LANs with the same gateway IP.
@@ -64,24 +60,9 @@
       ${pkgs.iptables}/bin/iptables-restore -w --noflush
   '';
 in {
-  services.openssh.openFirewall = false;
-  networking.firewall.interfaces.${config.services.tailscale.interfaceName}.allowedTCPPorts = let
-    inherit (config.services.prometheus.exporters) node smartctl;
-  in
-    sshPorts
-    ++ lib.optional node.enable node.port
-    ++ lib.optional smartctl.enable smartctl.port;
-
-  # Rebuild on firewall reload as well as when NetworkManager changes links.
+  # Populate i4-home-lan before firewall.nix adds rules that jump to it.
   networking.firewall.extraCommands = ''
     ${refresh}
-    ${lib.concatMapStringsSep "\n" (port: ''
-        iptables -w -A nixos-fw -s ${subnet} -p tcp --dport ${toString port} -j i4-home-lan
-      '')
-      sshPorts}
-    iptables -w -A nixos-fw -s ${subnet} -p tcp --dport ${llamaPort} -j i4-home-lan
-    # AusweisApp smartphone card reader discovery.
-    iptables -w -A nixos-fw -s ${subnet} -p udp --dport 24727 -j i4-home-lan
   '';
 
   # Detect silent gateway changes and retry failed probes without a link event.
