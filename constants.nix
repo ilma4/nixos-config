@@ -157,6 +157,10 @@ in {
 
   nas = {
     lan-ip = nasLanIp;
+    hdds = {
+      seagate = "/dev/disk/by-id/ata-ST4000DM004-2U9104_ZW62WG3D";
+      wd = "/dev/disk/by-id/ata-WDC_WD40EFPX-68C6CN0_WD-WX42D44C18S3";
+    };
     host-public-key = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBL4B1QTJ2fuEMR0IEjrBnwnVfXYME0O7ldiyAz+XdFVgRl+Llg/X0skKND75ndDT76HSWD+AS6Lu1YQor0Nv3t9ohjwiFpw+w5gagwRIHw/KWYrQboVmcYExHVKp8NpH2g==";
     pihole = {
       lan-ip = "192.168.1.200";

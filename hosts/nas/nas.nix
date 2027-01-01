@@ -9,8 +9,13 @@
   configureHddStandbyTimeout = ''
     set -euo pipefail
 
-    ${pkgs.hdparm}/bin/hdparm -S 12 /dev/sdb
-    ${pkgs.hdparm}/bin/hdparm -S 12 /dev/sda
+    for disk in ${lib.escapeShellArgs (builtins.attrValues constants.nas.hdds)}; do
+      if [[ -b "$disk" ]]; then
+        ${pkgs.hdparm}/bin/hdparm -S 12 "$disk"
+      else
+        echo "Skipping missing HDD: $disk" >&2
+      fi
+    done
   '';
 
   # NAS /srv backups run as root. The Hetzner remote is served by rclone over
