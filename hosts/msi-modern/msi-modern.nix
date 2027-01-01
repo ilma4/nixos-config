@@ -25,6 +25,7 @@
     ./backup.nix
     ./oo7.nix
     ./llama.nix
+    ./home-lan-firewall.nix
     ./adb.nix
     ./remote-builder.nix
     ./headphone-eq.nix
@@ -245,10 +246,6 @@
   services.udisks2.enable = true;
   services.gvfs.enable = true;
   programs.ausweisapp.enable = true;
-  # Allow smartphone card reader discovery from the LAN only.
-  networking.firewall.extraCommands = ''
-    iptables -A nixos-fw -p udp -s 192.168.1.0/24 --dport 24727 -j nixos-fw-accept
-  '';
   programs.steam.enable = true;
   hardware.graphics.extraPackages = with pkgs; [
     intel-media-driver

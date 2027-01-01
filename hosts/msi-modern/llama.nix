@@ -55,8 +55,4 @@ in {
     };
     openFirewall = false;
   };
-
-  networking.firewall.extraCommands = ''
-    iptables -A nixos-fw -p tcp -s 192.168.1.0/24 --dport ${toString port} -j nixos-fw-accept
-  '';
 }
