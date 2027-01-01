@@ -2,10 +2,14 @@
 
 Terraform manages the complete policy in `policy.hujson`, the provider-supported
 settings in `settings.tf`, MagicDNS, search domains, and the NAS's approved
-`192.168.0.0/23` route. The policy preserves `tag:hoopsnake` ownership and
-connectivity between Tailscale devices over IPv4 and IPv6. Subnet access is
-limited to the NAS (`192.168.1.33`) and Pi-hole (`192.168.1.200`), keeping the
-broader route from exposing additional LAN hosts.
+`192.168.0.0/23` route. Grants allow home clients to use NAS web services,
+Home Assistant, Matrix, Immich and Pi-hole DNS. Only msi-modern and Quicksilver
+get direct NAS SSH and qBittorrent access. The other grants cover laptop SSH,
+Hoopsnake, monitoring and Splash. Unlisted connections are denied.
+
+The host aliases describe user-owned devices, not tags. Check both IP families
+with `tailscale status --json` before applying and whenever re-enrolling a device.
+Remove stale aliases promptly: an IP grant follows the address, not the user.
 
 Initial adoption imported all five existing resources before applying. The only
 live changes were approving `192.168.1.33/32` and `192.168.1.200/32` on the NAS,

@@ -1,28 +1,38 @@
-// Preserve device connectivity while limiting access through the NAS subnet route.
 {
-	// Declare static groups of users. Use autogroups for all users or users with a specific role.
-	// "groups": {
-	//  	"group:example": ["alice@example.com", "bob@example.com"],
-	// },
-
-	// Define the tags which can be applied to devices and by which users.
+	"groups": {
+		"group:home": ["ilya.malakhov4@gmail.com"],
+	},
 	"tagOwners": {
 		"tag:hoopsnake": ["autogroup:admin"],
 	},
+	// Keep user-owned nodes untagged. Update both addresses on re-enrollment.
+	"hosts": {
+		"nas4": "100.83.71.113",
+		"nas6": "fd7a:115c:a1e0::4d01:4771",
+		"nas-lan": "192.168.1.33",
+		"pihole": "192.168.1.200",
+		"phone": "100.98.192.58",
+		"msi4": "100.122.29.13",
+		"msi6": "fd7a:115c:a1e0::8c35:1d0e",
+		"quicksilver4": "100.77.1.52",
+		"quicksilver6": "fd7a:115c:a1e0::f35:135",
+	},
+	"grants": [
+		// Split DNS and HTTPS work over the subnet route, too.
+		{"src": ["group:home"], "dst": ["pihole"], "ip": ["tcp:53", "udp:53"]},
+		{"src": ["group:home"], "dst": ["nas4", "nas6", "nas-lan"], "ip": ["tcp:80", "tcp:443", "tcp:8123"]},
+		{"src": ["group:home"], "dst": ["nas4", "nas6"], "ip": ["tcp:8443", "tcp:9443"]},
 
-	// Define access control lists for users, groups, autogroups, tags,
-	// Tailscale IP addresses, and subnet ranges.
-	"acls": [
-		// All Tailscale devices, including tagged devices, remain reachable.
-		{"action": "accept", "src": ["*"], "dst": ["100.64.0.0/10:*", "fd7a:115c:a1e0::/48:*"]},
-		// The /23 is only a routing fallback; expose the same two LAN hosts.
-		{"action": "accept", "src": ["*"], "dst": ["192.168.1.33:*", "192.168.1.200:*"]},
-		{"action": "accept", "src": ["*"], "dst": ["tag:hoopsnake:22"]},
-		// {"action": "reject", "src": ["*"], "dst": ["tag:hoopsnake:*"]},
-
-		// Allow users in "group:example" to access "tag:example", but only from
-		// devices that are running macOS and have enabled Tailscale client auto-updating.
-		// {"action": "accept", "src": ["group:example"], "dst": ["tag:example:*"], "srcPosture":["posture:autoUpdateMac"]},
+		// Only the two laptops need SSH (including backup) and direct qBittorrent.
+		{
+			"src": ["msi4", "msi6", "quicksilver4", "quicksilver6"],
+			"dst": ["nas4", "nas6", "nas-lan"],
+			"ip": ["tcp:22", "tcp:8080"],
+		},
+		{"src": ["group:home"], "dst": ["tag:hoopsnake", "msi4", "msi6", "quicksilver4", "quicksilver6"], "ip": ["tcp:22"]},
+		// Prometheus scrapes and the Quicksilver Splash proxy.
+		{"src": ["nas4", "nas6"], "dst": ["msi4", "msi6"], "ip": ["tcp:9100", "tcp:9633"]},
+		{"src": ["msi4", "msi6"], "dst": ["quicksilver4", "quicksilver6"], "ip": ["tcp:8080"]},
 	],
 
 	// Only the owner can use Tailscale SSH as malakhov on their own opted-in devices.
@@ -34,37 +44,17 @@
 			"users": ["malakhov"],
 		},
 	],
-
-	// Define postures that will be applied to all rules without any specific
-	// srcPosture definition.
-	// "defaultSrcPosture": [
-	//      "posture:anyMac",
-	// ],
-
-	// Define device posture rules requiring devices to meet
-	// certain criteria to access parts of your system.
-	// "postures": {
-	//      // Require devices running macOS, a stable Tailscale
-	//      // version and auto update enabled for Tailscale.
-	// 	"posture:autoUpdateMac": [
-	// 	    "node:os == 'macos'",
-	// 	    "node:tsReleaseTrack == 'stable'",
-	// 	    "node:tsAutoUpdate",
-	// 	],
-	//      // Require devices running macOS and a stable
-	//      // Tailscale version.
-	// 	"posture:anyMac": [
-	// 	    "node:os == 'macos'",
-	// 	    "node:tsReleaseTrack == 'stable'",
-	// 	],
-	// },
-
-	// Tailscale checks these assertions when planning/applying policy changes.
 	"tests": [
 		{
 			"src": "ilya.malakhov4@gmail.com",
-			"accept": ["192.168.1.33:443", "192.168.1.33:8080", "192.168.1.200:53", "100.83.71.113:22", "tag:hoopsnake:22"],
-			"deny": ["192.168.0.1:443", "192.168.1.1:80", "192.168.1.105:443"],
+			"accept": ["nas-lan:443", "nas-lan:8123", "nas4:9443", "nas6:8443", "pihole:53", "tag:hoopsnake:22"],
+			"deny": ["nas-lan:445", "nas-lan:9090", "nas4:9100", "nas6:3000", "pihole:80", "pihole:443", "192.168.0.1:443", "192.168.1.1:80", "192.168.1.105:443"],
 		},
+		{"src": "ilya.malakhov4@gmail.com", "proto": "udp", "accept": ["pihole:53"]},
+		{"src": "msi4", "accept": ["nas4:22", "nas-lan:8080", "quicksilver4:8080"]},
+		{"src": "quicksilver4", "accept": ["nas-lan:22", "nas4:22"]},
+		{"src": "nas4", "accept": ["msi4:9100", "msi4:9633"]},
+		{"src": "phone", "deny": ["nas4:22", "nas-lan:22", "nas-lan:8080"]},
+		{"src": "tag:hoopsnake", "deny": ["nas4:22", "nas-lan:443", "pihole:53"]},
 	],
 }

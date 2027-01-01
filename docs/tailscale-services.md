@@ -22,8 +22,13 @@ The NAS advertises `192.168.0.0/23`. This is less specific than the home LAN's
 `192.168.1.0/24`, so macOS and Windows clients at home prefer their LAN connection even
 with Tailscale enabled. Away from home, Tailscale provides the fallback route.
 The tailnet policy permits only `192.168.1.33` (NAS) and `192.168.1.200`
-(Pi-hole) through this range; other destinations are denied. Direct connectivity
-between Tailscale devices remains allowed over IPv4 and IPv6.
+(Pi-hole) through this range. The NAS forwards only published Traefik
+HTTP(S) and Pi-hole DNS from the tailnet. Host input is filtered separately:
+home clients can reach Home Assistant on 8123, and the two laptops also have
+SSH and direct qBittorrent access. Matrix (8443) and Immich (9443) use the
+NAS tailnet addresses, not its LAN address. See `infra/tailscale/policy.hujson`.
+The physical LAN rules match both `enp2s0` and the prefixes in `constants.nix`;
+check `ip -brief addr show enp2s0` if the router changes its IPv6 ULA prefix.
 Tailscale subnet-route source NAT remains enabled.
 
 Linux uses Tailscale policy routing, so prefix length alone does not establish
