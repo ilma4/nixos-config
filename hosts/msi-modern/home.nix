@@ -7,7 +7,14 @@
   imports = [
     ../../home/base.nix
 
-    ./sway.nix
+    ./sway/session.nix
+    ./sway/desktop.nix
+    ./sway/idle.nix
+    ./sway/input.nix
+    ./sway/outputs.nix
+    ./sway/waybar.nix
+    ./sway/captive-portal.nix
+
     ./waydroid.nix
     ./theme.nix
     ./ssh-tpm.nix
