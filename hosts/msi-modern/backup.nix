@@ -93,7 +93,6 @@ in {
     };
   };
 
-  systemd.timers.i4-backup.timerConfig.WakeSystem = true;
   systemd.tmpfiles.rules = [
     "d ${statusDirectory} 0755 ${user} ${group} -"
   ];
