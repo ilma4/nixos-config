@@ -1,4 +1,5 @@
 {
+  config,
   constants,
   lib,
   ...
@@ -18,10 +19,31 @@
   # Do not let dhcpcd manage virtual interfaces.
   networking.dhcpcd.allowInterfaces = ["enp2s0"];
 
-  networking.nameservers = ["192.168.1.200" "1.1.1.1" "8.8.8.8"];
+  networking.nameservers = [constants.nas.pihole.host-ip "1.1.1.1" "8.8.8.8"];
+
+  # Explicitly clear any routes persisted by tailscaled before the migration.
+  services.tailscale.extraSetFlags = ["--advertise-routes="];
+
+  # Tailnet split DNS answers locally, even if Pi-hole is offline. Keep the
+  # zone local for AAAA and other non-A questions too; never forward them.
+  services.dnsmasq = {
+    enable = true;
+    resolveLocalQueries = false;
+    settings = {
+      interface = config.services.tailscale.interfaceName;
+      except-interface = "lo";
+      bind-dynamic = true;
+      no-hosts = true;
+      no-resolv = true;
+      local = "/ilma4.home.arpa/";
+      address = "/ilma4.home.arpa/${constants.nas.tailscale-ip}";
+    };
+  };
 
   # Do not trust the whole interface. Podman forwards HTTP(S) separately.
+  networking.firewall.interfaces.tailscale0.allowedUDPPorts = [53];
   networking.firewall.interfaces.tailscale0.allowedTCPPorts = [
+    53 # Split DNS
     22 # SSH, including backups and deployments
     8080 # qBittorrent relay
     8123 # Home Assistant mobile clients

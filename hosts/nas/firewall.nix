@@ -50,7 +50,6 @@ in {
         type filter hook forward priority -10; policy accept;
         ct direction reply return
         ip daddr ${constants.nas.traefik-ip} tcp dport { 80, 443 } jump web
-        iifname "tailscale0" ip daddr ${constants.nas.pihole.lan-ip} meta l4proto { tcp, udp } th dport 53 accept
         iifname "tailscale0" drop
       }
       chain web {

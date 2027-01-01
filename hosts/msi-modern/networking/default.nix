@@ -11,11 +11,8 @@
   # Advertise msi-modern.local without relaying mDNS between Wi-Fi and Ethernet.
   services.avahi.settings.reflector.enable-reflector = lib.mkForce false;
 
-  # Reach the NAS HTTPS proxy and Pi-hole via the NAS's advertised /23 when away.
-  services.tailscale = {
-    useRoutingFeatures = "client";
-    extraSetFlags = ["--accept-routes=true"];
-  };
+  # Use tailnet addresses for homelab services, even on overlapping LANs.
+  services.tailscale.extraSetFlags = ["--accept-routes=false" "--accept-dns=true"];
 
   i4.initrd-ssh.enable = true;
   # DHCP for ethernet to usb adapters

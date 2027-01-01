@@ -1,11 +1,6 @@
-{
-  constants,
-  pkgs,
-  ...
-}: let
+{constants, ...}: let
   dataDir = "/srv/pihole";
   cfg = constants.nas.pihole;
-  dnsRoute = "${cfg.lan-ip}/32 via ${cfg.host-ip}";
   lanIPv4Gateway = "192.168.1.1";
   # ULA prefix advertised by the LAN router.
   lanIPv6Prefix = "fde5:cd53:685e:78c::";
@@ -71,32 +66,6 @@ in {
               ip_range: "${lanIPv6Address}/128"
 
   '';
-
-  services.tailscale = {
-    useRoutingFeatures = "server";
-    extraSetFlags = [
-      # Less specific than the home LAN /24 so local clients use the LAN.
-      # The tailnet policy restricts this route to the NAS and Pi-hole.
-      "--advertise-routes=192.168.0.0/23"
-      "--snat-subnet-routes=true"
-    ];
-  };
-
-  systemd.services.pihole = {
-    # Pi-hole owns the destination address on its LAN interface, but the NAS
-    # reaches it via the bridge. Tailscale's SNAT supplies the return path.
-    postStart = ''
-      set -euo pipefail
-      ${pkgs.iproute2}/bin/ip route replace ${dnsRoute}
-    '';
-    postStop = ''
-      set -euo pipefail
-      # Network removal may already have removed the route.
-      if ${pkgs.iproute2}/bin/ip route show exact ${cfg.lan-ip}/32 | ${pkgs.gnugrep}/bin/grep -q 'via ${cfg.host-ip}'; then
-        ${pkgs.iproute2}/bin/ip route del ${dnsRoute}
-      fi
-    '';
-  };
 
   systemd.tmpfiles.rules = [
     "d ${dataDir} 0755 root root -"

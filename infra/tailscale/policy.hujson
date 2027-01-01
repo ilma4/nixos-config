@@ -18,15 +18,15 @@
 		"quicksilver6": "fd7a:115c:a1e0::f35:135",
 	},
 	"grants": [
-		// Split DNS and HTTPS work over the subnet route, too.
-		{"src": ["group:home"], "dst": ["pihole"], "ip": ["tcp:53", "udp:53"]},
-		{"src": ["group:home"], "dst": ["nas4", "nas6", "nas-lan"], "ip": ["tcp:80", "tcp:443", "tcp:8123"]},
+		// The NAS answers split DNS and serves HTTPS directly on the tailnet.
+		{"src": ["group:home"], "dst": ["nas4"], "ip": ["tcp:53", "udp:53"]},
+		{"src": ["group:home"], "dst": ["nas4", "nas6"], "ip": ["tcp:80", "tcp:443", "tcp:8123"]},
 		{"src": ["group:home"], "dst": ["nas4", "nas6"], "ip": ["tcp:8443", "tcp:9443"]},
 
 		// Only the two laptops need SSH (including backup) and direct qBittorrent.
 		{
 			"src": ["msi4", "msi6", "quicksilver4", "quicksilver6"],
-			"dst": ["nas4", "nas6", "nas-lan"],
+			"dst": ["nas4", "nas6"],
 			"ip": ["tcp:22", "tcp:8080"],
 		},
 		{"src": ["group:home"], "dst": ["tag:hoopsnake", "msi4", "msi6", "quicksilver4", "quicksilver6"], "ip": ["tcp:22"]},
@@ -47,14 +47,14 @@
 	"tests": [
 		{
 			"src": "ilya.malakhov4@gmail.com",
-			"accept": ["nas-lan:443", "nas-lan:8123", "nas4:9443", "nas6:8443", "pihole:53", "tag:hoopsnake:22"],
-			"deny": ["nas-lan:445", "nas-lan:9090", "nas4:9100", "nas6:3000", "pihole:80", "pihole:443", "192.168.0.1:443", "192.168.1.1:80", "192.168.1.105:443"],
+			"accept": ["nas4:443", "nas4:8123", "nas4:9443", "nas6:8443", "nas4:53", "tag:hoopsnake:22"],
+			"deny": ["nas-lan:443", "pihole:53", "nas4:445", "nas4:9090", "nas4:9100", "nas6:3000", "pihole:80", "pihole:443", "192.168.0.1:443", "192.168.1.1:80", "192.168.1.105:443"],
 		},
-		{"src": "ilya.malakhov4@gmail.com", "proto": "udp", "accept": ["pihole:53"]},
-		{"src": "msi4", "accept": ["nas4:22", "nas-lan:8080", "quicksilver4:8080"]},
-		{"src": "quicksilver4", "accept": ["nas-lan:22", "nas4:22"]},
+		{"src": "ilya.malakhov4@gmail.com", "proto": "udp", "accept": ["nas4:53"], "deny": ["pihole:53"]},
+		{"src": "msi4", "accept": ["nas4:22", "nas4:8080", "quicksilver4:8080"]},
+		{"src": "quicksilver4", "accept": ["nas4:22", "nas6:22"]},
 		{"src": "nas4", "accept": ["msi4:9100", "msi4:9633"]},
-		{"src": "phone", "deny": ["nas4:22", "nas-lan:22", "nas-lan:8080"]},
-		{"src": "tag:hoopsnake", "deny": ["nas4:22", "nas-lan:443", "pihole:53"]},
+		{"src": "phone", "deny": ["nas4:22", "nas6:22", "nas4:8080"]},
+		{"src": "tag:hoopsnake", "deny": ["nas4:22", "nas4:443", "nas4:53"]},
 	],
 }

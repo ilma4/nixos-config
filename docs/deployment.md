@@ -97,7 +97,7 @@ what was pushed. After this revision barrier, independent targets run in
 parallel. If both laptop and NAS are selected, the script probes the laptop's
 configured SSH Nix store **from the NAS**. When reachable, NAS waits for a
 successful laptop deployment; otherwise both can build at once. A selected
-Tailscale apply also precedes NAS route advertisement. Failed prerequisites
+Tailscale apply also precedes the NAS switch. Failed prerequisites
 block dependents, not unrelated jobs. Nix hosts retry failures and report their active revision via
 `i4-revision`, which is checked against the requested revision. The standalone
 `nix-rebuild` command still uses a temporary snapshot.

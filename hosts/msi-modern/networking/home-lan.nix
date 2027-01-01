@@ -1,10 +1,15 @@
 {
+  config,
   constants,
   pkgs,
   ...
 }: let
   inherit (constants) keenetic;
-  subnet = constants.nas.lan-subnet;
+  linkDNS = pkgs.writeShellApplication {
+    name = "link-dns";
+    runtimeInputs = [config.networking.networkmanager.package];
+    text = builtins.readFile ./link-dns.sh;
+  };
 
   # A generic wired profile can connect anywhere. Probe each link separately:
   # Wi-Fi and Ethernet may be on different LANs with the same gateway IP.
@@ -14,55 +19,40 @@
     exec 9>/run/i4-home-lan.lock
     ${pkgs.util-linux}/bin/flock 9
     fw() { ${pkgs.iptables}/bin/iptables -w "$@"; }
-    ip4() { ${pkgs.iproute2}/bin/ip -4 "$@"; }
-    # Look up only the verified link before Tailscale, never the main table:
-    # another link may have a lower metric and the same connected subnet.
-    rule=(priority 5000 to ${subnet})
-    revoke_route() {
-      ip4 rule del "''${rule[@]}" lookup 5000 2>/dev/null || true
-      ip4 route del ${subnet} table 5000 2>/dev/null || true
-    }
-    # Remove the old unconditional preference on live upgrades.
-    ip4 rule del "''${rule[@]}" lookup main suppress_prefixlength 0 2>/dev/null || true
     # Revoke immediately on link changes and firewall reloads. Routine checks
     # keep verified links usable until the replacement rules are ready.
     if [[ ''${1:-} != periodic ]]; then
-      revoke_route
       fw -F i4-home-lan 2>/dev/null || fw -N i4-home-lan
     fi
 
     rules=()
-    preferred=
-
+    verified=()
     while read -r _ _ iface _; do
       [[ $iface =~ ^[a-zA-Z0-9_.-]+$ ]] || continue
       # Use a fresh ARP response, not a cached neighbour from a previous LAN.
       if ${pkgs.iputils}/bin/arping -I "$iface" -f -w 2 ${keenetic.host} |
         ${pkgs.gnugrep}/bin/grep -Fi 'reply from ${keenetic.host} [${keenetic.lan-mac}]' >/dev/null; then
         rules+=("-A i4-home-lan -i $iface -j ACCEPT")
-        # Default routes are listed in metric order (Ethernet before Wi-Fi).
-        if [[ -z $preferred ]]; then preferred=$iface; fi
+        verified+=("$iface")
       fi
-    done < <(ip4 route show default via ${keenetic.host})
-
-    if [[ -z $preferred ]]; then
-      revoke_route
-    elif ip4 route replace ${subnet} dev "$preferred" scope link table 5000; then
-      if [[ -z $(ip4 rule show "''${rule[@]}" lookup 5000) ]]; then
-        ip4 rule add "''${rule[@]}" lookup 5000
-      fi
-    else
-      revoke_route
-    fi
+    done < <(${pkgs.iproute2}/bin/ip -4 route show default via ${keenetic.host})
 
     # Declaring the chain with --noflush replaces only its contents.
     printf '%s\n' '*filter' ':i4-home-lan - [0:0]' "''${rules[@]}" COMMIT |
       ${pkgs.iptables}/bin/iptables-restore -w --noflush
+
+    # NetworkManager may not be running yet during firewall startup.
+    if [[ ''${1:-} != firewall ]]; then
+      ${linkDNS}/bin/link-dns ${constants.nas.pihole.lan-ip} "''${verified[@]}"
+    fi
   '';
 in {
   # Populate i4-home-lan before firewall.nix adds rules that jump to it.
   networking.firewall.extraCommands = ''
-    ${refresh}
+    # Retire the previous generation's override on live switches, not just reboot.
+    ${pkgs.iproute2}/bin/ip -4 rule del priority 5000 to ${constants.nas.lan-subnet} lookup 5000 2>/dev/null || true
+    ${pkgs.iproute2}/bin/ip -4 route del ${constants.nas.lan-subnet} table 5000 2>/dev/null || true
+    ${refresh} firewall
   '';
 
   # Detect silent gateway changes and retry failed probes without a link event.
@@ -87,7 +77,7 @@ in {
       source = pkgs.writeShellScript "home-lan-dispatcher" ''
         set -euo pipefail
         case "$2" in
-          up|down|dhcp4-change|reapply|connectivity-change) exec ${refresh} ;;
+          up|down|dhcp4-change|dhcp6-change|reapply|connectivity-change) exec ${refresh} ;;
         esac
       '';
     }

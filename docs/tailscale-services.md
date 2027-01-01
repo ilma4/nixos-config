@@ -2,7 +2,7 @@
 
 LAN and Tailscale clients use the same `https://<service>.ilma4.home.arpa` URLs
 and the existing self-signed certificate. Each client must trust that certificate.
-Pi-hole continues returning `192.168.1.33` for this domain.
+The resolver selects the address; neither client needs a route to the other network.
 
 ## Immich on Android
 
@@ -16,71 +16,55 @@ After deploying the NAS, check `systemctl status immich-tailscale` and run
 `curl --fail https://nas.tail09544e.ts.net:9443/api/server/ping` from a tailnet
 client. It should return `{"res":"pong"}` without a TLS override.
 
-## Configuration
+## DNS and HTTPS paths
 
-The NAS advertises `192.168.0.0/23`. This is less specific than the home LAN's
-`192.168.1.0/24`, so macOS and Windows clients at home prefer their LAN connection even
-with Tailscale enabled. Away from home, Tailscale provides the fallback route.
-The tailnet policy permits only `192.168.1.33` (NAS) and `192.168.1.200`
-(Pi-hole) through this range. The NAS forwards only published Traefik
-HTTP(S) and Pi-hole DNS from the tailnet. Host input is filtered separately:
-home clients can reach Home Assistant on 8123, and the two laptops also have
-SSH and direct qBittorrent access. Matrix (8443) and Immich (9443) use the
-NAS tailnet addresses, not its LAN address. See `infra/tailscale/policy.hujson`.
-The physical LAN rules match both `enp2s0` and the prefixes in `constants.nix`;
-check `ip -brief addr show enp2s0` if the router changes its IPv6 ULA prefix.
-Tailscale subnet-route source NAT remains enabled.
+- LAN clients using Pi-hole directly (`192.168.1.200`) get `192.168.1.33`.
+- With Tailscale DNS enabled, even at home, only `ilma4.home.arpa` queries go
+  to `100.83.71.113` on TCP/UDP 53. The NAS's dnsmasq answers A queries for
+  the zone and its subdomains directly with `100.83.71.113`. It has no
+  upstream, does not depend on Pi-hole and refuses unrelated domains.
+- For ordinary DNS, msi-modern uses Pi-hole (`192.168.1.200`) on verified
+  home links and Cloudflare (`1.1.1.1`) elsewhere. NetworkManager applies
+  this per active Wi-Fi/Ethernet connection with an IPv4 gateway, without
+  editing saved profiles. Explicit DNS settings in a profile take precedence.
+  On captive portals that require a local DNS server, set it in the profile
+  and reconnect. IPv6-only links keep their network's DNS.
+- Podman publishes Traefik on ports 80/443 at both addresses. The NAS firewall
+  accepts those forwarded connections from the home LAN and Tailscale, not
+  arbitrary tailnet forwarding. No LAN subnet is advertised or approved.
+- qBittorrent's LAN authentication bypass applies to direct LAN requests only.
+  Expect a login over Tailscale even at home. Matrix (8443) and Immich (9443)
+  keep their separate Tailscale Serve endpoints.
 
-Linux uses Tailscale policy routing, so prefix length alone does not establish
-LAN priority there. Linux clients need a separate policy rule tied to their
-connected LAN route if local bypass is required; this change targets macOS.
+## Migration from the advertised /23
 
-qBittorrent keeps its LAN-only authentication bypass: direct LAN requests skip
-login, while requests arriving through Tailscale still require authentication.
+Use a direct LAN or MagicDNS SSH connection, not a homelab URL. Split DNS
+can be unavailable between the Terraform apply and the NAS switch.
 
-Pi-hole retains its macvlan LAN interface and default gateway. A secondary bridge
-(`10.78.0.0/30`, NAS `.1`, Pi-hole `.2`) allows the NAS to reach the container
-without macvlan host isolation. The Pi-hole Compose service installs a host route
-for `192.168.1.200/32` through `10.78.0.2` after startup and removes it on shutdown.
-
-## Enable after deployment
-
-1. Plan and apply the [Terraform changes](../infra/tailscale/README.md) when
-   deployment is requested. This restricts subnet access and replaces the two
-   old `/32` approvals with `192.168.0.0/23`. Remote access may be interrupted
-   until the NAS advertises the new route; perform this migration from the LAN.
-2. Deploy the NAS configuration to advertise the `/23`. Both old `/32` routes
-   must be withdrawn; retaining them would still override the local `/24`.
-3. Split DNS is enabled by default in Terraform: `192.168.1.200` is the nameserver
-   restricted to `ilma4.home.arpa`, leaving global DNS unchanged.
-4. Ensure the tailnet policy allows the intended clients TCP/UDP 53 to
-   `192.168.1.200` and TCP 443 to `192.168.1.33` (TCP 80 is optional for redirects).
-5. Enable Tailscale DNS on clients. Linux clients also need
-   `sudo tailscale set --accept-routes=true`.
-
-Route approval and access policy are separate requirements. The broader route
-does not grant access to the whole subnet; the policy limits allowed destinations.
+1. Check the NAS address with `tailscale ip -4` on the NAS. If it changed,
+   update `constants.nix`, `infra/tailscale/main.tf` and the policy aliases.
+2. Review the [Terraform plan](../infra/tailscale/README.md): expect no NAS
+   route approvals, a new split nameserver, and DNS grants to the NAS instead
+   of the LAN. Apply it, then switch the NAS to start dnsmasq and withdraw
+   the advertisement. The coordinated deploy runs Terraform before the NAS.
+3. Switch msi-modern to remove the table 5000 override and stop accepting
+   subnet routes. Other clients need Tailscale DNS, not subnet routing.
+   Reconnect clients or clear stale resolver caches if necessary.
 
 ## Verify after deployment
 
-- On the NAS, check `ip route get 192.168.1.200`: it must use `10.78.0.2`.
-- Query `dig @192.168.1.200 dashboard.ilma4.home.arpa A`, then repeat with
-  `+tcp`. Both must return `192.168.1.33`.
-- From an outside network with Tailscale enabled, repeat both DNS queries and
-  open `https://dashboard.ilma4.home.arpa` using the browser/OS resolver.
-  On macOS use `dscacheutil -q host -a name dashboard.ilma4.home.arpa`;
-  plain `dig` without an explicit server does not reliably test split DNS.
-- Confirm the existing certificate is presented and trusted, and other services
-  work using their existing URLs.
-- Restart `pihole.service` and repeat the route and DNS checks.
-- On the home LAN with Tailscale enabled, run `route -n get 192.168.1.33` and
-  `route -n get 192.168.1.200` on macOS: both must use the LAN interface rather
-  than a `utun` interface.
-- Request `https://qbittorrent.ilma4.home.arpa/api/v2/app/version` without
-  cookies: expect HTTP 200 on the LAN and HTTP 403 through Tailscale remotely.
-- From outside the LAN, verify other destinations in the `/23` remain blocked.
-- With Tailscale disabled on the LAN, verify DNS and HTTPS still work.
-
-Reference: https://tailscale.com/docs/features/subnet-routers
-
-LAN route priority: https://tailscale.com/docs/reference/troubleshooting/network-configuration/lan-traffic-overlapping-subnets
+- On the NAS check `systemctl is-active dnsmasq`. Separately, check LAN DNS
+  from a LAN client: `dig @192.168.1.200 dashboard.ilma4.home.arpa A` should
+  return `192.168.1.33`.
+- On msi-modern, check `nmcli -f GENERAL.DEVICE,IP4.DNS,IP6.DNS device show`
+  at home and away. Check `tailscale dns status` for the split domain and
+  absence of a tailnet-wide default resolver.
+- From a tailnet client run `dig @100.83.71.113 dashboard.ilma4.home.arpa A`
+  and repeat with `+tcp`. Expect `100.83.71.113`. Check the OS resolver too:
+  `getent ahostsv4 dashboard.ilma4.home.arpa` on Linux or
+  `dscacheutil -q host -a name dashboard.ilma4.home.arpa` on macOS.
+- Run `curl -fsS -o /dev/null https://dashboard.ilma4.home.arpa/` from outside
+  the LAN and at home. With Tailscale disabled at home, expect the same URL
+  to work via LAN DNS and `192.168.1.33`.
+- On msi-modern, `ip -4 rule` should have no priority 5000 override and
+  `ip -4 route show table 52` should not contain `192.168.0.0/23`.

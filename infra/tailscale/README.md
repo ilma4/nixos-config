@@ -1,20 +1,15 @@
 # Tailscale configuration
 
 Terraform manages the complete policy in `policy.hujson`, the provider-supported
-settings in `settings.tf`, MagicDNS, search domains, and the NAS's approved
-`192.168.0.0/23` route. Grants allow home clients to use NAS web services,
-Home Assistant, Matrix, Immich and Pi-hole DNS. Only msi-modern and Quicksilver
+settings in `settings.tf`, MagicDNS, search domains, split DNS and an empty
+set of NAS route approvals. Grants allow home clients to use NAS web services,
+Home Assistant, Matrix, Immich and homelab DNS. Only msi-modern and Quicksilver
 get direct NAS SSH and qBittorrent access. The other grants cover laptop SSH,
 Hoopsnake, monitoring and Splash. Unlisted connections are denied.
 
 The host aliases describe user-owned devices, not tags. Check both IP families
 with `tailscale status --json` before applying and whenever re-enrolling a device.
 Remove stale aliases promptly: an IP grant follows the address, not the user.
-
-Initial adoption imported all five existing resources before applying. The only
-live changes were approving `192.168.1.33/32` and `192.168.1.200/32` on the NAS,
-and marking the policy as externally managed with a link to this directory.
-NAS route advertisement is still managed by NixOS, not Terraform.
 
 The provider cannot represent an empty global nameserver list, so the existing
 empty list is intentionally unmanaged. Unexposed settings, such as route selection,
@@ -60,27 +55,13 @@ See the [scope reference](https://tailscale.com/docs/reference/trust-credentials
 
 ## Home split DNS
 
-`home_dns_enabled` defaults to true in the checked-in configuration. Queries for
-`ilma4.home.arpa` use Pi-hole at `192.168.1.200`; other DNS remains unchanged.
-No local variable file is needed to enable split DNS.
+`home_dns_enabled` defaults to true. Only `ilma4.home.arpa` queries go to
+the NAS's Tailscale IP (`100.83.71.113`). Its dnsmasq answers directly with
+that address, without Pi-hole. Global DNS stays client-managed. The NAS route resource
+stays managed with an empty set to revoke old approvals. The policy tests
+check that LAN destinations are denied and direct NAS DNS is allowed.
 
-The `/23` replaces the initially deployed two `/32` routes so the home LAN's
-more specific `/24` takes precedence locally. This migration requires both a
-Terraform apply and a NAS deployment; editing these files does not change live
-routing. Apply Terraform first to restrict access and replace the approvals,
-then deploy the NAS to advertise the new route. Use a direct LAN connection
-because remote DNS/HTTPS may be interrupted between these steps. Withdraw both
-old `/32` routes; leaving either advertised and approved defeats LAN priority.
-
-Verify DNS resolution using the client's OS resolver and HTTPS access from
-outside the LAN. See [the service verification steps](../../docs/tailscale-services.md).
-The NAS and its Pi-hole routing path must remain available for these queries.
-
-Terraform manages route approval and permits DNS/HTTPS to the two LAN hosts.
-Embedded policy tests check those allowances and deny access to other LAN hosts.
-Preserve the existing certificate trust on each client. Linux clients must accept
-subnet routes. A remote network also using `192.168.1.0/24` will prefer its own
-LAN too; overlapping networks require a separate addressing solution.
+For migration order and verification see [Tailscale services](../../docs/tailscale-services.md).
 
 ## State and recovery
 

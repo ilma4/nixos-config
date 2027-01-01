@@ -177,6 +177,7 @@ in {
     traefik-certs-dir = "/var/lib/nginx-reverse-proxy/certs";
     matrix-host = "matrix.ilma4.home.arpa";
     tailscale-host = nasTailscaleHost;
+    tailscale-ip = "100.83.71.113";
     matrix-tailscale-port = 8443;
     immich-tailscale-port = 9443;
     rsshub = {
