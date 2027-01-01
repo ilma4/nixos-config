@@ -35,6 +35,19 @@ in {
 
   wayland.windowManager.sway.enable = true;
 
+  systemd.user.services.sway-audio-idle-inhibit = {
+    Unit = {
+      Description = "Inhibit Sway idle actions during audio playback";
+      PartOf = ["sway-session.target"];
+    };
+    Service = {
+      ExecStart = sway-audio-idle-inhibit;
+      Restart = "on-failure";
+      RestartSec = 5;
+    };
+    Install.WantedBy = ["sway-session.target"];
+  };
+
   wayland.windowManager.sway.config = {
     modifier = "Mod4";
     focus.wrapping = "yes";
@@ -43,7 +56,6 @@ in {
     terminal = foot;
     startup = [
       {command = nm-applet;}
-      {command = sway-audio-idle-inhibit;}
     ];
 
     # TODO: get rid of `env` hack
