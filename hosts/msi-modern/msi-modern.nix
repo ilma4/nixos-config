@@ -115,6 +115,12 @@
     };
   };
 
+  # All three subvolumes share one Btrfs filesystem.
+  services.btrfs.autoScrub = {
+    enable = true;
+    fileSystems = ["/"];
+  };
+
   i4.swap = {
     zswapEnable = true;
     swapEnable = true;
