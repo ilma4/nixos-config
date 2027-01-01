@@ -15,7 +15,13 @@ from unittest.mock import patch
 BACKUP_DIR = Path(__file__).resolve().parents[2] / "modules" / "backup"
 sys.path.insert(0, str(BACKUP_DIR))
 
-from backup import record_backup_status
+from backup import (
+    init_staging,
+    list_snapshots,
+    must_run_restic,
+    record_backup_status,
+    run_backup,
+)
 from backup_common import run_command
 from monitor import (
     collect,
@@ -183,6 +189,64 @@ class BackupMonitoringTest(unittest.TestCase):
             self.assertEqual(
                 relay_state("relay.service"), {"running": 0, "started": 0, "success": 0}
             )
+
+    def test_independent_copies_and_verified_retention(self):
+        password = self.directory / "password"
+        password.write_text("test-only")
+        data = self.directory / "data"
+        data.write_text("test")
+        local, hdd, cloud = [
+            {
+                "location": str(self.directory / name),
+                "passwordFile": str(password),
+                "oldPasswordFile": None,
+                "extraArgs": [],
+            }
+            for name in ("local", "hdd", "cloud")
+        ]
+        config = {
+            "localRepo": local,
+            "remoteRepos": [hdd, cloud],
+            "independentCopies": True,
+            "keepWithin": "7d",
+            "paths": [str(data)],
+            "excludes": [],
+            "createSnapshots": True,
+        }
+        must_run_restic(local, "init")
+        must_run_restic(local, "backup", "--time", "2020-01-01 04:00:00", str(data))
+        hdd["requiredMount"] = str(self.directory)
+        init_staging([local, hdd, cloud])
+        with self.assertRaisesRegex(ValueError, "not mounted"):
+            run_backup(config)
+        self.assertFalse(Path(hdd["location"]).exists())
+        self.assertEqual(len(list_snapshots(cloud)), 2)
+        self.assertEqual(len(list_snapshots(local)), 2)
+
+        del hdd["requiredMount"]
+        with (
+            patch.dict(cloud, passwordFile=str(self.directory / "missing")),
+            self.assertRaisesRegex(ValueError, "Staging retained"),
+        ):
+            run_backup(config)
+        self.assertEqual(len(list_snapshots(hdd)), 3)
+        self.assertEqual(len(list_snapshots(local)), 3)
+
+        # A successful copy exit status alone is not sufficient.
+        config["createSnapshots"] = False
+        with (
+            patch(
+                "backup.list_snapshots",
+                side_effect=lambda r: [] if r is cloud else list_snapshots(r),
+            ),
+            self.assertRaisesRegex(ValueError, "missing after copy"),
+        ):
+            run_backup(config)
+        self.assertEqual(len(list_snapshots(local)), 3)
+        run_backup(config)
+        self.assertEqual(len(list_snapshots(local)), 2)
+        for remote in (hdd, cloud):
+            self.assertEqual(len(list_snapshots(remote)), 3)
 
     def test_collector_and_backup_with_real_repositories(self):
         password_file = self.directory / "password"

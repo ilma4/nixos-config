@@ -1,9 +1,7 @@
 import json
 import math
-import re
 import sys
 import time
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -14,6 +12,8 @@ from backup_common import (
     require,
     run_command,
     run_restic,
+    snapshot_key,
+    snapshot_milliseconds,
     write_atomic,
 )
 
@@ -27,48 +27,6 @@ def select_snapshots(snapshots, repo):
         if snapshot.get("hostname") == repo["hostname"]
         and sorted(snapshot.get("paths", [])) == paths
     ]
-
-
-def snapshot_milliseconds(snapshot):
-    timestamp = snapshot.get("time")
-    try:
-        date = datetime.fromisoformat(timestamp)
-        if len(timestamp) == 10:
-            date = date.replace(tzinfo=UTC)
-        date = date.astimezone(UTC)
-    except (TypeError, ValueError, OverflowError) as error:
-        raise ValueError("Invalid snapshot time") from error
-    # Restic includes sub-millisecond precision, but the collector uses milliseconds.
-    epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    return (date - epoch) // timedelta(milliseconds=1)
-
-
-def snapshot_key(snapshot):
-    snapshot_id = snapshot.get("id", "")
-    require(
-        isinstance(snapshot_id, str) and re.fullmatch(r"[a-f0-9]{64}", snapshot_id),
-        "Invalid snapshot ID",
-    )
-    snapshot_milliseconds(snapshot)
-    require(isinstance(snapshot.get("tree"), str), "Missing snapshot tree")
-    original = snapshot.get("original")
-    identity = original if original and original.strip("0") else snapshot_id
-    # Copying changes id/parent. Original identity plus content metadata detects
-    # missing historical snapshots and rewritten snapshots with the same original.
-    return json_text(
-        [
-            identity,
-            snapshot["time"],
-            snapshot["tree"],
-            snapshot.get("hostname"),
-            snapshot.get("username"),
-            snapshot.get("uid"),
-            snapshot.get("gid"),
-            sorted(snapshot.get("paths", [])),
-            sorted(snapshot.get("excludes", [])),
-            sorted(snapshot.get("tags", [])),
-        ]
-    )
 
 
 def compare_snapshots(left, right):

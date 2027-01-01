@@ -1,9 +1,19 @@
 import json
+import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
+from pathlib import Path
 
-from backup_common import json_text, read_json, require, run_restic, write_atomic
+from backup_common import (
+    json_text,
+    read_json,
+    require,
+    run_restic,
+    snapshot_key,
+    write_atomic,
+)
 
 
 def record_backup_status(metrics, exit_code):
@@ -57,6 +67,7 @@ def must_run_restic(repo, *args):
     require(
         result.returncode == 0, f"restic failed for {repo['location']}: {result.stderr}"
     )
+    return result.stdout
 
 
 def repo_exists(repo):
@@ -133,10 +144,99 @@ def unlock_stale_locks(repo):
         log_info(f"{repo['location']}: {result.stdout.strip()}")
 
 
+def check_mount(repo):
+    if mount := repo.get("requiredMount"):
+        # Trigger the automount, but never initialize a repo on the bare rootfs.
+        # stat(2) alone need not trigger an autofs mount.
+        with os.scandir(mount):
+            mounts = Path("/proc/self/mounts").read_text().splitlines()
+        require(
+            any(
+                line.split()[1] == mount and line.split()[2] != "autofs"
+                for line in mounts
+            ),
+            f"{mount} is not mounted",
+        )
+
+
+def init_staging(repos):
+    local, *destinations = repos
+    status = run_restic(local, "cat", "config").returncode
+    if status != 10:  # Existing repo: the local key rotation step checks access.
+        return
+    # Only bootstrap a missing staging repo from an accessible existing copy.
+    for repo in destinations:
+        try:
+            check_mount(repo)
+            if repo_exists(repo):
+                must_run_restic(
+                    local, "init", "--copy-chunker-params", *from_repo_args(repo)
+                )
+                return
+        except (OSError, ValueError) as error:
+            log_info(str(error))
+    raise ValueError("No accessible repository to initialize staging")
+
+
+def list_snapshots(repo):
+    snapshots = json.loads(must_run_restic(repo, "--no-lock", "snapshots", "--json"))
+    require(isinstance(snapshots, list), "Expected a snapshot list")
+    return snapshots
+
+
+def copy_verified(local, destinations, keep_within):
+    require(destinations, "Verified retention requires copy destinations")
+    chunker = read_chunker(local)
+    staged = {snapshot_key(s) for s in list_snapshots(local)}
+
+    def copy(repo):
+        check_mount(repo)
+        if run_restic(repo, "cat", "config").returncode == 10:
+            must_run_restic(
+                repo, "init", "--copy-chunker-params", *from_repo_args(local)
+            )
+        rotate_key(repo)
+        unlock_stale_locks(repo)
+        require(read_chunker(repo) == chunker, "Repository chunkers differ")
+        must_run_restic(repo, "copy", *from_repo_args(local))
+        missing = staged - {snapshot_key(s) for s in list_snapshots(repo)}
+        require(not missing, f"{len(missing)} staged snapshots missing after copy")
+        log_info(f"Verified backup copy to {repo['location']}")
+
+    failures = []
+    with ThreadPoolExecutor(max_workers=len(destinations)) as pool:
+        jobs = {pool.submit(copy, repo): repo for repo in destinations}
+        for job in as_completed(jobs):
+            if error := job.exception():
+                failures.append(f"{jobs[job]['location']}: {error}")
+                log_info(failures[-1])
+    require(not failures, "Staging retained: " + "; ".join(failures))
+    if keep_within is None:
+        return
+
+    # Never run a fresh policy deletion: a concurrent writer could have added
+    # snapshots outside our verified set. Forget only verified full IDs.
+    plan = json.loads(
+        must_run_restic(
+            local, "forget", "--dry-run", "--json", "--keep-within", keep_within
+        )
+    )
+    expired = [
+        s["id"]
+        for group in plan
+        for s in group.get("remove") or []
+        if snapshot_key(s) in staged
+    ]
+    if expired:
+        must_run_restic(local, "forget", "--prune", *expired)
+
+
 def run_backup(config):
     local_repo, remote_repos = config["localRepo"], config["remoteRepos"]
-    for repo in [local_repo, *remote_repos]:
-        unlock_stale_locks(repo)
+    unlock_stale_locks(local_repo)
+    if not config.get("independentCopies"):
+        for repo in remote_repos:
+            unlock_stale_locks(repo)
     if config["createSnapshots"]:
         excludes = [arg for path in config["excludes"] for arg in ("--exclude", path)]
         result = run_restic(local_repo, "backup", *excludes, *config["paths"])
@@ -152,6 +252,10 @@ def run_backup(config):
         else:
             require(status == 0, f"Backup failed: {result.stderr}")
             log_info("backup successfully made")
+
+    if config.get("independentCopies"):
+        copy_verified(local_repo, remote_repos, config["keepWithin"])
+        return
 
     local_chunker = read_chunker(local_repo)
     require(
@@ -176,7 +280,9 @@ def main(args):
     log_info(f"backup script started: {json_text(args)}")
     require(len(args) >= 2 and args[0] and args[1], "Expected command and config file")
     command, file = args[:2]
-    if command == "init-repos":
+    if command == "init-staging":
+        init_staging(read_json(file))
+    elif command == "init-repos":
         init_repos(read_json(file))
     elif command == "rotate-keys":
         for repo in read_json(file):

@@ -26,6 +26,11 @@
         type = types.singleLineStr;
         description = "Restic repository location.";
       };
+      requiredMount = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Linux mount to verify before initializing an independent copy destination.";
+      };
       passwordFile = mkOption {
         type = types.singleLineStr;
         description = "Path to the current repository password file.";
@@ -45,7 +50,7 @@
   };
 
   translateRepo = repo: {
-    inherit (repo) location passwordFile oldPasswordFile;
+    inherit (repo) location passwordFile oldPasswordFile requiredMount;
     extraArgs = repo.extraResticArgs;
   };
 
@@ -53,6 +58,7 @@
   allRepos = [cfg.localRepo] ++ remoteRepos;
 
   runBackupConfigFile = pkgs.writeText "i4-backup-run-backup.json" (builtins.toJSON {
+    inherit (cfg) independentCopies;
     localRepo = translateRepo cfg.localRepo;
     remoteRepos = map translateRepo remoteRepos;
     createSnapshots = cfg.createSnapshots;
@@ -63,7 +69,11 @@
   });
 
   rotateKeysConfigFile = pkgs.writeText "i4-backup-rotate-keys.json" (builtins.toJSON (
-    map translateRepo allRepos
+    map translateRepo (
+      if cfg.independentCopies
+      then [cfg.localRepo]
+      else allRepos
+    )
   ));
 
   initReposConfigFile = pkgs.writeText "i4-backup-init-repos.json" (builtins.toJSON (
@@ -84,7 +94,14 @@
       exec ${escapeShellArgs [(getExe backupScript) command configFile]}
     '';
 
-  initReposScript = mkBackupScript "i4-backup-init-repos" "init-repos" initReposConfigFile;
+  initReposScript =
+    mkBackupScript "i4-backup-init-repos"
+    (
+      if cfg.independentCopies
+      then "init-staging"
+      else "init-repos"
+    )
+    initReposConfigFile;
   rotateKeysScript = mkBackupScript "i4-backup-rotate-keys" "rotate-keys" rotateKeysConfigFile;
   runBackupScript = mkBackupScript "i4-backup-run-backup" "run-backup" runBackupConfigFile;
 
@@ -125,6 +142,8 @@ in {
 
   options.i4.backup = {
     enable = mkEnableOption "restic backups or snapshot relays with remote copies";
+
+    independentCopies = mkEnableOption "parallel destination preparation and copying with verified staging retention";
 
     statusMetrics = mkOption {
       default = null;

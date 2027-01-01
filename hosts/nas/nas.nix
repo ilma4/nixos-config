@@ -170,6 +170,8 @@ in {
       pushgatewayBaseUrl = "http://127.0.0.1:9091";
     };
     paths = ["/srv"];
+    independentCopies = true;
+    keepWithin = "7d";
     backupHour = 4;
     backupMinute = 0;
     # Snapshots are first created on the SSD staging repo, then copied to
@@ -180,6 +182,7 @@ in {
     };
     remoteRepos = {
       hdd = {
+        requiredMount = "/mnt/hdd";
         location = constants.nas.restic-server.hdd-location;
         passwordFile = config.sops.secrets.${constants.nas.restic-server.password-secret}.path;
       };
@@ -201,11 +204,10 @@ in {
     "f ${backupKnownHosts} 0600 root root -"
   ];
 
-  # /mnt/ssd and /mnt/hdd are automounts; mount them for the backup
-  # services instead of relying on first access.
-  systemd.services.i4-backup-init-local.unitConfig.RequiresMountsFor = ["/mnt/ssd" "/mnt/hdd"];
-  systemd.services.i4-backup-rotate-keys.unitConfig.RequiresMountsFor = ["/mnt/ssd" "/mnt/hdd"];
-  systemd.services.i4-backup.unitConfig.RequiresMountsFor = ["/mnt/ssd" "/mnt/hdd"];
+  # Only staging is mandatory. The HDD worker triggers and checks its automount.
+  systemd.services.i4-backup-init-local.unitConfig.RequiresMountsFor = ["/mnt/ssd"];
+  systemd.services.i4-backup-rotate-keys.unitConfig.RequiresMountsFor = ["/mnt/ssd"];
+  systemd.services.i4-backup.unitConfig.RequiresMountsFor = ["/mnt/ssd"];
 
   # suspend sata hdds after 1 minute of inactivity
   systemd.services.hdd-standby-timeout = {
