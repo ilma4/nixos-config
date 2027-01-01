@@ -18,15 +18,26 @@
     exec 9>/run/i4-home-lan.lock
     ${pkgs.util-linux}/bin/flock 9
     fw() { ${pkgs.iptables}/bin/iptables -w "$@"; }
-    fw -F i4-home-lan 2>/dev/null || fw -N i4-home-lan
+    # Revoke immediately on link changes and firewall reloads. Routine checks
+    # keep verified links usable until the replacement rules are ready.
+    if [[ ''${1:-} != periodic ]]; then
+      fw -F i4-home-lan 2>/dev/null || fw -N i4-home-lan
+    fi
+
+    rules=()
 
     while read -r _ _ iface _; do
+      [[ $iface =~ ^[a-zA-Z0-9_.-]+$ ]] || continue
       # Use a fresh ARP response, not a cached neighbour from a previous LAN.
       if ${pkgs.iputils}/bin/arping -I "$iface" -f -w 2 ${keenetic.host} |
         ${pkgs.gnugrep}/bin/grep -Fi 'reply from ${keenetic.host} [${keenetic.lan-mac}]' >/dev/null; then
-        fw -A i4-home-lan -i "$iface" -j ACCEPT
+        rules+=("-A i4-home-lan -i $iface -j ACCEPT")
       fi
     done < <(${pkgs.iproute2}/bin/ip -4 route show default via ${keenetic.host})
+
+    # Declaring the chain with --noflush replaces only its contents.
+    printf '%s\n' '*filter' ':i4-home-lan - [0:0]' "''${rules[@]}" COMMIT |
+      ${pkgs.iptables}/bin/iptables-restore -w --noflush
   '';
 in {
   services.openssh.openFirewall = false;
@@ -45,6 +56,23 @@ in {
     # AusweisApp smartphone card reader discovery.
     iptables -w -A nixos-fw -s ${subnet} -p udp --dport 24727 -j i4-home-lan
   '';
+
+  # Detect silent gateway changes and retry failed probes without a link event.
+  systemd.services.refresh-home-lan = {
+    after = ["firewall.service"];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${refresh} periodic";
+    };
+  };
+  systemd.timers.refresh-home-lan = {
+    wantedBy = ["timers.target"];
+    timerConfig = {
+      OnBootSec = "30s";
+      OnUnitInactiveSec = "30s";
+      AccuracySec = "1s";
+    };
+  };
 
   networking.networkmanager.dispatcherScripts = [
     {
