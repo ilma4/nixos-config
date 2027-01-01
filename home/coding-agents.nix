@@ -22,12 +22,16 @@
     exec ${lib.getExe junieBash} "$HOME/.local/bin/junie" "$@"
   '';
 
-  updateScript = pkgs.writeShellScriptBin "i4-update-coding-agents" ''
-    set -euo pipefail
+  mkUpdater = name: script:
+    pkgs.writeShellScriptBin "i4-update-${name}" ''
+      set -euo pipefail
 
-    export HOME=${lib.escapeShellArg config.home.homeDirectory}
-    export PATH="${npmPrefix}/bin:${config.home.profileDirectory}/bin:''${PATH:-}:/usr/bin:/bin"
+      export HOME=${lib.escapeShellArg config.home.homeDirectory}
+      export PATH="${npmPrefix}/bin:${config.home.profileDirectory}/bin:''${PATH:-}:/usr/bin:/bin"
+      ${script}
+    '';
 
+  updateJunie = mkUpdater "junie" ''
     if [[ ! -e "$HOME/.local/share/junie/current" || ! -x ${npmPrefix}/bin/junie ]]; then
       curl -fsSL https://junie.jetbrains.com/install.sh | ${lib.getExe junieBash}
     else
@@ -52,7 +56,9 @@
       [[ -d "$version" && ! -L "$version" ]] || continue
       [[ "$version" == "$current_junie" ]] || rm -rf -- "$version"
     done
+  '';
 
+  updateClaude = mkUpdater "claude" ''
     if [[ ! -d "$HOME/.local/share/claude/versions" || ! -x ${npmPrefix}/bin/claude ]]; then
       curl -fsSL https://claude.ai/install.sh | ${lib.getExe pkgs.bash}
     else
@@ -76,6 +82,10 @@
       [[ "$version" == "$current_claude" ]] || rm -f -- "$version"
     done
   '';
+  updaters = {
+    junie-update = updateJunie;
+    claude-update = updateClaude;
+  };
 in {
   options.i4.coding-agents.enable = lib.mkEnableOption "coding agents";
 
@@ -83,36 +93,42 @@ in {
     # Put the wrapper ahead of the upstream launcher in ~/.local/bin.
     home.sessionPath = lib.mkBefore ["${junie}/bin"];
 
-    home.packages = [
-      updateScript
-    ];
+    home.packages = builtins.attrValues updaters;
 
-    systemd.user.services.coding-agents-update.Service = {
-      Type = "oneshot";
-      ExecStart = lib.getExe updateScript;
-    };
+    systemd.user.services =
+      lib.mapAttrs (_: updater: {
+        Service = {
+          Type = "oneshot";
+          ExecStart = lib.getExe updater;
+        };
+      })
+      updaters;
 
-    systemd.user.timers.coding-agents-update = {
-      Timer = {
-        OnStartupSec = "1s";
-        OnCalendar = "*-*-* 04:00:00";
-        Persistent = true;
-      };
-      Install.WantedBy = ["timers.target"];
-    };
+    systemd.user.timers =
+      lib.mapAttrs (_: _: {
+        Timer = {
+          OnStartupSec = "1s";
+          OnCalendar = "*-*-* 04:00:00";
+          Persistent = true;
+        };
+        Install.WantedBy = ["timers.target"];
+      })
+      updaters;
 
-    launchd.agents.coding-agents-update = {
-      enable = true;
-      config = {
-        ProgramArguments = [(lib.getExe updateScript)];
-        RunAtLoad = true;
-        StartCalendarInterval = [
-          {
-            Hour = 4;
-            Minute = 0;
-          }
-        ];
-      };
-    };
+    launchd.agents =
+      lib.mapAttrs (_: updater: {
+        enable = true;
+        config = {
+          ProgramArguments = [(lib.getExe updater)];
+          RunAtLoad = true;
+          StartCalendarInterval = [
+            {
+              Hour = 4;
+              Minute = 0;
+            }
+          ];
+        };
+      })
+      updaters;
   };
 }
