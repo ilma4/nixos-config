@@ -68,7 +68,8 @@ in {
   };
   users.groups.homeassistant.gid = 986;
 
-  dockerCompose.home-assistant.openTCPPorts = [8123];
+  i4.nasFirewall.lanTCP = [8123];
+  i4.nasFirewall.proxyTCP = [8123];
   dockerCompose.home-assistant.composeText = ''
     name: home-assistant
     x-podman:

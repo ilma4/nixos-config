@@ -157,6 +157,8 @@ in {
 
   nas = {
     lan-ip = nasLanIp;
+    lan-subnet = "192.168.1.0/24";
+    lan-ipv6-subnet = "fdf4:ae3b:c1be::/64";
     hdds = {
       seagate = "/dev/disk/by-id/ata-ST4000DM004-2U9104_ZW62WG3D";
       wd = "/dev/disk/by-id/ata-WDC_WD40EFPX-68C6CN0_WD-WX42D44C18S3";

@@ -1,5 +1,19 @@
-{constants, lib, ...}: {
+{
+  constants,
+  lib,
+  ...
+}: {
+  imports = [./firewall.nix];
   networking.hostName = "nas";
+
+  services.openssh.openFirewall = false;
+  services.avahi.openFirewall = lib.mkForce false;
+  i4.nasFirewall.lanTCP = [22];
+  i4.nasFirewall.lanUDP = [5353];
+  # IPv6 mDNS uses link-local sources, not just LAN ULA addresses.
+  networking.firewall.extraInputRules = ''
+    iifname "enp2s0" ip6 saddr fe80::/10 udp dport 5353 accept
+  '';
 
   # Do not let dhcpcd manage virtual interfaces.
   networking.dhcpcd.allowInterfaces = ["enp2s0"];

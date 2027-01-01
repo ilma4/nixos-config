@@ -1,7 +1,9 @@
 {
+  i4.nasFirewall.lanTCP = [139 445];
+  i4.nasFirewall.lanUDP = [137 138];
   services.samba = {
     enable = true;
-    openFirewall = true; # Automatically opens ports 139/445 (and others if needed)
+    openFirewall = false;
 
     settings = {
       global = {
