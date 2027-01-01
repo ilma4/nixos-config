@@ -5,19 +5,29 @@
   ...
 }: let
   cfg = config.i4.backup.monitoring;
-  serverRepo = config.i4.backup.localRepo;
+  backup = config.i4.backup;
+  serverRepo = repo: {
+    source = "nas-server";
+    hostname = config.networking.hostName;
+    inherit (backup) paths;
+    inherit (repo) location passwordFile;
+    extraArgs = repo.extraResticArgs;
+  };
   collectorConfig = pkgs.writeText "i4-backup-monitoring.json" (builtins.toJSON {
     repositories = lib.mapAttrsToList (name: repo: repo // {inherit name;}) (cfg.repositories
       // {
-        nas-server = {
-          source = "nas-server";
-          hostname = config.networking.hostName;
-          paths = config.i4.backup.paths;
-          inherit (serverRepo) location passwordFile;
-          extraArgs = serverRepo.extraResticArgs;
-        };
+        nas-server = serverRepo backup.localRepo;
+        server-hdd = serverRepo backup.remoteRepos.hdd;
+        server-hetzner = serverRepo backup.remoteRepos.hetzner;
       });
     compare = ["nas-hdd" "hetzner"];
+    # Staging expires after seven days; only the durable copies must be equal.
+    directedComparisons = [
+      ["nas-server" "server-hdd"]
+      ["nas-server" "server-hetzner"]
+      ["server-hdd" "server-hetzner"]
+      ["server-hetzner" "server-hdd"]
+    ];
     # Do not reuse cached observations from the former Quicksilver monitor.
     stateFile = "/var/lib/i4-backup-monitoring/msi-modern-state.json";
     pushgatewayUrl = "http://127.0.0.1:9091/metrics/job/i4-backup-monitoring/host/${config.networking.hostName}";
@@ -62,7 +72,7 @@ in {
         ExecStart = collector;
         StateDirectory = "i4-backup-monitoring";
         StateDirectoryMode = "0700";
-        TimeoutStartSec = "25min";
+        TimeoutStartSec = "35min";
         UMask = "0077";
       };
     };
@@ -83,6 +93,12 @@ in {
     };
 
     # Hook every stage: a dependency failure can prevent the relay from starting.
+    systemd.services.i4-backup-init-local.onFailure = ["i4-backup-monitoring-refresh.service"];
+    systemd.services.i4-backup-rotate-keys.onFailure = ["i4-backup-monitoring-refresh.service"];
+    systemd.services.i4-backup = {
+      onFailure = ["i4-backup-monitoring-refresh.service"];
+      onSuccess = ["i4-backup-monitoring-refresh.service"];
+    };
     systemd.services.i4-quicksilver-backup-init.onFailure = ["i4-backup-monitoring-refresh.service"];
     systemd.services.i4-quicksilver-backup-rotate-keys.onFailure = ["i4-backup-monitoring-refresh.service"];
     systemd.services.i4-quicksilver-backup-relay = {

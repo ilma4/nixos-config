@@ -40,7 +40,7 @@ groups:
     rules:
       - alert: BackupSnapshotsOverdue
         expr: |
-          (time() - backup_latest_snapshot_timestamp_seconds{job="i4-backup-monitoring",source=~"msi-modern|nas-server",repo=~"nas-ssd|nas-hdd|nas-server"} > 172800)
+          (time() - backup_latest_snapshot_timestamp_seconds{job="i4-backup-monitoring",source=~"msi-modern|nas-server",repo=~"nas-ssd|nas-hdd|nas-server|server-hdd|server-hetzner"} > 172800)
           and on(host, source, repo)
           (backup_collection_success{job="i4-backup-monitoring"} == 1)
           and on(host, source, repo)
@@ -74,6 +74,53 @@ groups:
           summary: "Backup copies differ: {{ $labels.repo }} → {{ $labels.destination }}"
           description: "{{ $value }} snapshots on {{ $labels.repo }} are missing or different on {{ $labels.destination }}."
 
+      # Only successfully inspected pairs are published in each collector PUT.
+      - alert: NASBackupCopiesDiffer
+        expr: |
+          (backup_missing_snapshots{job="i4-backup-monitoring",source="nas-server"} > 0)
+          and on(host) (time() - backup_monitor_last_run_timestamp_seconds{job="i4-backup-monitoring"} < 108000)
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NAS backup gap: {{ $labels.repo }} → {{ $labels.destination }}"
+          description: "{{ $value }} snapshots are missing or different at the destination."
+
+      - alert: NASBackupCopyOverdue
+        expr: |
+          time() - backup_copy_last_success_timestamp_seconds{job="node-exporter",source="nas-server"} > 172800
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NAS copy to {{ $labels.destination }} has not been verified for 48 hours"
+
+      - alert: NASBackupCopyStatusMissing
+        expr: |
+          absent(backup_copy_last_success_timestamp_seconds{job="node-exporter",source="nas-server",destination="hdd"})
+          or absent(backup_copy_last_success_timestamp_seconds{job="node-exporter",source="nas-server",destination="hetzner"})
+        for: 48h
+        labels:
+          severity: warning
+        annotations:
+          summary: "No verified NAS copy status for {{ $labels.destination }}"
+
+      - alert: NASBackupStorageLow
+        expr: backup_filesystem_free_ratio{job="i4-backup-monitoring",host="nas"} < 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Less than 10% free on {{ $labels.repo }} storage"
+
+      - alert: NASBackupIntegrityFailed
+        expr: restic_check_all_data_success{job="restic-backup",host="nas"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Monthly restic integrity check failed for {{ $labels.repo }}"
+
       - alert: ResticBackupPartial
         expr: backup_partial_unresolved{job="node-exporter",source=~"msi-modern|nas-server"} == 1
         labels:
@@ -95,7 +142,9 @@ groups:
         expr: |
           time() - backup_monitor_last_run_timestamp_seconds{job="i4-backup-monitoring",host="nas"} > 108000
           or
-          (count by (host, job) (backup_collection_success{job="i4-backup-monitoring",host="nas",source=~"msi-modern|nas-server"}) != 4)
+          (count by (host, job) (backup_collection_success{job="i4-backup-monitoring",host="nas",source=~"msi-modern|nas-server"}) != 6)
+          or
+          absent(backup_collection_success{job="i4-backup-monitoring",host="nas",source=~"msi-modern|nas-server"})
           or
           absent(backup_monitor_last_run_timestamp_seconds{job="i4-backup-monitoring",host="nas"})
         for: 30m

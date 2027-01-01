@@ -83,7 +83,9 @@ in {
           printf '# HELP restic_check_all_data_success Result of restic check all data operation in the repository\n# TYPE restic_check_all_data_success gauge\nrestic_check_all_data_success %s\n' "$check_value" >> "$metrics_file"
         fi
 
-        ${getExe pkgs.curl} --fail --show-error --silent -X PUT --data-binary "@$metrics_file" ${escapeShellArg (mkPushgatewayUrl repoName)}
+        # Replace only submitted metric families: daily exports must not clear
+        # the monthly integrity result before the next full check.
+        ${getExe pkgs.curl} --fail --show-error --silent -X POST --data-binary "@$metrics_file" ${escapeShellArg (mkPushgatewayUrl repoName)}
 
         exit "$check_status"
       '';

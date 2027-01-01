@@ -204,10 +204,13 @@ class BackupMonitoringTest(unittest.TestCase):
             }
             for name in ("local", "hdd", "cloud")
         ]
+        hdd["name"], cloud["name"] = "hdd", "hetzner"
+        metrics = self.directory / "backup.prom"
         config = {
             "localRepo": local,
             "remoteRepos": [hdd, cloud],
             "independentCopies": True,
+            "statusMetrics": {"file": str(metrics), "source": "nas-server"},
             "keepWithin": "7d",
             "paths": [str(data)],
             "excludes": [],
@@ -220,6 +223,10 @@ class BackupMonitoringTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not mounted"):
             run_backup(config)
         self.assertFalse(Path(hdd["location"]).exists())
+        self.assertFalse(Path(f"{metrics}.hdd.prom").exists())
+        self.assertIn(
+            'destination="hetzner"', Path(f"{metrics}.hetzner.prom").read_text()
+        )
         self.assertEqual(len(list_snapshots(cloud)), 2)
         self.assertEqual(len(list_snapshots(local)), 2)
 
@@ -230,6 +237,7 @@ class BackupMonitoringTest(unittest.TestCase):
         ):
             run_backup(config)
         self.assertEqual(len(list_snapshots(hdd)), 3)
+        self.assertIn('destination="hdd"', Path(f"{metrics}.hdd.prom").read_text())
         self.assertEqual(len(list_snapshots(local)), 3)
 
         # A successful copy exit status alone is not sufficient.
@@ -324,6 +332,19 @@ class BackupMonitoringTest(unittest.TestCase):
                 'backup_missing_snapshots{source="quicksilver",repo="nas-hdd",destination="hetzner"} 0',
                 output,
             )
+            # Only compare staging towards durable storage; old durable history
+            # must not be reported as missing from a pruned staging repo.
+            staging = self.directory / "staging"
+            restic(staging, "init")
+            config["repositories"].append(repo("staging", staging))
+            config["directedComparisons"] = [["staging", "hetzner"]]
+            output = collect(config)
+            gap = 'backup_missing_snapshots{source="quicksilver",repo="staging",destination="hetzner"}'
+            self.assertIn(f"{gap} 0", output)
+            self.assertNotIn('destination="staging"', output)
+            self.assertIn('backup_filesystem_free_ratio{repo="staging"}', output)
+            restic(staging, "backup", "--host", "mac", data)
+            self.assertIn(f"{gap} 1", collect(config))
             last_good = json.loads(state_file.read_text())
 
             config["repositories"][1]["location"] = str(
@@ -332,6 +353,7 @@ class BackupMonitoringTest(unittest.TestCase):
             with redirect_stderr(StringIO()) as errors:
                 output = collect(config)
             self.assertIn("Failed to inspect hetzner:", errors.getvalue())
+            self.assertNotIn(gap, output)
             failed = json.loads(state_file.read_text())
             self.assertEqual(
                 failed["repos"]["hetzner"],
@@ -359,7 +381,7 @@ class BackupMonitoringTest(unittest.TestCase):
                 redirect_stderr(StringIO()) as errors,
             ):
                 output = collect({**config, "commandTimeoutSeconds": 0.05})
-                self.assertEqual(errors.getvalue().count("restic timed out"), 2)
+                self.assertEqual(errors.getvalue().count("restic timed out"), 3)
                 self.assertIn(
                     'backup_collection_success{source="quicksilver",repo="nas-hdd"} 0',
                     output,

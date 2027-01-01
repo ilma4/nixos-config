@@ -1,8 +1,8 @@
 # Backup monitoring
 
-NAS inspects Restic snapshot metadata on boot, daily at 07:00, and after a
-shared NAS backup relay result. It also runs after relay initialization or password
-rotation fails. Collection has no dependency on backup success.
+NAS inspects Restic metadata daily at 07:00 (catching up missed runs on
+boot), after either the NAS backup or shared relay finishes, and after
+initialization or password rotation failures.
 
 The collector reads metadata only, with a five-minute timeout per repository,
 and pushes aggregate metrics to the existing local Pushgateway. Prometheus
@@ -18,8 +18,9 @@ backup_snapshot_count{source="msi-modern"}
 ```
 
 The `repo` label distinguishes `nas-ssd`, `nas-hdd`, and `hetzner`. Snapshots
-must match the hostname `msi-modern` and `/home/ilma4`. The NAS `/srv`
-backup is monitored separately as `source="nas-server",repo="nas-server"`.
+must match the hostname `msi-modern` and `/home/ilma4`. The NAS backup
+uses `source="nas-server"` with `repo="nas-server"` (SSD), `server-hdd`
+and `server-hetzner`. Freshness uses the current configured backup paths.
 Counts are gauges: retention can remove snapshots while new backups arrive.
 
 `BackupSnapshotsOverdue` fires when the newest observed snapshot on NAS SSD,
@@ -32,7 +33,26 @@ Failed reads retain the previous count and newest timestamp. A separate
 inspection failure warning fires after 15 minutes. Observations older than
 30 hours are excluded from freshness and synchronization decisions.
 
-## Replication
+## NAS replication
+
+The 04:00 snapshot needs only SSD staging. HDD and Hetzner workers each
+prepare, copy and verify independently. Failure of either fails the service
+and retains staging; the next run retries the backlog. Only after both
+inventories contain every staged snapshot does Restic forget verified IDs
+outside its seven-day window (relative to each host/path group's newest snapshot).
+
+The collector compares staging to each destination and both durable copies
+to one another, including snapshots from older path configurations. It does
+not expect staging to retain older history. A failed inspection alerts
+separately instead of reporting a false gap. Node exporter reports each
+worker's last verified copy time, independently of snapshot creation time.
+Missing or stale copy status alerts after 48 hours.
+
+Local repository filesystems alert below 10% free. This does not measure
+Storage Box quota. Monthly full-data check failures remain visible until
+the next check replaces the result in Pushgateway.
+
+## MSI replication
 
 NAS HDD and Hetzner snapshot sets are compared in both directions. Snapshot
 identity is `original` (falling back to `id`), with matching timestamp, tree,

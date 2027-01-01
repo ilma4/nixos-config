@@ -184,7 +184,7 @@ def list_snapshots(repo):
     return snapshots
 
 
-def copy_verified(local, destinations, keep_within):
+def copy_verified(local, destinations, keep_within, metrics):
     require(destinations, "Verified retention requires copy destinations")
     chunker = read_chunker(local)
     staged = {snapshot_key(s) for s in list_snapshots(local)}
@@ -202,6 +202,15 @@ def copy_verified(local, destinations, keep_within):
         missing = staged - {snapshot_key(s) for s in list_snapshots(repo)}
         require(not missing, f"{len(missing)} staged snapshots missing after copy")
         log_info(f"Verified backup copy to {repo['location']}")
+        if metrics:
+            labels = f"source={json_text(metrics['source'])},destination={json_text(repo['name'])}"
+            metric = "backup_copy_last_success_timestamp_seconds"
+            write_atomic(
+                f"{metrics['file']}.{repo['name']}.prom",
+                f"# TYPE {metric} gauge\n{metric}{{{labels}}} {int(time.time())}\n",
+                0o644,
+                exact_mode=True,
+            )
 
     failures = []
     with ThreadPoolExecutor(max_workers=len(destinations)) as pool:
@@ -254,7 +263,9 @@ def run_backup(config):
             log_info("backup successfully made")
 
     if config.get("independentCopies"):
-        copy_verified(local_repo, remote_repos, config["keepWithin"])
+        copy_verified(
+            local_repo, remote_repos, config["keepWithin"], config.get("statusMetrics")
+        )
         return
 
     local_chunker = read_chunker(local_repo)

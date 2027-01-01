@@ -60,7 +60,7 @@
   runBackupConfigFile = pkgs.writeText "i4-backup-run-backup.json" (builtins.toJSON {
     inherit (cfg) independentCopies;
     localRepo = translateRepo cfg.localRepo;
-    remoteRepos = map translateRepo remoteRepos;
+    remoteRepos = mapAttrsToList (name: repo: translateRepo repo // {inherit name;}) cfg.remoteRepos;
     createSnapshots = cfg.createSnapshots;
     paths = cfg.paths;
     excludes = cfg.excludes;

@@ -2,6 +2,43 @@ rule_files:
   - ../../hosts/nas/prometheus/alerts.yml
 evaluation_interval: 1m
 tests:
+  - name: A NAS copy gap fires independently and clears after catch-up
+    interval: 1m
+    input_series:
+      - series: 'backup_monitor_last_run_timestamp_seconds{job="i4-backup-monitoring",host="nas"}'
+        values: '0+60x45'
+      - series: 'backup_missing_snapshots{job="i4-backup-monitoring",host="nas",source="nas-server",repo="nas-server",destination="server-hetzner"}'
+        values: '1+0x35 0+0x9'
+    alert_rule_test:
+      - {eval_time: 25m, alertname: NASBackupCopiesDiffer, exp_alerts: []}
+      - eval_time: 31m
+        alertname: NASBackupCopiesDiffer
+        exp_alerts:
+          - exp_labels:
+              job: i4-backup-monitoring
+              host: nas
+              source: nas-server
+              repo: nas-server
+              destination: server-hetzner
+              severity: critical
+            exp_annotations:
+              summary: "NAS backup gap: nas-server → server-hetzner"
+              description: "1 snapshots are missing or different at the destination."
+      - {eval_time: 40m, alertname: NASBackupCopiesDiffer, exp_alerts: []}
+
+  - name: Monthly integrity failures reach the NAS alert channel
+    interval: 1m
+    input_series:
+      - series: 'restic_check_all_data_success{job="restic-backup",host="nas",repo="hdd"}'
+        values: '0+0x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NASBackupIntegrityFailed
+        exp_alerts:
+          - exp_labels: {job: restic-backup, host: nas, repo: hdd, severity: critical}
+            exp_annotations:
+              summary: "Monthly restic integrity check failed for hdd"
+
   - name: Snapshot age crosses 48 hours and a new snapshot clears the alert
     interval: 1m
     input_series:

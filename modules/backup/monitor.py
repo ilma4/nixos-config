@@ -1,5 +1,6 @@
 import json
 import math
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -108,8 +109,15 @@ def collect(config):
     state = load_state(config["stateFile"])
     now = int(time.time())
     snapshots = {}
+    inventories = {}
+    free_ratios = []
     observations = {}
     repositories = config["repositories"]
+    comparisons = config.get("directedComparisons", [])
+    sources = {r["name"]: r["source"] for r in repositories}
+    compared = {name for pair in comparisons for name in pair}
+    for origin, target in comparisons:
+        require(sources[origin] == sources[target], "Incompatible comparison sources")
     timeout = config.get("commandTimeoutSeconds")
     if timeout is None:
         timeout = 300
@@ -125,12 +133,20 @@ def collect(config):
                 repo, "--no-lock", "snapshots", "--json", timeout=timeout
             )
             require(result.returncode == 0, f"restic snapshots failed: {result.stderr}")
-            selected = select_snapshots(json.loads(result.stdout), repo)
+            inventory = json.loads(result.stdout)
+            selected = select_snapshots(inventory, repo)
             for snapshot in selected:
                 snapshot_key(snapshot)
             latest = max(
                 (snapshot_milliseconds(snapshot) for snapshot in selected), default=0
             )
+            # Compare entire dedicated server repos, including older path sets.
+            if name in compared:
+                keys = {snapshot_key(s) for s in inventory}
+                if repo["location"].startswith("/"):
+                    usage = shutil.disk_usage(repo["location"])
+                    free_ratios.append(({"repo": name}, usage.free / usage.total))
+                inventories[name] = keys
             observation.update(
                 count=len(selected),
                 latest=max(latest, 0) / 1000,
@@ -207,9 +223,20 @@ def collect(config):
     )
     source = left_repo["source"]
     metric(
+        "backup_filesystem_free_ratio",
+        "Available fraction of local backup storage.",
+        free_ratios,
+    )
+    differences = []
+    for origin, target in comparisons:
+        if origin in inventories and target in inventories:
+            labels = {"source": sources[origin], "repo": origin, "destination": target}
+            differences.append((labels, len(inventories[origin] - inventories[target])))
+    metric(
         "backup_missing_snapshots",
         "Snapshots present in repo but absent or different in destination.",
-        [
+        differences
+        + [
             (
                 {"source": source, "repo": left_name, "destination": right_name},
                 comparison["missingLeft"],
