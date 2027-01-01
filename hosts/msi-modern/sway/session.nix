@@ -65,10 +65,7 @@ in {
   wayland.windowManager.sway.config.window.commands = [
     {
       command = "inhibit_idle fullscreen";
-      criteria = {
-        class = "^.*";
-        app_id = "^.*";
-      };
+      criteria.all = true;
     }
     {
       command = "opacity 0.8, floating enable, sticky enable, resize set 40 ppt 70 ppt, border pixel 10";
