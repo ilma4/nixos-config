@@ -26,6 +26,11 @@ in {
           composeText = mkOption {
             type = lib.types.str;
           };
+          openTCPPorts = mkOption {
+            type = types.listOf types.port;
+            default = [];
+            description = "Host firewall TCP ports opened while this Compose project is enabled. Does not publish container ports.";
+          };
           environment = mkOption {
             type = types.attrsOf types.str;
             default = {};
@@ -50,6 +55,9 @@ in {
   };
 
   config = lib.mkIf config.i4.dockerComposeEnable {
+    networking.firewall.allowedTCPPorts =
+      lib.concatMap (svc: svc.openTCPPorts) (builtins.attrValues enabledComposeServices);
+
     systemd.targets.docker-compose = {
       description = "Target for all docker-compose services";
       wantedBy = ["multi-user.target"];

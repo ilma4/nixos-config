@@ -129,7 +129,7 @@
     extraConfig;
 in {
   home-manager.users.${backupUser}.home.packages = [
-    ((import ../../modules/backup/mk-restic-wrapper.nix {inherit lib pkgs;}) "storage-box" {
+    ((import ../../../modules/backup/mk-restic-wrapper.nix {inherit lib pkgs;}) "storage-box" {
       inherit (hetzerRepo) location passwordFile;
       extraResticArgs = ["--compression" "max"] ++ hetzerRepo.extraArgs;
     })

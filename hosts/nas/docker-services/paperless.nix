@@ -11,6 +11,7 @@
 in {
   # Containers
   dockerCompose.paperless = {
+    openTCPPorts = [8000];
     composeText = ''
     name: paperless-ngx
     services:
@@ -187,7 +188,6 @@ in {
     restartUnits = ["paperless.service"];
   };
 
-  networking.firewall.allowedTCPPorts = [8000];
   networking.firewall.extraInputRules = ''
     ip saddr 10.20.0.0/24 ip daddr 10.20.0.1 tcp dport ${toString llamaProxyPort} accept
   '';

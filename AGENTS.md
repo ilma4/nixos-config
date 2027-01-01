@@ -30,9 +30,10 @@ Configs for nixos, home-manager and nix-darwin for my devices. All configuration
   - `hosts/nas/` - my home nas, also used as homelab. Runs on NixOS
     - `nas.nix`
     - `home.nix`
-    - `nas.nix`
+    - `services.nix` - application service imports
+    - `backup/` - NAS backup, relay and replication monitoring
+    - `storage/` - HDD and SSD mounts, standby and idle guard
     - `samba.nix` - configuration for samba
-    - `hdd-idle-guard.nix` - spins down hard drives after a period of inactivity
     - `docker-services/` - directory containing nix modules with docker-compose services
   - `hosts/msi-modern/` - personal laptop running on NixOS
 

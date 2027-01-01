@@ -29,6 +29,7 @@ in {
 
     # Configure docker-compose service
     dockerCompose.node-exporter = {
+      openTCPPorts = [port];
       composeText = ''
         services:
           node-exporter:
@@ -54,8 +55,5 @@ in {
             restart: unless-stopped
       '';
     };
-
-    # Open firewall if requested
-    networking.firewall.allowedTCPPorts = [port];
   };
 }

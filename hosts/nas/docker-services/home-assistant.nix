@@ -68,6 +68,7 @@ in {
   };
   users.groups.homeassistant.gid = 986;
 
+  dockerCompose.home-assistant.openTCPPorts = [8123];
   dockerCompose.home-assistant.composeText = ''
     name: home-assistant
     x-podman:
@@ -139,8 +140,6 @@ in {
       ProtectHome = true;
     };
   };
-
-  networking.firewall.allowedTCPPorts = [8123];
 
   systemd.tmpfiles.rules = [
     "d /srv/homeassistant 0755 root root -"

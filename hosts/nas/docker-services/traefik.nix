@@ -213,10 +213,9 @@ in {
       };
 
       dockerCompose."reverse_proxy" = {
+        openTCPPorts = [80 443 8080];
         composeText = composeYaml;
       };
-
-      networking.firewall.allowedTCPPorts = [80 443 8080];
 
       environment.systemPackages = [
         (pkgs.writeShellScriptBin "traefik-rp-gen-certs.sh" ''

@@ -1,9 +1,5 @@
-{
-  config,
-  lib,
-  ...
-}: let
-  port = "3000";
+{config, ...}: let
+  port = 3000;
 in {
   users.users.grafana = {
     isSystemUser = true;
@@ -15,6 +11,7 @@ in {
   };
 
   dockerCompose.grafana = {
+    openTCPPorts = [port];
     composeText = ''
       services:
         grafana:
@@ -28,7 +25,7 @@ in {
             - "traefik.http.routers.grafana.rule=Host(`grafana.ilma4.home.arpa`)"
             - "traefik.http.routers.grafana.entrypoints=websecure"
             - "traefik.http.routers.grafana.tls=true"
-            - "traefik.http.services.grafana.loadbalancer.server.port=${port}"
+            - "traefik.http.services.grafana.loadbalancer.server.port=${toString port}"
           restart: unless-stopped
     '';
     environment = {
@@ -38,9 +35,5 @@ in {
   };
   systemd.tmpfiles.rules = [
     "d /srv/grafana 700 grafana grafana -"
-  ];
-
-  networking.firewall.allowedTCPPorts = [
-    (lib.toIntBase10 port)
   ];
 }
