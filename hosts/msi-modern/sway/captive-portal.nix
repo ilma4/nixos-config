@@ -3,6 +3,9 @@
   pkgs,
   ...
 }: {
+  # When NetworkManager detects a captive portal, open an HTTP page so the
+  # network can redirect the browser to its login page. This is common on
+  # public Wi-Fi in cafés and on public transport.
   systemd.user.services.captive-portal = let
     nmcli = lib.getExe' pkgs.networkmanager "nmcli";
     monitor = pkgs.writeShellScript "captive-portal-monitor" ''
