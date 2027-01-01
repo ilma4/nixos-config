@@ -11,7 +11,6 @@
 in {
   # Containers
   dockerCompose.paperless = {
-    openTCPPorts = [8000];
     composeText = ''
     name: paperless-ngx
     services:
