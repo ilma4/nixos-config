@@ -29,7 +29,6 @@ in {
 
     # Configure docker-compose service
     dockerCompose.node-exporter = {
-      openTCPPorts = [port];
       composeText = ''
         services:
           node-exporter:
@@ -43,7 +42,7 @@ in {
             command:
               - "--path.rootfs=/host"
               - "--path.udev.data=/host/run/udev/data"
-              - "--web.listen-address=:${toString port}"
+              - "--web.listen-address=127.0.0.1:${toString port}"
               - "--collector.textfile.directory=/textfile"
             pid: host
             network_mode: host
