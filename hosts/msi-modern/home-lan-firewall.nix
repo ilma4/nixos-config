@@ -72,20 +72,9 @@ in {
     ++ lib.optional node.enable node.port
     ++ lib.optional smartctl.enable smartctl.port;
 
-  # Override the Waydroid module's unconditional trust of the Android bridge.
-  networking.firewall.trustedInterfaces = lib.mkForce ["lo"];
-
   # Rebuild on firewall reload as well as when NetworkManager changes links.
   networking.firewall.extraCommands = ''
     ${refresh}
-    # Insert in reverse order, ahead of even globally open ports. Allow replies
-    # to host connections (ADB), DHCP and DNS. Leave forwarding/NAT to Waydroid.
-    ip46tables -I nixos-fw -i waydroid0 -j DROP
-    iptables -w -I nixos-fw -i waydroid0 -p udp --dport 67 -j ACCEPT
-    iptables -w -I nixos-fw -i waydroid0 -p udp --dport 53 -j ACCEPT
-    iptables -w -I nixos-fw -i waydroid0 -p tcp --dport 53 -j ACCEPT
-    ip46tables -I nixos-fw -i waydroid0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-
     ${lib.concatMapStringsSep "\n" (port: ''
         iptables -w -A nixos-fw -s ${subnet} -p tcp --dport ${toString port} -j i4-home-lan
       '')
