@@ -144,18 +144,8 @@
     extraSetFlags = ["--accept-routes=true"];
   };
 
-  # Prometheus node exporter: monitoring over Tailscale
-  services.prometheus.exporters.node = {
-    enable = true;
-    openFirewall = true;
-    firewallFilter = "-i tailscale0 -p tcp -m tcp --dport 9100";
-  };
-
-  services.prometheus.exporters.smartctl = {
-    listenAddress = "0.0.0.0";
-    openFirewall = true;
-    firewallFilter = "-i tailscale0 -p tcp -m tcp --dport 9633";
-  };
+  services.prometheus.exporters.node.enable = true;
+  services.prometheus.exporters.smartctl.listenAddress = "0.0.0.0";
 
   # Use the systemd-boot EFI boot loader.
   boot.loader.systemd-boot.enable = true;

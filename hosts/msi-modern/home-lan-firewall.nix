@@ -65,7 +65,12 @@
   '';
 in {
   services.openssh.openFirewall = false;
-  networking.firewall.interfaces.${config.services.tailscale.interfaceName}.allowedTCPPorts = sshPorts;
+  networking.firewall.interfaces.${config.services.tailscale.interfaceName}.allowedTCPPorts = let
+    inherit (config.services.prometheus.exporters) node smartctl;
+  in
+    sshPorts
+    ++ lib.optional node.enable node.port
+    ++ lib.optional smartctl.enable smartctl.port;
 
   # Override the Waydroid module's unconditional trust of the Android bridge.
   networking.firewall.trustedInterfaces = lib.mkForce ["lo"];
