@@ -18,7 +18,7 @@ set $term foot
 # Your preferred application launcher
 set $menu /usr/bin/tofi-drun --drun-launch=true --width 800 --height 700 --font /usr/share/fonts/TTF/JetBrainsMono-Light.ttf
 
-# Wait for networking before starting Steam, without delaying the Sway session.
+# Start Steam and Baldur's Gate 3 without delaying the Sway session.
 exec ~/.config/sway/start-steam.sh
 
 ### Output configuration
