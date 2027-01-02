@@ -1,7 +1,7 @@
 {lib, ...}: {
   imports = [
     ./firewall.nix
-    ./home-lan.nix
+    ./dns.nix
     ./waydroid.nix
   ];
 

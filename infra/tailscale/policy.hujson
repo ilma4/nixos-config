@@ -31,6 +31,8 @@
 			"ip": ["tcp:22", "tcp:8080"],
 		},
 		{"src": ["group:home"], "dst": ["tag:hoopsnake", "msi4", "msi6", "quicksilver4", "quicksilver6"], "ip": ["tcp:22"]},
+		// llama.cpp on msi-modern listens on IPv4 only.
+		{"src": ["group:home"], "dst": ["msi4"], "ip": ["tcp:8080"]},
 		// Prometheus scrapes and the Quicksilver Splash proxy.
 		{"src": ["nas4", "nas6"], "dst": ["msi4", "msi6"], "ip": ["tcp:9100", "tcp:9633"]},
 		{"src": ["msi4", "msi6"], "dst": ["quicksilver4", "quicksilver6"], "ip": ["tcp:8080"]},
@@ -48,7 +50,7 @@
 	"tests": [
 		{
 			"src": "ilya.malakhov4@gmail.com",
-			"accept": ["nas4:443", "nas4:8123", "nas4:9443", "nas6:8443", "nas4:53", "tag:hoopsnake:22"],
+			"accept": ["nas4:443", "nas4:8123", "nas4:9443", "nas6:8443", "nas4:53", "tag:hoopsnake:22", "msi4:8080"],
 			"deny": ["nas-lan:443", "pihole:53", "nas4:445", "nas4:9090", "nas4:9100", "nas6:3000", "pihole:80", "pihole:443", "192.168.0.1:443", "192.168.1.1:80", "192.168.1.105:443"],
 		},
 		{"src": "ilya.malakhov4@gmail.com", "proto": "udp", "accept": ["nas4:53"], "deny": ["pihole:53"]},
@@ -58,6 +60,6 @@
 		{"src": "nas4", "accept": ["msi4:9100", "msi4:9633"]},
 		{"src": "phone", "deny": ["nas4:22", "nas4:8080"]},
 		{"src": "phone6", "deny": ["nas6:22", "nas6:8080"]},
-		{"src": "tag:hoopsnake", "deny": ["nas4:22", "nas4:443", "nas4:53"]},
+		{"src": "tag:hoopsnake", "deny": ["nas4:22", "nas4:443", "nas4:53", "msi4:8080"]},
 	],
 }

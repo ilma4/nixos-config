@@ -23,8 +23,10 @@ client. It should return `{"res":"pong"}` without a TLS override.
   to `100.83.71.113` on TCP/UDP 53. The NAS's dnsmasq answers A queries for
   the zone and its subdomains directly with `100.83.71.113`. It has no
   upstream, does not depend on Pi-hole and refuses unrelated domains.
-- For ordinary DNS, msi-modern uses Pi-hole (`192.168.1.200`) on verified
-  home links and Cloudflare (`1.1.1.1`) elsewhere. NetworkManager applies
+- On msi-modern, llama.cpp accepts TCP 8080 from localhost and `group:home`
+  over Tailscale IPv4. SSH also accepts sources in `192.168.1.0/24` on any network.
+- For ordinary DNS, msi-modern uses Pi-hole (`192.168.1.200`) then `1.1.1.1`
+  if DHCP advertises Pi-hole, otherwise `1.1.1.1` then `8.8.8.8`. NetworkManager applies
   this per active Wi-Fi/Ethernet connection with an IPv4 gateway, without
   editing saved profiles. Explicit DNS settings in a profile take precedence.
   On captive portals that require a local DNS server, set it in the profile

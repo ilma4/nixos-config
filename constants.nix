@@ -3,7 +3,6 @@ let
   nasLanIp = "192.168.1.33";
   keenetic = {
     host = "192.168.1.1";
-    lan-mac = "50:ff:20:ac:eb:2b";
     port = 2222;
     user = "admin";
     host-public-key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKAqkPTmmqOY1VsbmaM0cT0a+01sR+3UQpa/skoXXHdc";
