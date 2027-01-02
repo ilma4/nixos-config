@@ -67,7 +67,8 @@ def output(*args):
     return run(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
-def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=None, env=None, binary=False):
+def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=None, env=None, binary=False,
+          detail_prefix=None):
     kwargs = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
     try:
         result = subprocess.run(args, cwd=ROOT if cwd is None else cwd, env=batch_environment(env),
@@ -82,6 +83,13 @@ def probe(*args, input=None, timeout=20, ok=(0,), detached=False, cwd=None, env=
                        lines[-1].strip() if lines else f"{args[0]} exited with code {result.returncode}")
         if ssh_unavailable(args, result.returncode, stderr):
             raise TargetUnavailable(next((line for line in lines if SSH_UNREACHABLE.search(line)), message))
+        if detail_prefix:
+            for i, line in enumerate(lines):
+                if line.strip().startswith(detail_prefix):
+                    # Preserve wrapped diagnostics, not the rest of the command output.
+                    detail = "\n".join(lines[i:]).split("\n\n", 1)[0]
+                    message += " — " + " ".join(detail.split())[:500]
+                    break
         raise DeployError(message)
     return result
 

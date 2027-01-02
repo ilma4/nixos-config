@@ -48,5 +48,6 @@ def terraform_environment():
 def live_tailscale():
     # Keep the controlling terminal for sudo when the age key is root-only.
     result = core.probe(*terraform_command("status"), timeout=180, ok=(0, 2),
-                   detached=not sys.stdin.isatty(), env=terraform_environment())
+                        detached=not sys.stdin.isatty(), env=terraform_environment(),
+                        detail_prefix="ACL validation failed:")
     return ("pending", "Terraform plan has changes") if result.returncode == 2 else ("deployed", "")

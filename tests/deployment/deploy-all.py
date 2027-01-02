@@ -2175,6 +2175,19 @@ else:
         self.assertEqual(probe.call_args.args, ("terraform-wrapper", "status"))
         self.assertEqual(probe.call_args.kwargs["ok"], (0, 2))
 
+    def test_tailscale_status_reports_wrapped_acl_failure(self):
+        stderr = ('Error: Invalid ACL\n\n  with tailscale_acl.policy,\n\n'
+                  'ACL validation failed: test(s) failed; quicksilver4 "nas6:22": no matching\n'
+                  'IP protocol\n\nunrelated output')
+        with (
+            patch.object(tailscale, "terraform_command", return_value=("terraform-wrapper", "status")),
+            patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=1, stderr=stderr)),
+            self.assertRaises(core.DeployError) as error,
+        ):
+            tailscale.live_tailscale()
+        self.assertIn('quicksilver4 "nas6:22": no matching IP protocol', str(error.exception))
+        self.assertNotIn("unrelated", str(error.exception))
+
     def test_interactive_tailscale_status_keeps_terminal_for_sudo(self):
         job = targets.Job("tailscale", {}, lambda: None)
         for interactive in (True, False):
