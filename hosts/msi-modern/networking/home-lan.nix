@@ -26,25 +26,18 @@
     fi
 
     rules=()
-    verified=()
     while read -r _ _ iface _; do
       [[ $iface =~ ^[a-zA-Z0-9_.-]+$ ]] || continue
       # Use a fresh ARP response, not a cached neighbour from a previous LAN.
       if ${pkgs.iputils}/bin/arping -I "$iface" -f -w 2 ${keenetic.host} |
         ${pkgs.gnugrep}/bin/grep -Fi 'reply from ${keenetic.host} [${keenetic.lan-mac}]' >/dev/null; then
         rules+=("-A i4-home-lan -i $iface -j ACCEPT")
-        verified+=("$iface")
       fi
     done < <(${pkgs.iproute2}/bin/ip -4 route show default via ${keenetic.host})
 
     # Declaring the chain with --noflush replaces only its contents.
     printf '%s\n' '*filter' ':i4-home-lan - [0:0]' "''${rules[@]}" COMMIT |
       ${pkgs.iptables}/bin/iptables-restore -w --noflush
-
-    # NetworkManager may not be running yet during firewall startup.
-    if [[ ''${1:-} != firewall ]]; then
-      ${linkDNS}/bin/link-dns ${constants.nas.pihole.lan-ip} "''${verified[@]}"
-    fi
   '';
 in {
   # Populate i4-home-lan before firewall.nix adds rules that jump to it.
@@ -78,6 +71,15 @@ in {
         set -euo pipefail
         case "$2" in
           up|down|dhcp4-change|dhcp6-change|reapply|connectivity-change) exec ${refresh} ;;
+        esac
+      '';
+    }
+    {
+      source = pkgs.writeShellScript "link-dns-dispatcher" ''
+        set -euo pipefail
+        # Never use DHCP-provided DNS as evidence for firewall access.
+        case "$2" in
+          up|dhcp4-change) exec ${linkDNS}/bin/link-dns ${constants.nas.pihole.lan-ip} "$1" ;;
         esac
       '';
     }

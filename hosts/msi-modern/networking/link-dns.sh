@@ -2,34 +2,25 @@ set -euo pipefail
 export LC_ALL=C
 
 home_dns=$1
-shift
+iface=$2
+[[ -n ${IP4_GATEWAY:-} && -n ${CONNECTION_UUID:-} ]] || exit 0
 
-# Only change active Wi-Fi and Ethernet links. The saved profile remains
-# authoritative, including when a user explicitly disables automatic DNS.
-while IFS=: read -r iface type uuid; do
-  case "$type" in
-    802-3-ethernet|802-11-wireless) ;;
-    *) continue ;;
-  esac
+# Only override automatic DNS on physical links, never saved DNS preferences.
+mapfile -t profile < <(nmcli -g connection.type,ipv4.dns,ipv6.dns,ipv4.ignore-auto-dns,ipv6.ignore-auto-dns connection show uuid "$CONNECTION_UUID")
+[[ ${#profile[@]} == 5 ]] || exit 0
+case "${profile[0]}" in
+  802-3-ethernet|802-11-wireless) ;;
+  *) exit 0 ;;
+esac
+[[ -z ${profile[1]} && -z ${profile[2]} && ${profile[3]} == no && ${profile[4]} == no ]] || exit 0
 
-  # Neither resolver is reachable on an IPv6-only link.
-  gateway=$(nmcli -g IP4.GATEWAY device show "$iface") || continue
-  [[ -n $gateway ]] || continue
+# Read the lease, not the current resolver list (which we may have replaced).
+case " ${DHCP4_DOMAIN_NAME_SERVERS:-} " in
+  *" $home_dns "*) dns="$home_dns,1.1.1.1" ;;
+  *) dns="1.1.1.1,8.8.8.8" ;;
+esac
 
-  mapfile -t profile < <(nmcli -g ipv4.dns,ipv6.dns,ipv4.ignore-auto-dns,ipv6.ignore-auto-dns connection show uuid "$uuid")
-  [[ ${#profile[@]} == 4 && -z ${profile[0]} && -z ${profile[1]} ]] || continue
-  [[ ${profile[2]} == no && ${profile[3]} == no ]] || continue
-
-  resolver=1.1.1.1
-  for verified in "$@"; do
-    if [[ $verified == "$iface" ]]; then resolver=$home_dns; fi
-  done
-
-  # Reapplying changes can itself trigger the dispatcher. Do nothing if
-  # this is already the only resolver, including on periodic refreshes.
-  current=$(nmcli -g IP4.DNS,IP6.DNS device show "$iface") || continue
-  [[ $current != "$resolver" ]] || continue
-  nmcli device modify "$iface" ipv4.dns "$resolver" \
-    ipv4.ignore-auto-dns yes ipv6.ignore-auto-dns yes ||
-    echo "Failed to update DNS on $iface; will retry on refresh" >&2
-done < <(nmcli -t -f DEVICE,TYPE,UUID connection show --active)
+# A queued event can outlive its connection. Modify only the active link.
+[[ $(nmcli -g GENERAL.CON-UUID device show "$iface") == "$CONNECTION_UUID" ]] || exit 0
+nmcli device modify "$iface" ipv4.dns "$dns" \
+  ipv4.ignore-auto-dns yes ipv6.ignore-auto-dns yes
